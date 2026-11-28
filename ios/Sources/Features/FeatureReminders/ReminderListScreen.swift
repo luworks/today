@@ -323,7 +323,6 @@
 
     // MARK: Creating
 
-    /// New reminder in this list with what was set in the row (date, flag, repeat), saved like `QuickReminderSheet.save()`.
     /// Without a chosen date, Today and Scheduled get today's date so the reminder stays on the page;
     /// Flagged is always flagged; All and the lists add no date.
     private func create(_ draft: NewReminderDraft) {

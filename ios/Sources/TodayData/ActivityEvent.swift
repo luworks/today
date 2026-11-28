@@ -52,7 +52,6 @@ public enum ActivityKind {
   public static let aiUndo = "ai.undo"
   // Tier 3
   public static let uiScreenOpen = "ui.screen.open"
-  public static let uiQuickAddCommit = "ui.quickadd.commit"
   // Tier 4
   public static let sysShareAdd = "sys.share.add"
   public static let sysShareImport = "sys.share.import"
