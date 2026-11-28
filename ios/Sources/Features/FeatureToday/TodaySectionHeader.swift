@@ -1,41 +1,6 @@
 #if os(iOS)
   import SwiftUI
-  import TodayCore
   import TodayDesignSystem
-
-  struct DayPartRows<Item: Identifiable, Row: View>: View {
-    let rows: [DayPartRow<Item>]
-    let drag: TimelineDragModel
-    var viewport: TimelineViewport? = nil
-    let toggle: (DayPart) -> Void
-    @ViewBuilder let row: (Item) -> Row
-
-    var body: some View {
-      ForEach(rows) { entry in
-        switch entry {
-        case .label(let part, let count, let isOpen):
-          TodaySectionHeader(
-            title: part.agendaTitle, count: count, isOpen: isOpen,
-            identifier: "dayPart.\(part.rawValue)"
-          ) { toggle(part) }
-        case .item(let item, _):
-          row(item)
-            .modifier(drag.frameReader(entry.id, viewport: viewport))
-            .listRowBackground(Color.clear)
-        }
-      }
-    }
-  }
-
-  extension DayPart {
-    var agendaTitle: String {
-      switch self {
-      case .morning: "Morning"
-      case .afternoon: "Afternoon"
-      case .evening: "Evening"
-      }
-    }
-  }
 
   struct TodaySectionHeader: View {
     let title: String

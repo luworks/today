@@ -103,8 +103,6 @@
     @State private var historyDay: Date?
     @State private var freeChoice: FreeTimeChoice?
     @State private var settledOpen = false
-    @State private var entry: Date?
-    @State private var parts = DayPartDisclosure()
     @State private var viewport = TimelineViewport()
     @State private var picked: AnyHashable?
     @Environment(\.modelContext) private var context
@@ -114,7 +112,7 @@
       ScrollViewReader { proxy in
         let dayItems = frozenDayItems ?? items(on: day, now: now)
         let plan = makePlan(dayItems)
-        let rows = partRows(plan)
+        let rows = timelineRows(plan)
         VStack(spacing: 0) {
           if !isPastDay, !plan.marks.isEmpty { ribbon(plan, proxy: proxy) }
           list(items: dayItems, rows: rows)
@@ -135,22 +133,17 @@
         .overlay(alignment: .bottom) {
           if showsUndoToast { UndoToastView() }
         }
-        .onAppear {
-          refreshClock()
-          enter()
-        }
+        .onAppear { refreshClock() }
         .task(id: nowRequest) {
           guard nowRequest else { return }
           refreshClock()
           guard isToday else { return }
-          enter()
           withAnimation(reduceMotion ? nil : .snappy) {
             proxy.scrollTo(TimelineItem.nowID, anchor: UnitPoint(x: 0.5, y: 0.22))
           }
           nowRequest = false
         }
         .onChange(of: day) { _, _ in
-          enter()
           picked = nil
           showsAllOverdue = false
           timeRequest = nil
@@ -179,10 +172,7 @@
       }
       .overlay { TimelineDragOverlay(model: drag).allowsHitTesting(false) }
       .onChange(of: scenePhase) { _, phase in
-        if phase == .active {
-          refreshClock()
-          enter()
-        }
+        if phase == .active { refreshClock() }
       }
       .onReceive(NotificationCenter.default.publisher(for: ledger.activity.didChange)) { _ in
         loadHistory()
@@ -243,17 +233,11 @@
       }
     }
 
-    private func enter() {
-      entry = presentation.now
-    }
-
     private func refreshClock() {
       let next = presentation.now
       if !cal.isDate(next, inSameDayAs: now) {
-        parts = DayPartDisclosure()
         settledOpen = false
         picked = nil
-        entry = next
       }
       day = presentation.runtime.refreshedTodayDay(day, previousNow: now, now: next)
       now = next
@@ -326,7 +310,7 @@
     private var isTodayTab: Bool { cal.isDate(day, inSameDayAs: now) }
 
     private func list(
-      items: DayItems, rows: [DayPartRow<TimelineItem>]
+      items: DayItems, rows: [TimelineItem]
     ) -> some View {
       List {
         if isTodayTab { TodayTimerRows(controller: timers, open: openTimer) }
@@ -425,34 +409,27 @@
       .sheet(item: $freeChoice) { freeSheet($0) }
     }
 
-    private func timelineSpans(_ rows: [DayPartRow<TimelineItem>]) -> [AnyHashable: DateInterval] {
+    private func timelineSpans(_ rows: [TimelineItem]) -> [AnyHashable: DateInterval] {
       var spans: [AnyHashable: DateInterval] = [:]
-      for row in rows {
-        if case .item(let item, _) = row { spans[row.id] = item.span }
-      }
+      for item in rows { spans[item.id] = item.span }
       return spans
     }
 
-    private func continuationIDs(_ rows: [DayPartRow<TimelineItem>]) -> [AnyHashable] {
+    private func continuationIDs(_ rows: [TimelineItem]) -> [AnyHashable] {
       guard isToday else { return [] }
-      return rows.compactMap { row in
-        guard case .item(let item, _) = row, item.start >= now, item.isPlanned,
-          !timelineEntry(item).isDone
-        else { return nil }
-        return row.id
+      return rows.compactMap { item in
+        guard item.start >= now, item.isPlanned, !timelineEntry(item).isDone else { return nil }
+        return item.id
       }
     }
 
     @ViewBuilder
-    private func timelineContent(_ items: DayItems, rows: [DayPartRow<TimelineItem>]) -> some View {
+    private func timelineContent(_ items: DayItems, rows: [TimelineItem]) -> some View {
       if isPastDay {
         if historyDay == cal.startOfDay(for: day) {
-          DayPartRows(
-            rows: DayPart.rows(
-              history.facts.filter(\.isPrimary), day: day, calendar: cal, start: \.at,
-              isPlanned: { _ in true }, isOpen: isOpen), drag: drag, toggle: togglePart
-          ) { fact in
+          ForEach(history.facts.filter(\.isPrimary)) { fact in
             HistoricalFactRow(fact: fact, todayStyle: true)
+              .listRowBackground(Color.clear)
           }
           let changes = history.facts.filter { !$0.isPrimary }
           if !changes.isEmpty {
@@ -470,45 +447,19 @@
           Text("Nothing planned").foregroundStyle(.secondary)
             .listRowSeparator(.hidden)
         }
-        DayPartRows(rows: rows, drag: drag, viewport: viewport, toggle: togglePart) { item in
+        ForEach(rows) { item in
           dayItemRow(item)
+            .modifier(drag.frameReader(item.id, viewport: viewport))
+            .listRowBackground(Color.clear)
         }
       }
     }
 
-    private func keepsWhenClosed(_ item: TimelineItem) -> Bool {
-      guard !item.staysWhenClosed, isToday else { return item.staysWhenClosed }
-      let mark = timelineEntry(item)
-      return TodayTimeline.isOpenPast(mark, now: now)
-        || (mark.kind == .event && mark.start <= now && mark.stop >= now)
-    }
-
-    private func partRows(_ plan: DayPlan) -> [DayPartRow<TimelineItem>] {
-      guard let session = drag.session else {
-        return DayPart.rows(
-          shownRows(plan), day: day, calendar: cal, start: \.start, isPlanned: \.isPlanned,
-          isOpen: isOpen, keepsWhenClosed: keepsWhenClosed)
-      }
-      let stop = session.stops[drag.stopIndex]
+    private func timelineRows(_ plan: DayPlan) -> [TimelineItem] {
+      guard let session = drag.session else { return shownRows(plan) }
       var rows = session.anchors
-      rows.insert(session.item, at: stop.index)
-      return DayPart.rows(
-        rows, day: day, calendar: cal,
-        start: { $0.id == session.item.id ? stop.target : $0.start }, isPlanned: \.isPlanned,
-        isOpen: isOpen, keepsWhenClosed: { keepsWhenClosed($0) || $0.id == session.item.id })
-    }
-
-    private var entryTime: Date { entry ?? now }
-
-    private func isOpen(_ part: DayPart) -> Bool {
-      parts.isOpen(part, day: day, entry: entryTime, calendar: cal)
-    }
-
-    private func togglePart(_ part: DayPart) {
-      guard drag.session == nil, !timeBusy else { return }
-      withAnimation(reduceMotion ? nil : .snappy) {
-        parts.toggle(part, day: day, entry: entryTime, calendar: cal)
-      }
+      rows.insert(session.item, at: session.stops[drag.stopIndex].index)
+      return rows
     }
 
     private func shownRows(_ plan: DayPlan) -> [TimelineItem] {
@@ -583,30 +534,12 @@
     private struct RibbonTarget {
       let id: AnyHashable
       let span: DateInterval
-      let section: (part: DayPart, id: AnyHashable)?
     }
 
     private func ribbonTargets(_ plan: DayPlan) -> [RibbonTarget] {
-      var targets: [RibbonTarget] = []
-      var section: (part: DayPart, id: AnyHashable)?
-      var useHeader = false
-      for row in DayPart.rows(
-        shownRows(plan), day: day, calendar: cal, start: \.start, isPlanned: \.isPlanned)
-      {
-        switch row {
-        case .label(let part, _, _):
-          section = (part, row.id)
-          useHeader = true
-        case .item(let item, let part):
-          guard let span = item.span else { continue }
-          if part == nil { section = nil }
-          targets.append(
-            RibbonTarget(
-              id: (useHeader ? section?.id : nil) ?? row.id, span: span, section: section))
-          useHeader = false
-        }
+      shownRows(plan).compactMap { item in
+        item.span.map { RibbonTarget(id: item.id, span: $0) }
       }
-      return targets
     }
 
     private func pick(
@@ -615,16 +548,11 @@
       guard let index = TodayTimeline.scrollTarget(for: date, in: targets.map(\.span)) else {
         return false
       }
-      let target = targets[index]
-      let closed = target.section.flatMap { isOpen($0.part) ? nil : $0 }
-      let id = closed?.id ?? target.id
+      let id = targets[index].id
       let changed = id != picked
       guard changed || animated else { return false }
       if changed { picked = id }
       withAnimation(animated && !reduceMotion ? .snappy : nil) {
-        if animated, let closed {
-          parts.set(closed.part, open: true, day: day, calendar: cal)
-        }
         proxy.scrollTo(id, anchor: .top)
       }
       return changed
@@ -645,12 +573,11 @@
       }
     }
 
-    private func canLift(at point: CGPoint, rows: [DayPartRow<TimelineItem>]) -> Bool {
-      guard let id = dragHit(at: point) else { return false }
-      for row in rows where row.id == id {
-        if case .item(let item, _) = row { return dragTiming(item) != nil }
+    private func canLift(at point: CGPoint, rows: [TimelineItem]) -> Bool {
+      guard let id = dragHit(at: point), let item = rows.first(where: { $0.id == id }) else {
+        return false
       }
-      return false
+      return dragTiming(item) != nil
     }
 
     private func dragHit(at point: CGPoint) -> AnyHashable? {
@@ -673,15 +600,7 @@
       let stops = TimelineDropPlan.stops(
         anchors: anchors.map(\.dropAnchor), originalIndex: originalIndex, timing: timing, day: day,
         calendar: cal
-      ).filter { stop in
-        // Hidden rows still constrain time, but only visible rows can provide a drag boundary.
-        guard stop.index != originalIndex else { return true }
-        guard isOpen(DayPart.of(stop.target, day: day, calendar: cal)) else { return false }
-        guard stop.index > 0 else { return true }
-        let boundary = anchors[stop.index - 1]
-        return keepsWhenClosed(boundary)
-          || isOpen(DayPart.of(boundary.start, day: day, calendar: cal))
-      }
+      )
       guard let original = stops.firstIndex(where: { $0.index == originalIndex }) else {
         return false
       }
@@ -1710,10 +1629,6 @@
     case nowMarker(Date)
 
     static let nowID = "now-line"
-
-    var staysWhenClosed: Bool {
-      !isPlanned
-    }
 
     var id: AnyHashable {
       switch self {
