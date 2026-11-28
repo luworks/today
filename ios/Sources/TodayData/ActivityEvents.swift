@@ -79,12 +79,6 @@ public enum ActivityEvents {
       props: ActivityProps.json(["screen": screen]))
   }
 
-  public static func quickAddCommit(ms: Int, at date: Date = .now) -> ActivityEvent {
-    ActivityEvent(
-      kind: ActivityKind.uiQuickAddCommit, actor: "you", channel: "app", at: date,
-      props: ActivityProps.json(["ms": ms]))
-  }
-
   // MARK: Tier 4: system
 
   public static func shareImport(count: Int, at date: Date = .now) -> ActivityEvent {

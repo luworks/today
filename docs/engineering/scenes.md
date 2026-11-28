@@ -95,7 +95,7 @@ configuration data; they do not assert these app-only integration seams exist.
 | --- | --- | --- |
 | Today | `today` | DayAgenda |
 | Calendar | `calendar.twoday`, `.month`, `.year`, `.year.key`, `.sources`, `.event.editor` | CalendarView with real mode binding, YearKeySheet, CalendarsSheet, EventEditor |
-| Reminders | `reminders`, `.today`, `.scheduled`, `.all`, `.flagged`, `.completed`, `.list`, `.editor`, `.quickAdd`, `.listEditor` | RemindersView, ReminderListScreen, TaskEditor, QuickReminderSheet, ListEditor |
+| Reminders | `reminders`, `.today`, `.scheduled`, `.all`, `.flagged`, `.completed`, `.list`, `.editor`, `.quickAdd`, `.listEditor` | RemindersView, ReminderListScreen, TaskEditor, AskView with Reminder selected, ListEditor |
 | Clock | `clock.alarms`, `.alarm.editor`, `.alarm.sound`, `.world`, `.world.cityPicker`, `.stopwatch`, `.timer` | AlarmsView, AlarmEditor, SoundScreen, WorldClockView, CityPicker, StopwatchView, TimerSection |
 | Ask | `ask`, `ask.card.capture`, `.stack`, `.plan`, `.change`, `.tidy` | AskView, CaptureCard, CaptureStack, PlanCard, ChangeCard, TidyCard |
 | Activity / search | `activity`, `search` | ActivityView, SearchView |

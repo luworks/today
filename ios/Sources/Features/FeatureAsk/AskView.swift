@@ -50,7 +50,8 @@
     @State var messages: [ChatMessage]
     @State var draft = ""
     /// The Reminder / Event / Alarm button the user selected for the next message (`AskQuickKind`).
-    @State var quickKind: AskQuickKind?
+    @State var quick: AskQuickDraft?
+    let quickList: String?
     @State var followsTail = true
     @State var scrollPhase: ScrollPhase = .idle
 
@@ -104,7 +105,8 @@
     let greetingDay: @MainActor () -> ButlerGreeting.Day
 
     package init(
-      thread: ChatThread? = nil, subject: AskSubject? = nil, isPresented: Bool = true,
+      thread: ChatThread? = nil, subject: AskSubject? = nil, kind: AskQuickKind? = nil,
+      listName: String? = nil, isPresented: Bool = true,
       onClose: (() -> Void)? = nil,
       onMenu: (() -> Void)? = nil, calendar: any CalendarService, now: @escaping () -> Date,
       actions: PlannerActions, ledger: Ledger, activity: ActivityCenter,
@@ -118,6 +120,13 @@
     ) {
       let attached = thread?.subject ?? subject
       _subject = State(initialValue: attached)
+      _quick = State(
+        initialValue: kind.map {
+          AskQuickDraft(
+            kind: $0, now: now(), calendar: presentation.calendar,
+            eventMinutes: Preferences.newEventMinutes(presentation.defaults))
+        })
+      quickList = listName
       self.isPresented = isPresented
       self.onClose = onClose
       self.onMenu = onMenu
@@ -157,6 +166,10 @@
             #if DEBUG
               registerEvalProbe()
             #endif
+          }
+          .onChange(of: draft) { _, text in
+            guard quick != nil else { return }
+            withAnimation(.snappy) { _ = quick?.read(text, now: now(), calendar: runtime.calendar) }
           }
           .onChange(of: isPresented) { _, presented in
             if PerformanceTrace.enabled {
@@ -386,7 +399,7 @@
           )
           .transition(cardTransition)
         }
-        if isPresented, !isEmpty {
+        if isPresented, !isEmpty, quick == nil {
           DraftMatches(
             draft: draft, tasks: tasks, events: events, now: now(),
             label: { ledger.timeLabel($0, none: "No date") },
@@ -394,8 +407,17 @@
             openEvent: { onOpenDay($0.start) })
         }
         // Gated like the composer: the hidden, pre-built page must not expose duplicate buttons.
-        if isPresented, isEmpty || quickKind != nil, voice.state != .listening, subject == nil {
+        if isPresented, isEmpty || quick != nil, voice.state != .listening, subject == nil {
           quickKinds
+        }
+        if isPresented, let shown = quick, voice.state != .listening, subject == nil {
+          AskQuickPanel(
+            draft: Binding(
+              get: { quick ?? shown },
+              set: { if quick != nil { quick = $0 } }),
+            runtime: runtime
+          )
+          .transition(.move(edge: .bottom).combined(with: .opacity))
         }
         HStack(alignment: .bottom, spacing: 8) {
           // Keep draft/conversation state mounted, but remove the hidden UIKit editor from AX.
@@ -409,7 +431,7 @@
             .frame(maxWidth: .infinity)
             .overlay(alignment: .topLeading) {
               if draft.isEmpty {
-                Text(quickKind?.placeholder ?? "Ask AI or add anything")
+                Text(quick?.kind.placeholder ?? "Ask AI or add anything")
                   .foregroundStyle(.secondary)
                   .allowsHitTesting(false)
                   .accessibilityHidden(true)
@@ -417,7 +439,7 @@
             }
             .padding(.vertical, 8)
           }
-          if isEmpty || voice.state == .listening {
+          if !(quick?.canSend(draft) ?? !isEmpty) || voice.state == .listening {
             Button {
               Task { await voice.toggle() }
             } label: {
@@ -503,14 +525,22 @@
       .accessibilityIdentifier("ask-subject")
     }
 
-    /// Reminder / Event / Alarm: a tap selects (highlights) the kind for the next message and leaves the draft alone;
-    /// tapping it again deselects. The kind's skill is added when the message is sent (`AskQuickKind`).
     var quickKinds: some View {
       HStack(spacing: 8) {
         ForEach(Array(AskQuickKind.allCases.enumerated()), id: \.element) { index, kind in
-          let selected = quickKind == kind
+          let selected = quick?.kind == kind
           Button {
-            quickKind = selected ? nil : kind
+            withAnimation(.snappy) {
+              if selected {
+                quick = nil
+              } else {
+                var next = AskQuickDraft(
+                  kind: kind, now: now(), calendar: runtime.calendar,
+                  eventMinutes: Preferences.newEventMinutes(presentation.defaults))
+                next.read(draft, now: now(), calendar: runtime.calendar)
+                quick = next
+              }
+            }
             focused = true
           } label: {
             Label(kind.label, systemImage: kind.symbol)
@@ -566,10 +596,13 @@
 
     func send(_ raw: String) {
       let typed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      if let quick {
+        guard quick.canSend(typed) else { return }
+        sendQuick(quick, typed: typed)
+        return
+      }
       guard !typed.isEmpty else { return }
-      // The selected kind's skill is routed and parsed with the message; the chat shows what was typed.
-      let text = quickKind?.request(typed) ?? typed
-      quickKind = nil
+      let text = typed
       followsTail = true
       draft = ""
       captureTask?.cancel()

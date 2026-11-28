@@ -79,6 +79,7 @@ public enum AgentReply {
     case .alarm: name = chinese ? "闹钟" : "the alarm"
     case .list: name = chinese ? "列表" : "the list"
     }
+    guard !title.isEmpty else { return name }
     return chinese ? "\(name)“\(title)”" : "\(name) “\(title)”"
   }
 

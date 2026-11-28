@@ -213,7 +213,8 @@
         GeometryReader { geometry in
           if let route = ask {
             AskScreen(
-              thread: route.thread, subject: route.subject, toast: toast, composition: composition,
+              thread: route.thread, subject: route.subject, kind: route.kind,
+              listName: route.listName, toast: toast, composition: composition,
               isPresented: askVisible,
               onClose: closeAsk,
               onMenu: openSidebarFromAsk,
@@ -320,7 +321,8 @@
     /// A new conversation uses the page built hidden ahead of time, so opening only reveals it.
     /// A chat about one item ("Ask AI" in its menu) is always a fresh page that carries the item.
     private func openAsk(
-      _ thread: ChatThread?, subject: AskSubject? = nil, fromSidebar: Bool = false
+      _ thread: ChatThread?, subject: AskSubject? = nil, kind: AskQuickKind? = nil,
+      listName: String? = nil, fromSidebar: Bool = false
     ) {
       PerformanceTrace.shared.beginPage("ai")
       // Opened from the sidebar, the sidebar stays underneath: Close goes back to it.
@@ -328,8 +330,8 @@
       var transaction = Transaction()
       transaction.disablesAnimations = true
       withTransaction(transaction) {
-        if thread != nil || subject != nil || ask == nil || ask?.used == true {
-          ask = AskRoute(thread: thread, subject: subject)
+        if thread != nil || subject != nil || kind != nil || ask == nil || ask?.used == true {
+          ask = AskRoute(thread: thread, subject: subject, kind: kind, listName: listName)
         }
         ask?.used = true
         askVisible = true
@@ -572,12 +574,6 @@
       }
       .sheet(item: $newItem) { item in
         switch item {
-        case .task:
-          QuickReminderSheet(
-            listName: newReminderListName, usesPreferredList: newReminderUsesPreferredList,
-            actions: session.actions, ledger: session.ledger, alarms: session.alarms,
-            // Due-style quick add; editing a reminder opens TaskEditor
-            activity: session.activity, presentation: presentation)
         case .event:
           EventEditor(
             day: tab == .calendar ? calendarDay : session.runtime.now(), calendar: session.calendar,
@@ -636,7 +632,7 @@
           QuickAction.shared.pending = nil
           switch type {
           case "com.luworks.today.ask": openAsk(nil)
-          case "com.luworks.today.newTask": presentNewItem(.task)
+          case "com.luworks.today.newTask": newReminder()
           case "com.luworks.today.newAlarm": presentNewItem(.alarm)
           case "com.luworks.today.newEvent": newEvent()
           default: break
@@ -858,24 +854,22 @@
     @AppStorage(TodayButtonColor.storageKey) private var todayButtonColor = TodayButtonColor.green
       .stored
 
-    private var newReminderUsesPreferredList: Bool {
-      guard tab == .tasks, let target = remindersPath.last else { return true }
-      if case .defaultList = target { return false }
-      return true
+    private var newReminderListName: String? {
+      guard tab == .tasks, let target = remindersPath.last else { return nil }
+      switch target {
+      case .defaultList: return ""
+      case .list(let id): return (context.model(for: id) as? OneList)?.name
+      default: return nil
+      }
     }
 
-    /// Resolve the current list by identity so renaming a list cannot leave a stale name behind.
-    private var newReminderListName: String {
-      guard tab == .tasks, let target = remindersPath.last, case .list(let id) = target,
-        let list = context.model(for: id) as? OneList
-      else { return "" }
-      return list.name
+    private func newReminder() {
+      openAsk(nil, kind: .reminder, listName: newReminderListName)
     }
 
     private func presentNewItem(_ item: NewItem) {
       let route: String
       switch item {
-      case .task: route = "reminder.quick"
       case .event: route = "event.editor"
       case .alarm: route = "alarm.editor"
       }
@@ -904,7 +898,7 @@
           Label("New alarm", systemImage: "alarm")
         }
         Button {
-          presentNewItem(.task)
+          newReminder()
         } label: {
           Label("New reminder", systemImage: "checklist")
         }
@@ -969,21 +963,15 @@
     let thread: ChatThread?
     /// The item this chat was opened about, from an item's "Ask AI" menu row.
     var subject: AskSubject? = nil
+    var kind: AskQuickKind? = nil
+    var listName: String? = nil
     /// Shown at least once: the next new chat needs a new page.
     var used = false
   }
 
   enum NewItem: Identifiable {
-    case task, event, alarm
+    case event, alarm
     var id: Self { self }
-
-    var noun: String {
-      switch self {
-      case .task: "a reminder"
-      case .event: "an event"
-      case .alarm: "an alarm"
-      }
-    }
   }
 
   private struct DockIconFrame: ViewModifier {
