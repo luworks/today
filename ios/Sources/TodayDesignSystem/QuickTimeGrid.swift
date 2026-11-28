@@ -9,7 +9,6 @@
     let selectedDayPresets: Bool
     let fixedPresets: [(hour: Int, minute: Int)]?
     let nudges: [Int]
-    let rowHeight: CGFloat
     let set: (Date) -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -18,7 +17,7 @@
     public init(
       date: Date?, now: Date, calendar: Calendar, selectedDayPresets: Bool = false,
       presets: [(hour: Int, minute: Int)]? = nil, nudges: [Int] = QuickTime.nudges,
-      rowHeight: CGFloat = 46, set: @escaping (Date) -> Void
+      set: @escaping (Date) -> Void
     ) {
       self.date = date
       self.now = now
@@ -26,7 +25,6 @@
       self.selectedDayPresets = selectedDayPresets
       self.fixedPresets = presets
       self.nudges = nudges
-      self.rowHeight = rowHeight
       self.set = set
     }
 
@@ -69,7 +67,7 @@
           .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
           .minimumScaleFactor(typeSize.isAccessibilitySize ? 1 : 0.7)
           .padding(.horizontal, 3)
-          .frame(maxWidth: .infinity, minHeight: max(rowHeight, 44))
+          .frame(maxWidth: .infinity, minHeight: 46)
           .background(Color(.secondarySystemGroupedBackground))
           .overlay(alignment: .bottom) { Rectangle().fill(Color(.separator)).frame(height: 0.5) }
           .overlay(alignment: .trailing) { Rectangle().fill(Color(.separator)).frame(width: 0.5) }

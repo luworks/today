@@ -79,6 +79,13 @@ final class AskQuickDraftTests: XCTestCase {
     XCTAssertTrue(c.hasDay)
   }
 
+  func testTypingATitleKeepsAPickedLength() {
+    var d = AskQuickDraft(kind: .event, now: now, calendar: calendar)
+    d.durationMinutes = 120
+    XCTAssertFalse(d.read("Review", now: now, calendar: calendar))
+    XCTAssertEqual(d.durationMinutes, 120)
+  }
+
   func testTypedRangeSetsEventLength() {
     var d = AskQuickDraft(kind: .event, now: now, calendar: calendar)
     d.read("Review tomorrow from 2pm to 3:30pm", now: now, calendar: calendar)

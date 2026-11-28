@@ -1,6 +1,7 @@
 #if os(iOS)
   import One
   import TodayCore
+  import TodayData
   import TodayDesignSystem
   import SwiftUI
 
@@ -8,7 +9,6 @@
     @Binding var draft: AskQuickDraft
     let runtime: PlannerRuntime
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.verticalSizeClass) private var sizeClass
     @State private var picking = false
 
     private var now: Date { runtime.now() }
@@ -72,8 +72,7 @@
         date: draft.when, now: now, calendar: calendar,
         selectedDayPresets: draft.kind != .alarm,
         presets: draft.kind == .alarm ? AskQuickDraft.alarmPresets : nil,
-        nudges: draft.kind == .alarm ? AskQuickDraft.alarmNudges : QuickTime.nudges,
-        rowHeight: sizeClass == .compact ? 32 : 40
+        nudges: draft.kind == .alarm ? AskQuickDraft.alarmNudges : QuickTime.nudges
       ) { date in
         withAnimation(.snappy) { draft.set(date, now: now, calendar: calendar) }
       }
@@ -119,20 +118,23 @@
       return date.formatted(f)
     }
 
-    private var time: Date.FormatStyle { .dateTime.hour(.twoDigits(amPM: .omitted)).minute() }
+    private func clock(_ date: Date) -> String {
+      let t = calendar.dateComponents([.hour, .minute], from: date)
+      return String(format: "%02d:%02d", t.hour ?? 0, t.minute ?? 0)
+    }
     private var day: Date.FormatStyle { .dateTime.weekday(.abbreviated).month(.abbreviated).day() }
 
     private var title: String {
       switch draft.kind {
       case .reminder:
-        return "\(format(draft.when, day)) at \(format(draft.when, time))"
+        return "\(format(draft.when, day)) at \(clock(draft.when))"
       case .event:
         guard !draft.isAllDay else { return "\(format(draft.when, day)) · All-day" }
         let end = draft.when.addingTimeInterval(TimeInterval(draft.durationMinutes * 60))
-        return "\(format(draft.when, day)) · \(format(draft.when, time))–\(format(end, time))"
+        return "\(format(draft.when, day)) · \(clock(draft.when))–\(clock(end))"
       case .alarm:
         let today = calendar.isDate(draft.when, inSameDayAs: now)
-        return "\(format(draft.when, time)) \(today ? "today" : "tomorrow")"
+        return "\(clock(draft.when)) \(today ? "today" : "tomorrow")"
       }
     }
 
@@ -147,9 +149,7 @@
       }
     }
   }
-#endif
 
-#if os(iOS)
   extension AskView {
     func sendQuick(_ quick: AskQuickDraft, typed: String) {
       let sentAt = now()
@@ -173,12 +173,8 @@
     }
 
     private func alarmLabel(_ capture: Capture) -> String {
-      guard let when = capture.clockTime(calendar: runtime.calendar) else { return "" }
-      var style = Date.FormatStyle.dateTime.hour().minute()
-      style.locale = runtime.locale
-      style.calendar = runtime.calendar
-      style.timeZone = runtime.calendar.timeZone
-      return when.formatted(style)
+      guard let hour = capture.hour else { return "" }
+      return String(format: "%02d:%02d", hour, capture.minute)
     }
   }
 #endif

@@ -410,9 +410,14 @@
         if isPresented, isEmpty || quick != nil, voice.state != .listening, subject == nil {
           quickKinds
         }
-        if isPresented, let binding = Binding($quick), voice.state != .listening, subject == nil {
-          AskQuickPanel(draft: binding, runtime: runtime)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+        if isPresented, let shown = quick, voice.state != .listening, subject == nil {
+          AskQuickPanel(
+            draft: Binding(
+              get: { quick ?? shown },
+              set: { if quick != nil { quick = $0 } }),
+            runtime: runtime
+          )
+          .transition(.move(edge: .bottom).combined(with: .opacity))
         }
         HStack(alignment: .bottom, spacing: 8) {
           // Keep draft/conversation state mounted, but remove the hidden UIKit editor from AX.
