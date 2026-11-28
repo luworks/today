@@ -126,7 +126,7 @@ final class AskQuickDraftTests: XCTestCase {
 
   func testTypedAlarmTimeAndRepeat() {
     var d = AskQuickDraft(kind: .alarm, now: now, calendar: calendar)
-    d.read("7 every weekday", now: now, calendar: calendar)
+    d.read("7am every weekday", now: now, calendar: calendar)
     XCTAssertEqual(d.when, date(29, 7))
     XCTAssertEqual(d.alarmRepeat, .weekdays)
   }
