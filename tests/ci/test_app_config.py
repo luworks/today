@@ -9,7 +9,7 @@ IOS = ROOT / 'ios'
 GROUP = 'group.com.luworks.today'
 ENTITLEMENTS = ('One', 'TodayWidgets', 'ShareExtension')
 USAGE_KEYS = ('NSCalendarsFullAccessUsageDescription', 'NSRemindersFullAccessUsageDescription',
-              'NSHealthShareUsageDescription', 'NSMicrophoneUsageDescription',
+              'NSHealthShareUsageDescription', 'NSHealthUpdateUsageDescription', 'NSMicrophoneUsageDescription',
               'NSSpeechRecognitionUsageDescription')
 
 
@@ -44,10 +44,13 @@ class ConfigTests(unittest.TestCase):
         release = settings('Today-Release')
         for key in USAGE_KEYS:
             with self.subTest(key=key):
-                self.assertTrue(release.get('INFOPLIST_KEY_' + key), 'iOS kills the app when this prompt is missing')
+                self.assertTrue(release.get('INFOPLIST_KEY_' + key), 'Missing required permission purpose string')
 
     def test_release_app_cannot_write_health_data(self):
-        self.assertNotIn('INFOPLIST_KEY_NSHealthUpdateUsageDescription', settings('Today-Release'))
+        source = (IOS / 'Sources/TodayPlatform/HealthKitSource.swift').read_text()
+        write_sets = re.findall(r'\brequestAuthorization\s*\(\s*toShare:\s*([^,]+),', source)
+        self.assertEqual({write_set.strip() for write_set in write_sets}, {'[]'})
+        self.assertIn('HealthDebugSeed.swift', settings('Today-Release')['EXCLUDED_SOURCE_FILE_NAMES'].split())
 
 
 if __name__ == '__main__':
