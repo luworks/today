@@ -13,6 +13,7 @@ INFOPLIST_FILE = OneInfo.plist
 INFOPLIST_KEY_CFBundleDisplayName = Today
 INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = Today shows your Apple Calendar events next to your tasks, and can add events you create there.
 INFOPLIST_KEY_NSHealthShareUsageDescription = Today shows the Apple Health numbers you choose, such as steps, sleep and weight. It only reads them, and they stay on your iPhone.
+INFOPLIST_KEY_NSHealthUpdateUsageDescription = Today uses Apple Health in read-only mode to display the health metrics you choose.
 INFOPLIST_KEY_NSMicrophoneUsageDescription = Today listens while you dictate, so you can say a task or a question instead of typing it.
 INFOPLIST_KEY_NSRemindersFullAccessUsageDescription = Today shows your Apple Reminders and lists, and saves the reminders you add there, so you can see everything in one place.
 INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = Today turns what you say into text in the AI input. Recognition runs on your iPhone when it can.
