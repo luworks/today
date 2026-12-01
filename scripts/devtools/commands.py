@@ -244,6 +244,11 @@ def lint(root, timeout=600):
 def release(root, action, options=(), timeout=600):
     if action in ('preflight', 'validate', 'preflight-local', 'validate-local'):
         return execute(root, [sys.executable, 'scripts/release/release.py', action, *options], timeout=timeout).returncode
+    if action == 'testflight':
+        if options:
+            raise ValueError('release testflight takes no options')
+        from scripts.release.testflight import run
+        return run(root)
     if action not in ('archive', 'archive-local'):
         raise ValueError('Distribution requires separate explicit authorization and is not a default dev action')
     from .runtimes import command, environment

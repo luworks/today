@@ -53,7 +53,7 @@ See [release integration](../../docs/engineering/release-integration.md) for the
 separate `preflight-local`, `archive_local` and `validate-local` APIs, root-owned
 commands, retained linker maps and current resource blockers. Only the archive
 command receives `CODE_SIGNING_ALLOWED=NO`; no signing configuration is changed.
-This readiness never authorizes signed export or distribution.
+This readiness never authorizes signed export or distribution; `./dev release testflight` is the separate authorized path.
 
 ## Read-only preflight
 
@@ -123,7 +123,27 @@ Validation requires local readiness too. An arbitrary third-party archive withou
 this lane's provenance is blocked. Internal `seal` does not bypass signatures or
 Mach-O checks. Synthetic test files cannot pass actual Apple tool verification.
 
-## TestFlight upload (default refuses)
+## TestFlight: `./dev release testflight`
+
+The on-demand path the owner uses (authorized 2026-11-30). From a clean checkout of
+current main it:
+
+1. requires HEAD to be GitHub's `main`, with a completed, successful Today CI push run
+   whose `checks` and `today-required` jobs passed;
+2. sets the build number (`CFBundleVersion`, via `CURRENT_PROJECT_VERSION`) to
+   `git rev-list --count HEAD`, which only grows on main and was above the first
+   manual upload (build 2);
+3. generates the project and archives Release with automatic signing;
+4. uploads with `xcodebuild -exportArchive -allowProvisioningUpdates`
+   (`app-store-connect`, `destination=upload`, `testFlightInternalTestingOnly`), using
+   the Xcode account signed in on this Mac; no API key, no Fastlane;
+5. succeeds only on exit 0 and "Upload succeeded" in `upload.log`.
+
+Archive, `archive.log`, `upload-options.plist`, `upload.log` and `summary.json` go to
+`tests/results/testflight-<time>-<build>-<sha8>/` in the primary checkout. Nothing
+uploads on merge. The guarded Fastlane lane below is unchanged.
+
+## Guarded Fastlane TestFlight upload (default refuses)
 
 Both `ios beta` and `ios distribute` call the same guarded function. Before any
 export/upload they require **explicit release-specific user authorization**:
