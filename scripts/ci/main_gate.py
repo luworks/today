@@ -63,6 +63,21 @@ def find_run(sha, api):
     return str(max(runs)) if runs else ''
 
 
+def green_run(sha, run_id, api):
+    """The run's attempt when it is a completed, successful main push run with the required jobs green."""
+    info = json.loads(api('actions/runs/' + run_id))
+    if (info.get('head_sha') != sha or info.get('head_branch') != 'main' or info.get('event') != 'push'
+            or info.get('path') != '.github/workflows/today.yml' or info.get('status') != 'completed'
+            or info.get('conclusion') != 'success'):
+        raise ValueError('main_gate_completed_main_run_required')
+    jobs = json.loads(api('actions/runs/' + run_id + '/attempts/' + str(info['run_attempt'])
+                          + '/jobs?per_page=100'))['jobs']
+    conclusions = {job.get('name'): job.get('conclusion') for job in jobs}
+    if any(conclusions.get(name) != 'success' for name in REQUIRED):
+        raise ValueError('main_gate_required_jobs_missing')
+    return info['run_attempt']
+
+
 def check_install(root, args, run):
     """Read GitHub live on every authorized manual install preflight; offline blocks."""
     sha = args.commit
@@ -75,17 +90,7 @@ def check_install(root, args, run):
         if json.loads(api('commits/main'))['sha'] != sha:
             raise ValueError('main_gate_current_main_mismatch')
     def require_run():
-        info = json.loads(api('actions/runs/' + run_id))
-        if (info.get('head_sha') != sha or info.get('head_branch') != 'main' or info.get('event') != 'push'
-                or info.get('path') != '.github/workflows/today.yml' or info.get('status') != 'completed'
-                or info.get('conclusion') != 'success'):
-            raise ValueError('main_gate_completed_main_run_required')
-        jobs = json.loads(api('actions/runs/' + run_id + '/attempts/' + str(info['run_attempt'])
-                              + '/jobs?per_page=100'))['jobs']
-        conclusions = {job.get('name'): job.get('conclusion') for job in jobs}
-        if any(conclusions.get(name) != 'success' for name in REQUIRED):
-            raise ValueError('main_gate_required_jobs_missing')
-        return info['run_attempt']
+        return green_run(sha, run_id, api)
     require_current()
     attempt = require_run()
     tree = probe(['git', 'rev-parse', 'HEAD^{tree}'], root)
