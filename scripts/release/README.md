@@ -136,7 +136,9 @@ current main it:
 3. generates the project and archives Release with automatic signing;
 4. uploads with `xcodebuild -exportArchive -allowProvisioningUpdates`
    (`app-store-connect`, `destination=upload`, `testFlightInternalTestingOnly`), using
-   the Xcode account signed in on this Mac; no API key, no Fastlane;
+   the Xcode account signed in on this Mac; no API key, no Fastlane. The upload runs
+   with a system-only `PATH`: Xcode's `/usr/bin/rsync` starts its peer from `PATH`,
+   and Homebrew's rsync 3.5 rejects it ("Copy failed");
 5. succeeds only on exit 0 and "Upload succeeded" in `upload.log`.
 
 Archive, `archive.log`, `upload-options.plist`, `upload.log` and `summary.json` go to
