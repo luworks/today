@@ -1,5 +1,6 @@
 """Archive the current main commit and upload it to TestFlight with the signed-in Xcode account."""
 import json
+import os
 from pathlib import Path
 import plistlib
 import subprocess
@@ -37,9 +38,9 @@ def build_number(root):
     return number
 
 
-def xcodebuild(root, step, argv, log, timeout):
+def xcodebuild(root, step, argv, log, timeout, env=None):
     with open(log, 'wb') as out:
-        code = subprocess.run(argv, cwd=root, stdout=out, stderr=subprocess.STDOUT, timeout=timeout).returncode
+        code = subprocess.run(argv, cwd=root, env=env, stdout=out, stderr=subprocess.STDOUT, timeout=timeout).returncode
     print(json.dumps({'step': step, 'exit': code, 'log': str(log)}), flush=True)
     return code
 
@@ -77,7 +78,8 @@ def run(root, timeout=3600):
     log = out / 'upload.log'
     code = xcodebuild(root, 'upload', [
         'xcodebuild', '-exportArchive', '-archivePath', str(archive), '-exportOptionsPlist', str(options),
-        '-exportPath', str(out / 'export'), '-allowProvisioningUpdates'], log, timeout)
+        '-exportPath', str(out / 'export'), '-allowProvisioningUpdates'], log, timeout,
+        env=dict(os.environ, PATH='/usr/bin:/bin:/usr/sbin:/sbin'))
     uploaded = code == 0 and b'Upload succeeded' in log.read_bytes()
     summary = {'commit': sha, 'ci_run': run_id, 'version': properties.get('CFBundleShortVersionString'),
                'build': build, 'uploaded': uploaded, 'results': str(out)}
