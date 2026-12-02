@@ -1143,7 +1143,7 @@
         withDueDateStarting: nil, ending: nil, calendars: cals)
       let since = runtime.calendar.date(byAdding: .day, value: -30, to: runtime.now())
       let done = store.predicateForCompletedReminders(
-        withCompletionDateStarting: since, ending: runtime.now(), calendars: cals)
+        withCompletionDateStarting: since, ending: nil, calendars: cals)
       let incomplete = await Self.fetch(store, open, calendar: runtime.calendar)
       let completed = await Self.fetch(store, done, calendar: runtime.calendar)
       #if DEBUG
@@ -1304,7 +1304,11 @@
       let defaultCal = store.defaultCalendarForNewReminders()
 
       // Link unlinked local tasks to an Apple reminder with the same title and list (never duplicate).
-      var claimed = Set(tasks.compactMap(\.externalID))
+      var taskByExternalID: [String: OneTask] = [:]
+      for t in tasks {
+        if let id = t.externalID, taskByExternalID[id] == nil { taskByExternalID[id] = t }
+      }
+      var claimed = Set(taskByExternalID.keys)
       for r in remote where !claimed.contains(r.id) {
         // A task with no list lives in Apple's default list.
         if let t = tasks.first(where: {
@@ -1312,6 +1316,7 @@
             && ($0.listName.isEmpty ? defaultCal?.title : $0.listName) == r.listTitle
         }) {
           t.externalID = r.id
+          taskByExternalID[r.id] = t
           claimed.insert(r.id)
           fp[r.id] = Self.fingerprint(of: t) == r.fingerprint ? r.fingerprint : nil
           base.insert(r.id)
@@ -1325,7 +1330,7 @@
 
       // Apple -> app (new reminders and Apple-side edits)
       for r in remote {
-        if let t = tasks.first(where: { $0.externalID == r.id }) {
+        if let t = taskByExternalID[r.id] {
           let agreed = fp[r.id]
           let local = Self.fingerprint(of: t)
           if agreed == nil || r.fingerprint != agreed {
@@ -1398,6 +1403,7 @@
           apply(r, to: t)
           context.insert(t)
           tasks.append(t)
+          taskByExternalID[r.id] = t
           fp[r.id] = r.fingerprint
           base.insert(r.id)
         }

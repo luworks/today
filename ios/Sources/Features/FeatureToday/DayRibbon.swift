@@ -64,6 +64,15 @@
           }
       }
       .frame(height: Self.height)
+      .accessibilityElement()
+      .accessibilityLabel("Day overview")
+      .accessibilityValue(spokenValue(visibleRange))
+      .accessibilityAdjustableAction { direction in
+        let from = visibleRange?.start ?? range.start
+        let step: TimeInterval = direction == .increment ? 3600 : -3600
+        _ = pick(from.addingTimeInterval(step), true)
+      }
+      .accessibilityIdentifier("today.ribbon")
       .drawerSwipeExcluded()
       .overlay(alignment: .topTrailing) {
         if let now, range.contains(now), visibleRange?.contains(now) != true, axis == nil {
@@ -87,15 +96,6 @@
       }
       .sensoryFeedback(InteractionFeedback.detent, trigger: detents)
       .sensoryFeedback(InteractionFeedback.settle, trigger: settles)
-      .accessibilityElement()
-      .accessibilityLabel("Day overview")
-      .accessibilityValue(spokenValue(visibleRange))
-      .accessibilityAdjustableAction { direction in
-        let from = visibleRange?.start ?? range.start
-        let step: TimeInterval = direction == .increment ? 3600 : -3600
-        _ = pick(from.addingTimeInterval(step), true)
-      }
-      .accessibilityIdentifier("today.ribbon")
     }
 
     private func spokenValue(_ viewport: DateInterval?) -> String {

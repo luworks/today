@@ -123,7 +123,7 @@
     private func analogFace(side: CGFloat) -> some View {
       ZStack {
         StopwatchFace()
-        TimelineView(.animation(paused: !state.isRunning)) { context in
+        TimelineView(.animation(paused: !state.isRunning || model.page != .analog)) { context in
           let elapsed = state.elapsed(at: model.date(at: context.date))
           ZStack {
             StopwatchHands(elapsed: elapsed)
@@ -143,7 +143,7 @@
     }
 
     private func digitalFace(side: CGFloat) -> some View {
-      TimelineView(.animation(paused: !state.isRunning)) { context in
+      TimelineView(.animation(paused: !state.isRunning || model.page != .digital)) { context in
         let elapsed = state.elapsed(at: model.date(at: context.date))
         Text(StopwatchState.digital(elapsed))
           .font(.system(size: digitSize, weight: .thin).monospacedDigit())

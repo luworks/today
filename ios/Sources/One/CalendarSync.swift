@@ -209,6 +209,7 @@
   private struct CalendarRangeImport: Sendable {
     let eventIdentifier: String
     let title: String
+    let location: String
     let start: Date
     let end: Date
     let isAllDay: Bool
@@ -223,8 +224,8 @@
     @MainActor var event: ExternalEvent {
       ExternalEvent(
         id: eventIdentifier + "@\(start.timeIntervalSince1970)", eventIdentifier: eventIdentifier,
-        title: title, start: start, end: end, isAllDay: isAllDay, calendarID: calendarID,
-        calendarTitle: calendarTitle,
+        title: title, location: location, start: start, end: end, isAllDay: isAllDay,
+        calendarID: calendarID, calendarTitle: calendarTitle,
         color: rgb.count == 3 ? Color(.sRGB, red: rgb[0], green: rgb[1], blue: rgb[2]) : .blue,
         repeats: repeats,
         isBackground: YearLoad.isBackgroundCalendar(
@@ -262,7 +263,7 @@
       return store.events(matching: predicate).map { e in
         CalendarRangeImport(
           eventIdentifier: e.eventIdentifier ?? UUID().uuidString, title: e.title ?? "Untitled",
-          start: e.startDate, end: e.endDate, isAllDay: e.isAllDay,
+          location: e.location ?? "", start: e.startDate, end: e.endDate, isAllDay: e.isAllDay,
           calendarID: e.calendar.calendarIdentifier, calendarTitle: e.calendar.title,
           rgb: colors[e.calendar.calendarIdentifier] ?? [], repeats: e.hasRecurrenceRules,
           isSubscription: e.calendar.type == .subscription,
@@ -365,6 +366,9 @@
       observers.removeAll()
       warmTask?.cancel()
       warmTask = nil
+      cachedSystemCalendars = nil
+      cachedVisibleEKCalendars = nil
+      cachedEventRanges.removeAll()
       nativePresenter.dispose()
     }
 
@@ -445,13 +449,28 @@
 
     // MARK: Calendars list
 
+    @ObservationIgnored private var cachedSystemCalendars: [SystemCalendar]?
+    @ObservationIgnored private var cachedSystemCalendarsVersion = -1
+    @ObservationIgnored private var cachedVisibleEKCalendars: [EKCalendar]?
+    @ObservationIgnored private var cachedVisibleEKCalendarsVersion = -1
+    @ObservationIgnored private var cachedVisibleEKCalendarsHidden: Set<String> = []
+    @ObservationIgnored private var cachedEventRanges: [DateInterval: [ExternalEvent]] = [:]
+    @ObservationIgnored private var cachedEventRangesVersion = -1
+    @ObservationIgnored private var cachedEventRangesHidden: Set<String> = []
+
     /// All event calendars in the order Apple lists them: by account, then by name.
     package func calendars() -> [SystemCalendar] {
-      _ = version
+      let current = version
       guard isOn, storeReady else { return [] }
-      return store.calendars(for: .event)
+      if cachedSystemCalendarsVersion == current, let cached = cachedSystemCalendars {
+        return cached
+      }
+      let result = store.calendars(for: .event)
         .sorted { ($0.source?.title ?? "", $0.title) < ($1.source?.title ?? "", $1.title) }
         .map(Self.describe)
+      cachedSystemCalendars = result
+      cachedSystemCalendarsVersion = current
+      return result
     }
 
     /// Applies the Calendars list: `selected` calendars stay visible, the rest are hidden everywhere.
@@ -465,9 +484,20 @@
     /// The calendars whose events are shown. nil = all of them.
     private func visibleCalendars() -> [EKCalendar]? {
       guard !hiddenCalendarIDs.isEmpty else { return nil }
-      return store.calendars(for: .event).filter {
+      let current = version
+      if cachedVisibleEKCalendarsVersion == current,
+        cachedVisibleEKCalendarsHidden == hiddenCalendarIDs,
+        let cached = cachedVisibleEKCalendars
+      {
+        return cached
+      }
+      let visible = store.calendars(for: .event).filter {
         !hiddenCalendarIDs.contains($0.calendarIdentifier)
       }
+      cachedVisibleEKCalendars = visible
+      cachedVisibleEKCalendarsVersion = current
+      cachedVisibleEKCalendarsHidden = hiddenCalendarIDs
+      return visible
     }
 
     private static func describe(_ c: EKCalendar) -> SystemCalendar {
@@ -486,7 +516,7 @@
     package func events(in interval: DateInterval, excluding exclude: Set<String> = [])
       -> [ExternalEvent]
     {
-      _ = version
+      let current = version
       guard isOn else { return [] }
       // A scalar range source can be injected by an isolated native-view integration fixture.
       if let readEvents {
@@ -498,11 +528,19 @@
         warmUp()
         return []
       }
+      if cachedEventRangesVersion != current || cachedEventRangesHidden != hiddenCalendarIDs {
+        cachedEventRanges.removeAll(keepingCapacity: true)
+        cachedEventRangesVersion = current
+        cachedEventRangesHidden = hiddenCalendarIDs
+      }
+      if let cached = cachedEventRanges[interval] {
+        return exclude.isEmpty ? cached : cached.filter { !exclude.contains($0.eventIdentifier) }
+      }
       let visible = visibleCalendars()
       if let visible, visible.isEmpty { return [] }
       let predicate = store.predicateForEvents(
         withStart: interval.start, end: interval.end, calendars: visible)
-      return store.events(matching: predicate)
+      let fetched = store.events(matching: predicate)
         .map { e in
           let value = ExternalEvent(
             id: (e.eventIdentifier ?? UUID().uuidString) + "@\(e.startDate.timeIntervalSince1970)",
@@ -529,7 +567,9 @@
             value, identity: identity, canDelete: e.calendar.allowsContentModifications)
           return value
         }
-        .filter { !exclude.contains($0.eventIdentifier) }
+      if cachedEventRanges.count >= 64 { cachedEventRanges.removeAll(keepingCapacity: true) }
+      cachedEventRanges[interval] = fetched
+      return exclude.isEmpty ? fetched : fetched.filter { !exclude.contains($0.eventIdentifier) }
     }
 
     @ObservationIgnored private let rangeReader = CalendarRangeReader()
@@ -798,8 +838,12 @@
       ek.calendar = ek.calendar ?? calendar
       ek.title = event.title
       if let location = event.location { ek.location = location }
+      if !event.note.isEmpty { ek.notes = event.note }
       if let url = event.url { ek.url = URL(string: url) }
       if let busy = event.busy { ek.availability = busy ? .busy : .free }
+      if let offset = event.reminderOffsetMinutes {
+        ek.alarms = [EKAlarm(relativeOffset: TimeInterval(-offset * 60))]
+      }
       ek.startDate = event.start
       ek.endDate = event.start.addingTimeInterval(event.duration)
       ek.isAllDay = event.isAllDay
@@ -810,6 +854,7 @@
       }
       do {
         try store.save(ek, span: span)
+        version += 1
         log.info("saved \(ek.eventIdentifier ?? "nil", privacy: .public)")
         return ek.eventIdentifier
       } catch {
@@ -1227,10 +1272,13 @@
         while let vc, vc.presentingViewController != nil {
           do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
           guard !Task.isCancelled else { return }
-          // Gone: the whole event, or (a repeating one) just the occurrence that was open.
-          if self.sync.eventStore.event(withIdentifier: identifier) == nil
-            || self.sync.occurrence(identifier, at: occurrence) == nil
-          {
+          // Gone: the whole event, or (a repeating/detached one) just the occurrence that was open.
+          let live = self.sync.eventStore.event(withIdentifier: identifier)
+          let gone =
+            live == nil
+            || ((live?.hasRecurrenceRules == true || live?.isDetached == true)
+              && self.sync.occurrence(identifier, at: occurrence) == nil)
+          if gone {
             log.info("editor: event is gone, closing")
             self.sync.refresh()
             let completion = self.retainedCoordinator?.onComplete
@@ -1263,6 +1311,8 @@
       /// Swiped down: nothing to save; refetch in case something changed meanwhile.
       func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
         Task { @MainActor in
+          self.owner?.watchTask?.cancel()
+          self.owner?.watchTask = nil
           self.owner?.sync.refresh()
           self.owner?.retainedCoordinator = nil
         }
@@ -1271,11 +1321,12 @@
       package func eventEditViewController(
         _ controller: EKEventEditViewController, didCompleteWith action: EKEventEditViewAction
       ) {
-        print("NativeEvents: editor completed \(action.rawValue)")
         self.owner?.log.info(
           "apple editor done: \(action == .deleted ? "deleted" : action == .saved ? "saved" : "cancelled", privacy: .public)"
         )
         Task { @MainActor in
+          self.owner?.watchTask?.cancel()
+          self.owner?.watchTask = nil
           self.owner?.sync.refresh()
           controller.dismiss(animated: true) { self.onComplete?(action) }
           self.owner?.retainedCoordinator = nil

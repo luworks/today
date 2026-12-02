@@ -88,50 +88,13 @@
     private let lineWidth: CGFloat = 6
 
     var body: some View {
-      TimelineView(.periodic(from: presentation.now, by: 1)) { context in
-        let left = timer.remaining(now: presentation.now)
-        let fraction = timer.total > 0 && !isRinging ? left / Double(timer.total) : 0
-        HStack(spacing: 12) {
-          ZStack {
-            Circle().stroke(Color(.tertiarySystemFill), lineWidth: lineWidth)
-            Circle()
-              .trim(from: 0, to: fraction)
-              .stroke(
-                timer.isPaused ? Color(.systemGray) : Color.orange,
-                style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
-              )
-              .rotationEffect(.degrees(-90))
-            VStack(spacing: 0) {
-              Text(isRinging ? "0:00" : TimerList.clock(left))
-                .font(.system(size: 30, weight: .light).monospacedDigit())
-                .foregroundStyle(timer.isPaused ? Color.secondary : Color.primary)
-                .minimumScaleFactor(0.5)
-                .lineLimit(1)
-                .contentTransition(.numericText(countsDown: true))
-                .accessibilityLabel(
-                  TimerList.spokenRemaining(timer, ringing: isRinging, now: presentation.now)
-                )
-                .accessibilityIdentifier("timer.remaining")
-              Text(isRinging ? "Time's up" : TimerList.title(timer))
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .accessibilityHidden(true)
-            }
-            .padding(.horizontal, lineWidth + 12)
+      Group {
+        if !isRinging, !timer.isPaused {
+          TimelineView(.periodic(from: presentation.now, by: 1)) { _ in
+            content(now: presentation.now)
           }
-          .frame(width: ring, height: ring)
-          .accessibilityElement(children: .contain)
-          Spacer(minLength: 0)
-          if !isRinging {
-            TimerRoundButton(kind: timer.isPaused ? .play : .pause, size: 56, action: onPauseResume)
-              .accessibilityLabel(timer.isPaused ? "Resume" : "Pause")
-              .accessibilityIdentifier("timer.pause")
-          }
-          TimerRoundButton(kind: .cancel, size: 56, action: onCancel)
-            .accessibilityLabel(isRinging ? "Stop" : "Cancel timer")
-            .accessibilityIdentifier(isRinging ? "timer.stop" : "timer.cancel")
+        } else {
+          content(now: presentation.now)
         }
       }
       .padding(.horizontal, 18)
@@ -142,6 +105,53 @@
       )
       .accessibilityElement(children: .contain)
       .accessibilityIdentifier("timer.card")
+    }
+
+    private func content(now: Date) -> some View {
+      let left = timer.remaining(now: now)
+      let fraction = timer.total > 0 && !isRinging ? left / Double(timer.total) : 0
+      return HStack(spacing: 12) {
+        ZStack {
+          Circle().stroke(Color(.tertiarySystemFill), lineWidth: lineWidth)
+          Circle()
+            .trim(from: 0, to: fraction)
+            .stroke(
+              timer.isPaused ? Color(.systemGray) : Color.orange,
+              style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
+            )
+            .rotationEffect(.degrees(-90))
+          VStack(spacing: 0) {
+            Text(isRinging ? "0:00" : TimerList.clock(left))
+              .font(.system(size: 30, weight: .light).monospacedDigit())
+              .foregroundStyle(timer.isPaused ? Color.secondary : Color.primary)
+              .minimumScaleFactor(0.5)
+              .lineLimit(1)
+              .contentTransition(.numericText(countsDown: true))
+              .accessibilityLabel(
+                TimerList.spokenRemaining(timer, ringing: isRinging, now: now)
+              )
+              .accessibilityIdentifier("timer.remaining")
+            Text(isRinging ? "Time's up" : TimerList.title(timer))
+              .font(.footnote)
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
+              .minimumScaleFactor(0.7)
+              .accessibilityHidden(true)
+          }
+          .padding(.horizontal, lineWidth + 12)
+        }
+        .frame(width: ring, height: ring)
+        .accessibilityElement(children: .contain)
+        Spacer(minLength: 0)
+        if !isRinging {
+          TimerRoundButton(kind: timer.isPaused ? .play : .pause, size: 56, action: onPauseResume)
+            .accessibilityLabel(timer.isPaused ? "Resume" : "Pause")
+            .accessibilityIdentifier("timer.pause")
+        }
+        TimerRoundButton(kind: .cancel, size: 56, action: onCancel)
+          .accessibilityLabel(isRinging ? "Stop" : "Cancel timer")
+          .accessibilityIdentifier(isRinging ? "timer.stop" : "timer.cancel")
+      }
     }
   }
 #endif

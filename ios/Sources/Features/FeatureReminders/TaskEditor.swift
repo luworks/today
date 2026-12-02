@@ -450,14 +450,24 @@
       }.filter { !$0.isEmpty }
     }
 
+    private var effectiveDue: Date? {
+      hasDue
+        ? due : (repeatRule == nil ? nil : presentation.calendar.startOfDay(for: presentation.now))
+    }
+
+    private var effectiveRingsAsAlarm: Bool {
+      ringsAsAlarm && hasDue && reminder != nil
+    }
+
     private var draft: TaskSnapshot {
       TaskSnapshot(
         title: title.trimmingCharacters(in: .whitespacesAndNewlines), note: note,
         isDone: baseline?.isDone ?? false, doneAt: baseline?.doneAt,
-        durationMinutes: baseline?.durationMinutes ?? 25, due: hasDue ? due : nil,
+        durationMinutes: baseline?.durationMinutes ?? 25, due: effectiveDue,
         createdAt: baseline?.createdAt ?? presentation.now, reminderOffsetMinutes: reminder,
         listName: listName, tags: cleanedTags, flagged: flagged, repeatRule: repeatRule?.rawValue,
-        checklist: checklist, ringsAsAlarm: ringsAsAlarm, reminderAlert: baseline?.reminderAlert)
+        checklist: checklist, ringsAsAlarm: effectiveRingsAsAlarm,
+        reminderAlert: baseline?.reminderAlert)
     }
 
     private var workingTask: OneTask? { task ?? savedTask }
@@ -536,16 +546,14 @@
       t.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
       t.note = note
       // A repeating reminder needs a date (Apple Reminders refuses one without): like Apple's app, today.
-      t.due =
-        hasDue
-        ? due : (repeatRule == nil ? nil : presentation.calendar.startOfDay(for: presentation.now))
+      t.due = effectiveDue
       t.reminderOffsetMinutes = reminder
       t.listName = listName
       t.tags = cleanedTags
       t.flagged = flagged
       t.repeatRule = repeatRule?.rawValue
       t.checklist = checklist.filter { !$0.title.trimmingCharacters(in: .whitespaces).isEmpty }
-      t.ringsAsAlarm = ringsAsAlarm
+      t.ringsAsAlarm = effectiveRingsAsAlarm
       if creating {
         t.createdAt = presentation.now
         context.insert(t)

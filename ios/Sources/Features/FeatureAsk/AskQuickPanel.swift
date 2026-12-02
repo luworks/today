@@ -22,7 +22,9 @@
             "When",
             selection: Binding(
               get: { draft.when }, set: { draft.set($0, now: now, calendar: calendar) }),
-            displayedComponents: draft.kind == .alarm ? [.hourAndMinute] : [.date, .hourAndMinute]
+            displayedComponents: draft.kind == .alarm
+              ? [.hourAndMinute]
+              : (draft.kind == .event && draft.isAllDay ? [.date] : [.date, .hourAndMinute])
           )
           .datePickerStyle(.compact)
           .padding(.horizontal, 12)
@@ -74,14 +76,15 @@
         presets: draft.kind == .alarm ? AskQuickDraft.alarmPresets : nil,
         nudges: draft.kind == .alarm ? AskQuickDraft.alarmNudges : QuickTime.nudges
       ) { date in
-        withAnimation(.snappy) { draft.set(date, now: now, calendar: calendar) }
+        withAnimation(.snappy) { draft.set(date, now: now, calendar: calendar, clearAllDay: true) }
       }
     }
 
     private var lengths: some View {
       Picker("Length", selection: lengthSelection) {
-        ForEach(AskQuickDraft.eventLengths, id: \.self) { minutes in
-          Text(minutes < 60 ? "\(minutes) min" : "\(minutes / 60) h").tag(minutes)
+        ForEach(AskQuickDraft.lengthChoices(including: draft.durationMinutes), id: \.self) {
+          minutes in
+          Text(AskQuickDraft.lengthLabel(minutes)).tag(minutes)
         }
         Text("All-day").tag(0)
       }
@@ -119,8 +122,7 @@
     }
 
     private func clock(_ date: Date) -> String {
-      let t = calendar.dateComponents([.hour, .minute], from: date)
-      return String(format: "%02d:%02d", t.hour ?? 0, t.minute ?? 0)
+      format(date, Date.FormatStyle(date: .omitted, time: .shortened))
     }
     private var day: Date.FormatStyle { .dateTime.weekday(.abbreviated).month(.abbreviated).day() }
 
@@ -141,11 +143,9 @@
     private var detail: String {
       switch draft.kind {
       case .event:
-        if draft.isAllDay { return "" }
-        let m = draft.durationMinutes
-        return m < 60 ? "\(m) min" : (m % 60 == 0 ? "\(m / 60) h" : "\(m / 60) h \(m % 60) min")
+        draft.isAllDay ? "" : AskQuickDraft.lengthLabel(draft.durationMinutes)
       case .reminder, .alarm:
-        return QuickTime.relative(draft.when, now: now)
+        QuickTime.relative(draft.when, now: now)
       }
     }
   }

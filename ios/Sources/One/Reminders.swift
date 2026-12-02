@@ -148,8 +148,12 @@
         else { continue }
         if rings, event.ringsAsAlarm { continue }
         let id = Self.key(event.persistentModelID)
+        var style = Date.FormatStyle(date: .omitted, time: .shortened)
+        style.locale = runtime.locale
+        style.calendar = runtime.calendar
+        style.timeZone = runtime.calendar.timeZone
         let body =
-          event.start.formatted(date: .omitted, time: .shortened)
+          event.start.formatted(style)
           + " · \(event.durationMinutes) min"
         requests.append(
           (
@@ -162,15 +166,25 @@
 
       let pending = await center.pendingNotificationRequests()
       let fallbacks = rings ? [] : Set(tasks.filter(\.ringsAsAlarm).map(\.persistentModelID))
+      let openTaskIDs = Set(tasks.map(\.persistentModelID))
+      let eventIDs = Set(events.map(\.persistentModelID))
       var snoozed: [UNNotificationRequest] = []
       var dropped: [String] = []
       for snooze in pending where snooze.identifier.hasPrefix(Self.snoozePrefix) {
-        // A snoozed event isn't a reminder; this setting leaves it alone.
+        let id = (snooze.content.userInfo["key"] as? String).flatMap(Self.identifier(from:))
+        // A snoozed event isn't a reminder; drop it only if the event was deleted.
         guard snooze.content.categoryIdentifier != Self.eventCategory else {
-          snoozed.append(snooze)
+          if let id, !eventIDs.contains(id) {
+            dropped.append(snooze.identifier)
+          } else {
+            snoozed.append(snooze)
+          }
           continue
         }
-        let id = (snooze.content.userInfo["key"] as? String).flatMap(Self.identifier(from:))
+        if let id, !openTaskIDs.contains(id) {
+          dropped.append(snooze.identifier)
+          continue
+        }
         let delivery = ReminderPlan.delivery(
           choice, isAlarmFallback: id.map { fallbacks.contains($0) } ?? false)
         guard let level = Self.level(delivery) else {

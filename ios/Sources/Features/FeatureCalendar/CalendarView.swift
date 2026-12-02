@@ -1772,7 +1772,19 @@
   /// The 2 Day grid's sideways scroll, in day columns from today (1.5 = halfway between tomorrow and the day after as
   /// the first column). Observed apart from the grid, so only the header and the all-day row redraw while the finger moves.
   @Observable private final class DayScroll {
-    var columns: CGFloat = 0
+    var columns: CGFloat = 0 {
+      didSet {
+        let next = Self.bounds(for: columns)
+        if next != visibleDayBounds { visibleDayBounds = next }
+      }
+    }
+    private(set) var visibleDayBounds: Range<Int> = 0..<TwoDayView.columns
+
+    private static func bounds(for columns: CGFloat) -> Range<Int> {
+      let left = Int(columns.rounded(.down))
+      let right = Int((columns + CGFloat(TwoDayView.columns)).rounded(.up))
+      return left..<max(left + 1, right)
+    }
   }
 
   /// Two days side by side on a time grid, like Apple Calendar's multi-day view on iPhone: swipe sideways to move one
@@ -1956,9 +1968,12 @@
 
     // A single axis shared by every visible column and the hour gutter.
     private var gapLayout: CalendarGapLayout {
-      let left = Int(scroll.columns.rounded(.down))
-      let right = Int((scroll.columns + CGFloat(Self.columns)).rounded(.up))
-      let days = (left..<max(left + 1, right)).map { offset in
+      guard compressEmptyHours else {
+        return CalendarGapLayout(
+          days: [], pointsPerHour: Double(hourHeight), minimumGapMinutes: 120,
+          compressedGapHeight: 44, expandedGaps: expandedGaps)
+      }
+      let days = scroll.visibleDayBounds.map { offset in
         let day = date(offset)
         let interval =
           cal.dateInterval(of: .day, for: day) ?? DateInterval(start: day, duration: 86400)
@@ -1976,7 +1991,7 @@
         return CalendarGapLayout.Day(intervals: spans, marks: marks)
       }
       return CalendarGapLayout(
-        days: compressEmptyHours ? days : [], pointsPerHour: Double(hourHeight),
+        days: days, pointsPerHour: Double(hourHeight),
         minimumGapMinutes: 120, compressedGapHeight: 44, expandedGaps: expandedGaps)
     }
 

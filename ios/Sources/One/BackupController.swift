@@ -280,6 +280,9 @@
         for task in try copy.mainContext.fetch(FetchDescriptor<OneTask>()) {
           task.ringsAsAlarm = false
         }
+        for event in try copy.mainContext.fetch(FetchDescriptor<OneEvent>()) {
+          event.ringsAsAlarm = false
+        }
         try copy.mainContext.save()
       }
       let preferences = Self.explicitPreferences(defaults, domain: preferencesDomain)
@@ -331,10 +334,13 @@
         "today.appearance", "today.setting.newReminderList", "today.setting.newEventCalendar",
         "today.setting.newAlarmSound", "today.setting.calendarStart", "today.setting.firstWeekday",
         "today.setting.eventSound", "today.setting.reminderSound",
+        "today.setting.quickPresets", "today.setting.reminderInterruption",
+        "today.setting.aiChanges",
         "activity.setting.retention", "reminders.smartOrder", "reminders.smartHidden",
       ]
       let integers: Set<String> = [
         "today.setting.newEventAlert", "today.setting.newAlarmSnooze",
+        "today.setting.freeRowMinutes", "today.setting.newEventMinutes",
       ]
       let arrays: Set<String> = [
         "today.worldClock.cities"

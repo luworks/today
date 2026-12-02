@@ -65,12 +65,12 @@
     ) {
       // UI tests run on a throwaway store; keep them from replacing what the widget shows.
       guard enabled, !disposed else { return }
-      let (items, settledEvents) = visibleItems(
-        tasks: tasks, events: events, alarms: alarms, now: now, calendar: calendar)
       // Right after launch EventKit is still warming up and system events read as none; writing now would blank them
       // on the widget. The store bumps `CalendarSync.version` when it's ready, which calls this again.
       let sync = calendarService
       guard sync.isReady else { return }
+      let (items, settledEvents) = visibleItems(
+        tasks: tasks, events: events, alarms: alarms, now: now, calendar: calendar)
       // Before the unchanged-snapshot return: the card's three-hour window moves even when the items do not.
       upNext?.refresh(items: items, now: now)
       let settings = WidgetSnapshot.CalendarSettings(
@@ -153,7 +153,7 @@
           noteSettled(rows) { $0.identity(of: e, start: entry.start, calendar: calendarService) }
           result += withTravel(
             rows, externalID: e.externalID, start: entry.start, isAllDay: entry.isAllDay,
-            fallbackAddress: "", now: now)
+            fallbackAddress: e.location ?? "", now: now)
         case .task, .alarm:
           break  // both are added below, one row each; `make` is not given any alarms
         }

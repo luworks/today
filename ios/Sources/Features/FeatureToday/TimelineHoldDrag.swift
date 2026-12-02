@@ -263,11 +263,15 @@
         } else {
           return
         }
+        let dt =
+          display.targetTimestamp > display.timestamp
+          ? min(1.0 / 30.0, display.targetTimestamp - display.timestamp)
+          : min(1.0 / 30.0, display.duration)
         let lowest = -insets.top
         let highest = max(lowest, list.contentSize.height - list.bounds.height + insets.bottom)
         let next = min(
           highest,
-          max(lowest, list.contentOffset.y + depth * Self.edgeSpeed * CGFloat(display.duration)))
+          max(lowest, list.contentOffset.y + depth * Self.edgeSpeed * CGFloat(dt)))
         guard next != list.contentOffset.y else { return }
         list.contentOffset.y = next
         parent.model.move(to: point)

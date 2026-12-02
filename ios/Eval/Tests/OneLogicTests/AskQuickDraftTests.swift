@@ -141,4 +141,30 @@ final class AskQuickDraftTests: XCTestCase {
     d.read("交房租 明天下午3点", now: now, calendar: calendar)
     XCTAssertEqual(d.when, date(29, 15))
   }
+
+  func testPickingTimeClearsEventAllDayAndDateOnlyPreservesIt() {
+    var d = AskQuickDraft(kind: .event, now: now, calendar: calendar)
+    d.isAllDay = true
+    d.set(date(29, 15), now: now, calendar: calendar)
+    XCTAssertTrue(d.isAllDay)
+    d.set(date(29, 15), now: now, calendar: calendar, clearAllDay: true)
+    XCTAssertFalse(d.isAllDay)
+    XCTAssertEqual(d.when, date(29, 15))
+  }
+
+  func testEventLengthChoicesIncludeNonDefaultDurationInOrder() {
+    XCTAssertEqual(AskQuickDraft.lengthChoices(including: 0), [30, 60, 120])
+    XCTAssertEqual(AskQuickDraft.lengthChoices(including: 60), [30, 60, 120])
+    XCTAssertEqual(AskQuickDraft.lengthChoices(including: 15), [15, 30, 60, 120])
+    XCTAssertEqual(AskQuickDraft.lengthChoices(including: 45), [30, 45, 60, 120])
+    XCTAssertEqual(AskQuickDraft.lengthChoices(including: 90), [30, 60, 90, 120])
+  }
+
+  func testEventLengthLabels() {
+    XCTAssertEqual(AskQuickDraft.lengthLabel(15), "15 min")
+    XCTAssertEqual(AskQuickDraft.lengthLabel(45), "45 min")
+    XCTAssertEqual(AskQuickDraft.lengthLabel(60), "1 h")
+    XCTAssertEqual(AskQuickDraft.lengthLabel(90), "1 h 30 min")
+    XCTAssertEqual(AskQuickDraft.lengthLabel(120), "2 h")
+  }
 }
