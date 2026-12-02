@@ -37,11 +37,11 @@
 
     /// The next full hour today, or 9:00 on another day.
     package static func defaultStart(for day: Date, now: Date, calendar cal: Calendar) -> Date {
-      let base =
-        cal.isDate(day, inSameDayAs: now)
-        ? now : (cal.date(bySettingHour: 9, minute: 0, second: 0, of: day) ?? day)
+      guard cal.isDate(day, inSameDayAs: now) else {
+        return cal.date(bySettingHour: 9, minute: 0, second: 0, of: day) ?? day
+      }
       return cal.nextDate(
-        after: base, matching: DateComponents(minute: 0), matchingPolicy: .nextTime) ?? base
+        after: now, matching: DateComponents(minute: 0), matchingPolicy: .nextTime) ?? now
     }
 
     /// `start` / `end`: a new event at a slot picked on the 2 Day grid (instead of the default time on `day`).
@@ -62,15 +62,25 @@
           for: day ?? presentation.now, now: presentation.now, calendar: presentation.calendar)
       defaultStart = rounded
       let start = event?.start ?? rounded
+      let initialEnd: Date
+      if let event, event.isAllDay {
+        let startDay = presentation.calendar.startOfDay(for: start)
+        let spanDays = max(1, event.durationMinutes / 1440)
+        initialEnd =
+          presentation.calendar.date(byAdding: .day, value: spanDays - 1, to: startDay)
+          ?? startDay
+      } else if let event {
+        initialEnd = start.addingTimeInterval(TimeInterval(event.durationMinutes * 60))
+      } else {
+        initialEnd =
+          slotEnd
+          ?? start.addingTimeInterval(
+            TimeInterval(Preferences.newEventMinutes(presentation.defaults) * 60))
+      }
       _title = State(initialValue: event?.title ?? "")
       _isAllDay = State(initialValue: event?.isAllDay ?? false)
       _start = State(initialValue: start)
-      _end = State(
-        initialValue: event == nil
-          ? slotEnd
-            ?? start.addingTimeInterval(
-              TimeInterval(Preferences.newEventMinutes(presentation.defaults) * 60))
-          : start.addingTimeInterval(TimeInterval((event?.durationMinutes ?? 60) * 60)))
+      _end = State(initialValue: initialEnd)
       _repeatRule = State(initialValue: event?.repeats)
       _reminder = State(
         initialValue: event == nil
@@ -155,6 +165,11 @@
                 event.repeats == nil ? "Delete event" : "Delete all occurrences", role: .destructive
               ) {
                 let backup = event.copy()
+                let restorable = EventUndo.canRestore(
+                  repeats: event.repeats != nil, inAppleCalendar: event.externalID != nil,
+                  attendees: event.externalID.flatMap {
+                    calendar.audience(externalID: $0)?.attendees
+                  })
                 guard calendar.delete(event) else {
                   toast?.showNotice(
                     "Couldn't delete “\(event.title)” from Calendar, so it was kept.")
@@ -166,10 +181,15 @@
                   before: plannerDayLabel(backup.start, runtime: presentation.runtime),
                   context: context)
                 context.delete(event)
-                toast?.show("Deleted “\(backup.title)”") {
-                  backup.externalID = calendar.save(backup)
-                  withAnimation(.snappy) { context.insert(backup) }
-                  try? context.save()
+                try? context.save()
+                if restorable {
+                  toast?.show("Deleted “\(backup.title)”") {
+                    backup.externalID = calendar.save(backup)
+                    withAnimation(.snappy) { context.insert(backup) }
+                    try? context.save()
+                  }
+                } else {
+                  toast?.showNotice("Deleted “\(backup.title)”")
                 }
                 dismiss()
               }
@@ -184,7 +204,7 @@
           ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
           ToolbarItem(placement: .confirmationAction) {
             Button("Done", action: save)
-              .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty)
+              .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
           }
         }
       }
@@ -232,7 +252,10 @@
         toast?.showNotice("Couldn’t save the event. " + error.localizedDescription)
         return
       }
-      if calendar.isOn { e.externalID = calendar.save(e) ?? e.externalID }
+      if calendar.isOn {
+        e.externalID = calendar.save(e) ?? e.externalID
+        if context.hasChanges { try? context.save() }
+      }
       if event == nil {
         ledger.record(
           .created, kind: "event", title: e.title,

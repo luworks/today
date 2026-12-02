@@ -51,15 +51,16 @@
             ? EventSnapshot(
               title: entry.title, start: entry.start,
               durationMinutes: max(1, Int(entry.end.timeIntervalSince(entry.start) / 60)),
-              isAllDay: entry.isAllDay, calendarName: entry.calendarTitle, externalID: id)
+              isAllDay: entry.isAllDay, calendarName: entry.calendarTitle, externalID: id,
+              location: entry.location.isEmpty ? nil : entry.location)
             : nil,
           reference: (try? JSONEncoder().encode(historyIdentity)).flatMap {
             String(data: $0, encoding: .utf8)
           },
           context: context)
-        // Undo puts back a plain copy (title, time, place) in the default calendar, for a one-off event only:
-        // a series has its own rules and attendees that a plain copy would not carry, and it was asked about first.
-        guard !entry.repeats else {
+        // Undo puts back a plain copy (title, time, place) in the default calendar, for a one-off event only
+        // with no attendees: a series or attendee event is never recreated automatically via Undo.
+        guard restorable else {
           toast?.showNotice("Deleted “\(entry.title)”")
           return
         }
@@ -68,6 +69,7 @@
           durationMinutes: max(1, Int(entry.end.timeIntervalSince(entry.start) / 60)),
           calendarName: entry.calendarTitle)
         backup.isAllDay = entry.isAllDay
+        backup.location = entry.location.isEmpty ? nil : entry.location
         toast?.show("Deleted “\(entry.title)”. Undo adds a new copy in the default calendar.") {
           // Activity's Undo may have put it back already.
           guard !ledger.isUndone(logged) else { return }
@@ -144,7 +146,7 @@
           toast?.showNotice("Removed the local copy. It was already deleted in Calendar.")
           return
         }
-        guard !wasLinked || !entry.repeats else {
+        guard !wasLinked || restorable else {
           toast?.showNotice("Deleted “\(backup.title)”")
           return
         }

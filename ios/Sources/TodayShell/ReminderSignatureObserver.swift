@@ -17,7 +17,8 @@
       Color.clear
         .accessibilityHidden(true)
         .task(id: signature) {
-          try? await Task.sleep(for: .milliseconds(300))
+          do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+          guard !Task.isCancelled else { return }
           allAlarms.forEach { $0.retireIfRung(now: session.runtime.now()) }
           await session.notifications.resync()
           await session.alarms.sync(context)
@@ -36,11 +37,14 @@
         h.combine(t.due)
         h.combine(t.reminderOffsetMinutes)
         h.combine(t.ringsAsAlarm)
+        h.combine(t.externalID)
+        h.combine(t.reminderAlert)
       }
       for a in allAlarms { h.combine(a.scheduleSignature) }
       for e in allEvents {
         h.combine(e.title)
         h.combine(e.start)
+        h.combine(e.durationMinutes)
         h.combine(e.reminderOffsetMinutes)
         h.combine(e.repeatRule)
         for occurrence in e.occurrenceOverrides {
@@ -49,6 +53,8 @@
         }
         h.combine(e.isAllDay)
         h.combine(e.ringsAsAlarm)
+        h.combine(e.externalID)
+        h.combine(e.location)
       }
       return h.finalize()
     }

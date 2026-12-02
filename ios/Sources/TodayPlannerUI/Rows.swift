@@ -149,8 +149,10 @@
       guard attention == nil || event.isAllDay else {
         let begin = start ?? event.start
         let now = presentation.now
-        return begin <= now && now < begin.addingTimeInterval(event.duration)
+        let base =
+          begin <= now && now < begin.addingTimeInterval(event.duration)
           ? "now" : DurationLabel.text(minutes: event.durationMinutes)
+        return base + (travel.map { " · " + $0 } ?? "")
       }
       return detail + (travel.map { " · " + $0 } ?? "")
     }

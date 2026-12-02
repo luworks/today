@@ -235,6 +235,7 @@
         }
       }
       .listStyle(.plain)
+      .contentMargins(.bottom, 96, for: .scrollContent)
       .scrollDismissesKeyboard(.interactively)
       .tint(color)
       .navigationBarTitleDisplayMode(.inline)
@@ -597,8 +598,10 @@
     }
 
     private func toggle(_ p: Panel) {
-      withAnimation(.snappy) { panel = panel == p ? nil : p }
+      let opening = panel != p
+      withAnimation(.snappy) { panel = opening ? p : nil }
       keepFocus()
+      if opening { DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { reveal() } }
     }
 
     private func close() {

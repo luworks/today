@@ -177,6 +177,7 @@
           .scrollContentBackground(.hidden)
           .environment(\.defaultMinListRowHeight, 0)
           .contentMargins(.top, 6, for: .scrollContent)
+          .drawerSwipeExcluded()
           .gesture(
             HorizontalPan(
               onTouchDown: scrub.touchDown, onChange: scrub.dragged, onEnd: scrub.released)

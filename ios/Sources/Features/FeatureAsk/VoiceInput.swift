@@ -28,6 +28,7 @@
     package func start() async {
       generation += 1
       let token = generation
+      state = .idle
       transcript = ""
       await driver.start(
         onTranscript: { [weak self] text in

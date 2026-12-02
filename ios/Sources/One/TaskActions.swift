@@ -227,6 +227,7 @@
         channel: channel,
         snapshot: Ledger.snapshot(of: task), context: context)
       withAnimation { context.delete(task) }
+      try? context.save()
       toast?.show("Deleted “\(backup.title)”") {
         withAnimation { context.insert(backup) }
         try? context.save()

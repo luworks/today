@@ -109,8 +109,10 @@
     private var rowDetail: String {
       guard attention == nil || event.isAllDay else {
         let now = presentation.now
-        return event.start <= now && now < event.end
+        let base =
+          event.start <= now && now < event.end
           ? "now" : DurationLabel.text(minutes: event.durationMinutes)
+        return base + (travel.map { " · " + $0 } ?? "")
       }
       return detail + (travel.map { " · " + $0 } ?? "")
     }

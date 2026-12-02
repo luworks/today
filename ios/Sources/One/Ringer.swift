@@ -253,6 +253,7 @@
       }
 
       package static func reconcile(_ context: ModelContext, driver: Ringer) async {
+        defer { if context.hasChanges { try? context.save() } }
         let now = driver.runtime.now()
         let alarms = (try? context.fetch(FetchDescriptor<OneAlarm>())) ?? []
         let tasks =

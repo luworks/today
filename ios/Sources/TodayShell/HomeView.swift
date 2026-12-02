@@ -576,7 +576,7 @@
         switch item {
         case .event:
           EventEditor(
-            day: tab == .calendar ? calendarDay : session.runtime.now(), calendar: session.calendar,
+            day: newEventDay, calendar: session.calendar,
             actions: session.actions, ledger: session.ledger, alarms: session.alarms,
             presentation: presentation)
         case .alarm:
@@ -630,6 +630,7 @@
         .onChange(of: QuickAction.shared.pending, initial: true) { _, type in
           guard let type else { return }
           QuickAction.shared.pending = nil
+          dismissOverlays()
           switch type {
           case "com.luworks.today.ask": openAsk(nil)
           case "com.luworks.today.newTask": newReminder()
@@ -690,9 +691,7 @@
         // Widget rows link here (today://today?day=…): open Today on that day.
         .onOpenURL { url in
           guard let day = WidgetLink.day(from: url) else { return }
-          closeAsk()
-          showsSearch = false
-          drawer.set(open: false, animated: false)
+          dismissOverlays()
           tab = .today
           todayDay = day
         }
@@ -831,6 +830,26 @@
       .accessibilityHint("Starts a new chat. You can also pull down on Today or Calendar.")
     }
 
+    private var newEventDay: Date {
+      switch tab {
+      case .today: todayDay
+      case .calendar: calendarDay
+      default: session.runtime.now()
+      }
+    }
+
+    private func dismissOverlays() {
+      if askVisible { closeAsk() }
+      editor = nil
+      showsSettings = false
+      showsActivity = false
+      showsSearch = false
+      tidying = nil
+      newItem = nil
+      addingCity = false
+      drawer.set(open: false, animated: false)
+    }
+
     /// A new event: Apple's own editor when Calendar access is on (presented by UIKit, see `NativeEvents`), else ours.
     private func newEvent() {
       guard session.calendar.usesNativeEditor else {
@@ -844,7 +863,7 @@
       native.edit(
         identifier: nil,
         start: EventEditor.defaultStart(
-          for: tab == .calendar ? calendarDay : session.runtime.now(), now: session.runtime.now(),
+          for: newEventDay, now: session.runtime.now(),
           calendar: session.runtime.calendar), end: nil, onComplete: nil)
     }
 

@@ -143,7 +143,8 @@
       .onChange(of: trigger) { _, new in run = new }
       .task(id: trigger) {
         guard trigger > 0 else { return }
-        try? await Task.sleep(for: PullToAskWelcome.beats[1].delay)
+        do { try await Task.sleep(for: PullToAskWelcome.beats[1].delay) } catch { return }
+        guard !Task.isCancelled else { return }
         secondBeat += 1
       }
     }

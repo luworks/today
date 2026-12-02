@@ -58,7 +58,11 @@
     @State private var opened: Opened?
     @State private var recents: [String]
     @State private var quick: Quick?
+    @State private var showAllTasks = false
+    @State private var showAllEvents = false
     @State private var calendarSnapshot: CalendarSnapshot?
+
+    private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private struct CalendarRequest: Equatable {
       let day: Date
@@ -89,7 +93,7 @@
       guard calendar.isOn else { return nil }
       let cal = presentation.calendar
       let today = cal.startOfDay(for: presentation.now)
-      let empty = query.trimmingCharacters(in: .whitespaces).isEmpty
+      let empty = trimmedQuery.isEmpty
       if empty {
         guard quick == .events else { return nil }
       } else {
@@ -142,8 +146,9 @@
     package var body: some View {
       NavigationStack {
         let r = results
+        let showingQuery = !trimmedQuery.isEmpty
         List {
-          if !query.isEmpty {
+          if showingQuery {
             PillSwitcher(
               items: Scope.allCases, selection: $scope,
               title: { $0.rawValue }, identifier: { "search.scope." + $0.rawValue.lowercased() }
@@ -152,7 +157,7 @@
             .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
           }
-          if query.isEmpty, quick == nil {
+          if !showingQuery, quick == nil {
             Section("Suggestions") {
               ForEach(Quick.allCases) { q in
                 Button {
@@ -199,7 +204,7 @@
             }
             if !r.tasks.isEmpty {
               Section(header: header("Reminders", r.tasks.count)) {
-                ForEach(r.tasks.prefix(limit)) { task in
+                ForEach(showAllTasks ? r.tasks : Array(r.tasks.prefix(limit))) { task in
                   Button {
                     PerformanceTrace.shared.beginPage("reminder.editor")
                     opened = .task(task)
@@ -211,11 +216,14 @@
                   }
                   .accessibilityIdentifier("search.result")
                 }
+                if !showAllTasks, r.tasks.count > limit {
+                  Button("Show all \(r.tasks.count) reminders") { showAllTasks = true }
+                }
               }
             }
             if !r.events.isEmpty {
               Section(header: header("Events", r.events.count)) {
-                ForEach(r.events.prefix(limit)) { hit in
+                ForEach(showAllEvents ? r.events : Array(r.events.prefix(limit))) { hit in
                   Button {
                     if case .system(let id) = hit.opened {
                       if let native = calendar as? any NativeCalendarService {
@@ -235,6 +243,9 @@
                   }
                   .accessibilityIdentifier("search.result")
                 }
+                if !showAllEvents, r.events.count > limit {
+                  Button("Show all \(r.events.count) events") { showAllEvents = true }
+                }
               }
             }
             if !r.alarms.isEmpty {
@@ -252,19 +263,42 @@
           }
         }
         .listStyle(.insetGrouped)
-        .performanceDestination(query.isEmpty ? "search" : "search.results")
+        .performanceDestination(!showingQuery ? "search" : "search.results")
         .safeAreaInset(edge: .top, spacing: 0) { searchBar }
         .overlay {
-          if !query.isEmpty || quick != nil, r.isEmpty {
-            ContentUnavailableView.search(text: query)
+          if showingQuery, r.isEmpty {
+            ContentUnavailableView.search(text: trimmedQuery)
+          } else if let quick, !showingQuery, r.isEmpty {
+            ContentUnavailableView {
+              Label("No \(quick.rawValue.lowercased())", systemImage: quick.symbol)
+            } description: {
+              Text("Nothing matches this filter right now.")
+            } actions: {
+              Button("Clear filter") { self.quick = nil }
+            }
           }
         }
         .toolbar(.hidden, for: .navigationBar)
         .onAppear { focused = true }
+        .onChange(of: query) { _, _ in
+          if !trimmedQuery.isEmpty { quick = nil }
+          showAllTasks = false
+          showAllEvents = false
+        }
+        .onChange(of: scope) { _, _ in
+          showAllTasks = false
+          showAllEvents = false
+        }
+        .onChange(of: quick) { _, _ in
+          showAllTasks = false
+          showAllEvents = false
+        }
         .task(id: calendarRequest) {
           guard !Task.isCancelled else { return }
           if let request = calendarRequest {
-            let values = calendar.events(in: request.window(now: presentation.now))
+            let values = await calendar.loadEvents(
+              in: request.window(now: presentation.now), excluding: [])
+            guard !Task.isCancelled else { return }
             calendarSnapshot = CalendarSnapshot(request: request, events: values)
           } else {
             calendarSnapshot = nil
@@ -357,10 +391,10 @@
     }
 
     private var results: Results {
-      if query.trimmingCharacters(in: .whitespaces).isEmpty, let quick {
+      let q = trimmedQuery
+      if q.isEmpty, let quick {
         return quickResults(quick)
       }
-      let q = query.trimmingCharacters(in: .whitespaces)
       guard !q.isEmpty else { return Results() }
       var out = Results()
       if scope == .all || scope == .reminders {
@@ -375,11 +409,13 @@
       }
       if scope == .all || scope == .events {
         var hits: [EventHit] = events.filter {
-          SearchMatch.matches(q, in: [$0.title, $0.calendarName])
+          !calendar.isHidden(externalID: $0.externalID)
+            && SearchMatch.matches(
+              q, in: [$0.title, $0.location ?? "", $0.note, $0.calendarName])
         }.map { e in
           EventHit(
             id: "o\(e.persistentModelID.hashValue)", title: e.title, calendarName: e.calendarName,
-            start: e.start, color: .blue,
+            start: e.start, color: calendar.color(forExternalID: e.externalID) ?? .blue,
             opened: .event(e))
         }
         // The whole system calendar, two years either side of today (events Today mirrored are not listed twice).
@@ -434,14 +470,14 @@
         let end = cal.date(byAdding: .day, value: 7, to: presentation.now) ?? presentation.now
         let window = DateInterval(start: presentation.now, end: end)
         var hits: [EventHit] = events.compactMap { e in
-          guard
+          guard !calendar.isHidden(externalID: e.externalID),
             let next = e.occurrences(in: window, calendar: cal).first(where: {
               $0 >= presentation.now
             })
           else { return nil }
           return EventHit(
             id: "o\(e.persistentModelID.hashValue)", title: e.title, calendarName: e.calendarName,
-            start: next, color: .blue,
+            start: next, color: calendar.color(forExternalID: e.externalID) ?? .blue,
             opened: .event(e))
         }
         for s in systemEvents where s.start >= presentation.now && s.start < window.end {

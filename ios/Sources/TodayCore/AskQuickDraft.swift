@@ -6,6 +6,17 @@ public struct AskQuickDraft: Equatable, Sendable {
   public static let alarmPresets: [(hour: Int, minute: Int)] = [(6, 30), (7, 0), (7, 30), (8, 0)]
   public static let alarmNudges = [5, 10, 30, 60]
 
+  public static func lengthChoices(including minutes: Int) -> [Int] {
+    guard minutes > 0, !eventLengths.contains(minutes) else { return eventLengths }
+    return (eventLengths + [minutes]).sorted()
+  }
+
+  public static func lengthLabel(_ minutes: Int) -> String {
+    if minutes < 60 { return "\(minutes) min" }
+    if minutes % 60 == 0 { return "\(minutes / 60) h" }
+    return "\(minutes / 60) h \(minutes % 60) min"
+  }
+
   struct Timing: Equatable, Sendable {
     var day: Date?
     var hour: Int?
@@ -35,7 +46,10 @@ public struct AskQuickDraft: Equatable, Sendable {
     }
   }
 
-  public mutating func set(_ date: Date, now: Date, calendar: Calendar) {
+  public mutating func set(
+    _ date: Date, now: Date, calendar: Calendar, clearAllDay: Bool = false
+  ) {
+    if clearAllDay, kind == .event { isAllDay = false }
     when = kind == .alarm ? Self.nextRing(date, now: now, calendar: calendar) : date
   }
 

@@ -187,5 +187,54 @@
         try RecoveryGenerations.read(in: folder, account: "local-test")
       }
     }
+
+    @Test func eventAlarmFlagIsClearedOnPayloadAndAllPreferenceTypesValidate() throws {
+      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+      try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+      defer { try? FileManager.default.removeItem(at: root) }
+      let container = try ModelContainer(
+        for: BackupController.schema,
+        configurations: ModelConfiguration(url: root.appendingPathComponent("source.store")))
+      let event = OneEvent(
+        title: "Flight", start: Date(timeIntervalSince1970: 1_800_000_000), durationMinutes: 60)
+      event.reminderOffsetMinutes = 15
+      event.ringsAsAlarm = true
+      container.mainContext.insert(event)
+      try container.mainContext.save()
+
+      let historyURL = root.appendingPathComponent("source.activity.sqlite")
+      _ = try ActivityStore(location: .file(historyURL))
+      let suite = "backup-prefs-\(UUID().uuidString)"
+      let defaults = UserDefaults(suiteName: suite)!
+      defer { defaults.removePersistentDomain(forName: suite) }
+      defaults.set(15, forKey: Preferences.freeRowMinutesKey)
+      defaults.set(45, forKey: Preferences.newEventMinutesKey)
+      defaults.set("9:00,14:00", forKey: Preferences.quickPresetsKey)
+      defaults.set("standard", forKey: Preferences.reminderInterruptionKey)
+      defaults.set("previewFirst", forKey: Preferences.aiChangesKey)
+
+      let files = try BackupController.payload(
+        container: container, activityURL: historyURL, defaults: defaults, preferencesDomain: suite)
+      #expect(event.ringsAsAlarm)
+      let restoredStoreURL = root.appendingPathComponent("payload.store")
+      try files["default.store"]?.write(to: restoredStoreURL)
+      let payloadContainer = try ModelContainer(
+        for: BackupController.schema,
+        configurations: ModelConfiguration(url: restoredStoreURL))
+      let copiedEvent = try #require(
+        try payloadContainer.mainContext.fetch(FetchDescriptor<OneEvent>()).first)
+      #expect(!copiedEvent.ringsAsAlarm)
+
+      let rawPrefs =
+        try JSONSerialization.jsonObject(
+          with: try #require(files["preferences.json"])) as? [String: Any]
+      try BackupController.validatePreferences(try #require(rawPrefs))
+      #expect(throws: (any Error).self) {
+        try BackupController.validatePreferences([Preferences.freeRowMinutesKey: true])
+      }
+      #expect(throws: (any Error).self) {
+        try BackupController.validatePreferences([Preferences.aiChangesKey: 1])
+      }
+    }
   }
 #endif

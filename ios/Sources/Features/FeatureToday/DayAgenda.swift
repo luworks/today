@@ -113,9 +113,11 @@
         let dayItems = frozenDayItems ?? items(on: day, now: now)
         let plan = makePlan(dayItems)
         let rows = timelineRows(plan)
+        let marks = isPastDay ? [] : ribbonMarks(plan)
+        let currentOverdue = isTodayTab ? overdue : []
         VStack(spacing: 0) {
-          if !isPastDay, !plan.marks.isEmpty { ribbon(plan, proxy: proxy) }
-          list(items: dayItems, rows: rows)
+          if !marks.isEmpty { ribbon(plan, marks: marks, proxy: proxy) }
+          list(items: dayItems, rows: rows, overdue: currentOverdue)
             .contentMargins(
               .bottom, isToday ? TodayTimeline.continuationHeight : 0, for: .scrollContent
             )
@@ -162,12 +164,8 @@
           if empty { settledOpen = false }
         }
       }
-      .onChange(of: tasks.map { "\($0.title)|\($0.due?.timeIntervalSince1970 ?? 0)|\($0.isDone)" })
-      { _, _ in loadHistory() }
-      .onChange(of: events.map { "\($0.title)|\($0.start.timeIntervalSince1970)" }) { _, _ in
-        loadHistory()
-      }
-      .onChange(of: alarms.map { "\($0.label)|\($0.hour)|\($0.minute)|\($0.isOn)" }) { _, _ in
+      .onChange(of: scheduleDigest) { _, _ in
+        observePlans()
         loadHistory()
       }
       .overlay { TimelineDragOverlay(model: drag).allowsHitTesting(false) }
@@ -182,6 +180,7 @@
         id:
           "\(cal.startOfDay(for: day).timeIntervalSince1970)|\(scenePhase == .active)|\(tasks.count)|\(calendar.version)|\(events.count)|\(alarms.count)"
       ) {
+        observePlans()
         loadHistory()
       }
       .alert(
@@ -224,7 +223,10 @@
       }
       .task {
         while !Task.isCancelled {
-          try? await Task.sleep(for: .seconds(60))
+          let seconds = presentation.now.timeIntervalSinceReferenceDate.truncatingRemainder(
+            dividingBy: 60)
+          let delay = max(0.5, 60 - (seconds < 0 ? seconds + 60 : seconds) + 0.1)
+          do { try await Task.sleep(for: .seconds(delay)) } catch { break }
           refreshClock()
           if !Task.isCancelled, showsWeather, isTodayTab, scenePhase == .active {
             weather.update(enabled: true)
@@ -245,9 +247,28 @@
 
     private var isPastDay: Bool { cal.startOfDay(for: day) < cal.startOfDay(for: now) }
 
+    private var scheduleDigest: Int {
+      var h = Hasher()
+      for task in tasks {
+        h.combine(task.title)
+        h.combine(task.due)
+        h.combine(task.isDone)
+      }
+      for event in events {
+        h.combine(event.title)
+        h.combine(event.start)
+      }
+      for alarm in alarms {
+        h.combine(alarm.label)
+        h.combine(alarm.hour)
+        h.combine(alarm.minute)
+        h.combine(alarm.isOn)
+      }
+      return h.finalize()
+    }
+
     /// Reads the day's history from the Activity store: indexed, paged day-range queries (`DayHistory.load`). Read-only.
     private func loadHistory() {
-      observePlans()
       let start = cal.startOfDay(for: day)
       guard isPastDay, let store = ledger.activity.store else {
         history = DayHistory()
@@ -310,7 +331,7 @@
     private var isTodayTab: Bool { cal.isDate(day, inSameDayAs: now) }
 
     private func list(
-      items: DayItems, rows: [TimelineItem]
+      items: DayItems, rows: [TimelineItem], overdue: [OneTask]
     ) -> some View {
       List {
         if isTodayTab { TodayTimerRows(controller: timers, open: openTimer) }
@@ -347,7 +368,7 @@
         if settlesHere, let error = actions.focus.errorMessage {
           Text(error).font(.footnote).foregroundStyle(.secondary)
         }
-        if isTodayTab, !overdue.isEmpty { overdueSection }
+        if !overdue.isEmpty { overdueSection(overdue) }
         if isTodayTab, showsFreeTime, let conclusion = deadlineConclusion(items) {
           conclusionLine(conclusion, anytime: items.anytime)
         }
@@ -443,7 +464,9 @@
           }
         }
       } else {
-        if items.timeline.isEmpty, items.anytime.isEmpty {
+        if items.allDay.isEmpty, items.externalAllDay.isEmpty, items.anytime.isEmpty,
+          !rows.contains(where: \.isPlanned)
+        {
           Text("Nothing planned").foregroundStyle(.secondary)
             .listRowSeparator(.hidden)
         }
@@ -504,9 +527,9 @@
       }
     }
 
-    private func ribbon(_ plan: DayPlan, proxy: ScrollViewProxy) -> some View {
+    private func ribbonMarks(_ plan: DayPlan) -> [DayRibbon.Mark] {
       let current = isToday ? now : nil
-      let marks = zip(plan.planned, plan.marks).filter {
+      return zip(plan.planned, plan.marks).filter {
         !TodayTimeline.isFinished($0.1, now: current)
       }.map { item, entry in
         let repeats: Bool = if case .due(let task) = item { task.repeats != nil } else { false }
@@ -514,6 +537,12 @@
           start: entry.start, end: entry.end, kind: entry.kind, repeats: repeats,
           faded: entry.isDone, late: TodayTimeline.isOpenPast(entry, now: current))
       }
+    }
+
+    private func ribbon(
+      _ plan: DayPlan, marks: [DayRibbon.Mark], proxy: ScrollViewProxy
+    ) -> some View {
+      let current = isToday ? now : nil
       let targets = ribbonTargets(plan)
       return DayRibbon(
         marks: marks, range: plan.range, calendar: cal, now: current, viewport: viewport,
@@ -1102,7 +1131,7 @@
       }
     }
 
-    private var overdueRows: some View {
+    private func overdueRows(_ overdue: [OneTask]) -> some View {
       ForEach(overdue) { task in
         TaskRow(
           task: task, compact: true, agendaDay: day, onDelete: { requestDelete(task) },
@@ -1111,7 +1140,7 @@
       }
     }
 
-    @ViewBuilder private var overdueSection: some View {
+    @ViewBuilder private func overdueSection(_ overdue: [OneTask]) -> some View {
       HStack(spacing: 12) {
         Button {
           withAnimation(reduceMotion ? nil : .snappy) { showsAllOverdue.toggle() }
@@ -1142,7 +1171,7 @@
       }
       .listRowSeparator(.hidden)
       .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
-      if showsAllOverdue { overdueRows }
+      if showsAllOverdue { overdueRows(overdue) }
     }
 
     private var settledRecords: [FocusRecord] {
@@ -1247,7 +1276,8 @@
         identity: record.identity, reference: record.localReference)
       {
         return FocusTarget(
-          identity: record.identity, reference: record.localReference, title: event.title)
+          identity: record.identity, reference: record.localReference, title: event.title,
+          subject: AskSubject(event: event))
       }
       return nil
     }

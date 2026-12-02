@@ -168,6 +168,7 @@
       }
 
       func attach(to window: UIWindow?) {
+        resumeScrolling()
         recognizer.view?.removeGestureRecognizer(recognizer)
         window?.addGestureRecognizer(recognizer)
       }
