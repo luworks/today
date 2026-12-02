@@ -1771,7 +1771,7 @@
 
   /// The 2 Day grid's sideways scroll, in day columns from today (1.5 = halfway between tomorrow and the day after as
   /// the first column). Observed apart from the grid, so only the header and the all-day row redraw while the finger moves.
-  @Observable private final class DayScroll {
+  @MainActor @Observable private final class DayScroll {
     var columns: CGFloat = 0 {
       didSet {
         let next = Self.bounds(for: columns)
@@ -1792,7 +1792,7 @@
   /// Events are tinted blocks in their calendar's color; reminders with a time and alarms are one-line chips.
   /// Nothing on the grid moves by drag.
   private struct TwoDayView: View {
-    static let columns = 2
+    nonisolated static let columns = 2
     let calendar: any CalendarService
     @Environment(PlannerPresentation.self) private var presentation
     @Environment(\.colorScheme) private var colorScheme

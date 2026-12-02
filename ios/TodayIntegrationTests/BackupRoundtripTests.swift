@@ -195,7 +195,8 @@
       let container = try ModelContainer(
         for: BackupController.schema,
         configurations: ModelConfiguration(url: root.appendingPathComponent("source.store")))
-      let event = OneEvent(title: "Flight", start: Date(timeIntervalSince1970: 1_800_000_000))
+      let event = OneEvent(
+        title: "Flight", start: Date(timeIntervalSince1970: 1_800_000_000), durationMinutes: 60)
       event.reminderOffsetMinutes = 15
       event.ringsAsAlarm = true
       container.mainContext.insert(event)
