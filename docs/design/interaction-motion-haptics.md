@@ -26,7 +26,7 @@
 | Today · 周条与点选日期 | 与 Calendar → Month 折叠后的周条是同一组件（`MonthCalendar`）：横向分页一次一周，抓手下拉展开为月网格、上推折回，点天即时选中。 [MonthFold][week] | 首个试点。采用下文轻棘轮，松手决定是否换周，保留同一星期，一次只过一周。点天即时选中。 |
 | Today · 纵向滚动与回到 Now | 有自动定位、人工触碰抢占和拖移时冻结快照，普通手势和行操作共用紧凑时间线。 [DayAgenda][agenda] | 回到 Now 是明确动作。查看、完成、Settle、删除或 Undo 后尽可能锚定当前行和屏幕位置。特别验证密集列表、回到已在看的日期。 |
 | Today · 长按移时、行侧滑与完成 | 自定义长按区分滚动、菜单与抬起后拖动。抬起和过槽都可给触感。完成行监听 `task.isDone`。取消、保存与撤销有各自的路径。 [TimelineHoldDrag][hold] · [共用任务行][rows] | 一次抬起、实际换槽才轻点。拖动时只预览时间，落位和数据提交用各自的状态；成功触感绑定真实写入来源。邻行移动时保持时间标签和身份可追踪。 |
-| Calendar · 2 Day、Month、Year | 2 Day 的横滑限制为相邻一天，Month 垂直浏览相邻一个月并在 idle 提交。Year 是连续纵向浏览。2 Day 主时间轴与两日横向滚动并存。 [CalendarView][calendar] | 以现有原生物理为基础。日、月分页最多一页，年视图连续静音。统一标题、日期高亮、外层日程的提交时点。验证四／五／六行月份、跨年和竖向时间位置。 |
+| Week、Month、Year | Week 的横滑限制为相邻一周，Month 垂直浏览相邻一个月并在 idle 提交。Year 是连续纵向浏览。Week 主时间轴与七日横向滚动并存。 [CalendarView][calendar] | 以现有原生物理为基础。日、月分页最多一页，年视图连续静音。统一标题、日期高亮、外层日程的提交时点。验证四／五／六行月份、跨年和竖向时间位置。 |
 | Calendar · 空槽创建与编辑 | 长按空槽显示按 15 分钟对齐的预览，起手为中等 impact，槽位变化为 selection；松手打开编辑器。事件编辑有系统 DatePicker。 [空槽手势][slot] · [EventEditor][event] | 与 Today 拖移共用抬起和过格语义。分清选槽、打开草稿和保存。压缩空隙、空白、事件和系统菜单各有明确的手势所有权。 |
 | Reminders · Smart Lists、固定列表、排序与侧滑 | 胶囊支持菜单、拖起和放置，放置和抬起有各自的中等 impact，列表里也有原生排序与侧滑。 [RemindersView][reminders] | 原生 Lift／Drop 有反馈时沿用系统。自定义插入线、当前目标与触感对齐。松手落空保持原位。添加菜单或 VoiceOver 等价的上移／下移。 |
 | Reminders · 快加、时间预设与全编辑 | 快加网格用 date 的变化发 selection；系统 DatePicker、复发菜单和快捷时间同时存在。 [QuickReminderSheet][quick] · [TaskEditor][taskeditor] | 用户主动换档才给一次选中提示。首屏默认值、跨页面同步、相同值、取消均安静。键盘、菜单和保存沿用原生时序。 |
@@ -35,7 +35,7 @@
 | Clock · Stopwatch | 原生横向分页切换模拟／数字表面，运行时更新读数，轻 impact 绑定总状态。 [StopwatchView][watch] | Start、Stop、Lap、Reset 各自精确确认一次。自动计时和每次重绘保持安静；两个表面共享同一计时。 |
 | Clock · Timer、Today 的运行计时器 | Clock 有选择器、最近使用、进度环和按钮；Today 支持对应计时器行与侧滑操作。 [TimerSection][timer] · [TimerCard][timercard] · [Today TimerRows][timerrows] | Start／Pause／Resume／Stop 跨入口用同一结果语义。倒计时静默、低干扰，完成走系统的提醒路径。暂停时数字和环一致冻结。 |
 | 顶／底栏、Drawer、Pill、Sheet | Tab 滑动到松手才切；边缘抽屉有轴向捕获、按投影落位、开关 impact；PressScale 在按下给 impact，Pill 分段另对选择变化发 feedback。 [HomeView][home] · [Drawer][drawer] · [PressScale][press] · [PillStyle][pill] | 一次动作的反馈只由一个控件负责。顶／底栏、边缘、日历内页、行侧滑和系统返回明确分区。复用原生 Sheet、导航和菜单；需要实时位移的交互尽早给视觉响应。 |
-| 日历面 · 顶部下拉呼出 AI | Today 时间线、Calendar 2 Day 纵向滚动与 Month 选中日列表滚到顶后继续下拉，越过 64 pt 过冲即 armed（56 pt 回退解除），下拉时暖色光球随手指放大、顶部暖光渐入；armed 时光球呼吸并给一次 soft impact（0.6）；松手先打开新聊天且编辑框直接聚焦，再沿屏幕边缘扫过一圈暖光（0.7 s，一次）并给两拍 soft 欢迎触感（0.6、120 ms 后 0.35），仅下拉触发；未过阈松手回弹。减弱动态效果时只做淡入淡出与触感。减速回弹的过冲不触发。底部输入框保留为等价入口。设计与手势地图见 [pull-to-ask](pull-to-ask.md)。 | 真机确认过冲阈值手感与触感强弱；Month 分页与 Year 纵向滚动本身不接管，避免与翻月／年浏览冲突。 |
+| 日历面 · 顶部下拉呼出 AI | Today 时间线、Week 纵向滚动与 Month 选中日列表滚到顶后继续下拉，越过 64 pt 过冲即 armed（56 pt 回退解除），下拉时暖色光球随手指放大、顶部暖光渐入；armed 时光球呼吸并给一次 soft impact（0.6）；松手先打开新聊天且编辑框直接聚焦，再沿屏幕边缘扫过一圈暖光（0.7 s，一次）并给两拍 soft 欢迎触感（0.6、120 ms 后 0.35），仅下拉触发；未过阈松手回弹。减弱动态效果时只做淡入淡出与触感。减速回弹的过冲不触发。底部输入框保留为等价入口。设计与手势地图见 [pull-to-ask](pull-to-ask.md)。 | 真机确认过冲阈值手感与触感强弱；Month 分页与 Year 纵向滚动本身不接管，避免与翻月／年浏览冲突。 |
 | Ask · 输入、卡片、批量提交 | 已有流式／状态更新、滚动到末尾、复制成功和批量 Added 的反馈点。 [AskView][ask] · [CaptureStack][capture] · [AskViewParts][askparts] | 等待开始与保存成功分开，流式文本保持安静。一次用户意图最多一次结果触感；批量部分成功回执显示发生了什么及可用 Undo。不抢离开底部阅读历史的滚动位置。 |
 | Search、Activity 与 Undo | 搜索重用规划行组件。Activity 可逐项撤销，Undo toast 已有 Reduce Motion 路径。 [SearchView][search] · [ActivityView][activity] · [UndoToastView][undo] | 搜索结果更新、加载和筛选保持稳定。撤销在完成后确认一次，保住可见锚点，拒绝或冲突显示具体原因。 |
 | Health、Settings | Health 有下拉刷新、图表切换、系统列表排序、管理指标。Settings 多复用系统菜单、表单和选择器。 [HealthView][health] · [SettingsView][settings] | 系统交互用系统反馈，普通浏览、拉取和图表自动更新保持安静。移除或重排时保住语义位置。权限拒绝和破坏性确认用清晰的状态与文字。 |
@@ -82,7 +82,7 @@
 
 ### 时间粒度、撤销与可访问性
 
-- **浏览与调整。** 周条按周，Calendar 2 Day 按天，Month 按月，Year 连续浏览；World Clock 慢速逐分钟及可接管的快速浏览保持安静。触感密度与允许的时间步长有明确联系，同一功能从不同入口到达同一目标值。
+- **浏览与调整。** 周条按周，Week 按周，Month 按月，Year 连续浏览；World Clock 慢速逐分钟及可接管的快速浏览保持安静。触感密度与允许的时间步长有明确联系，同一功能从不同入口到达同一目标值。
 - **时间正确性。** 按本地日历加天／周／月。验证跨月、跨年、周起始日、12／24 小时、夏令时不存在或重复的墙上时刻，以及本地和远端的日期差。现有非五分钟闹钟打开再保存时保真。拖移中的会议时长和其他项目保持原样。
 - **手势所有权。** 系统返回和系统控制区优先，之后按起手区域归属抽屉、日期页、列表行或顶／底 Tab；识别方向后锁定坐标轴。纵向滚动优先于仍未成立的长按，已成立的拖动提供取消与明确落点。支持有意义的布局方向和原生导航行为。
 - **状态与时序。** 按下、预览、提交中、成功、失败是不同状态。重排或移时的视觉结果可先行，成功反馈取自成功的写入回执。需要显式确认的参会者变更和整段重复系列继续沿用现有产品规则；Alarm Stop 和 Complete Reminder 各自表达不同状态。 [Today 产品原则][principles]
