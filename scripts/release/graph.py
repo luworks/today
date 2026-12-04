@@ -73,11 +73,11 @@ def check(root, run, require):
         xvisited.add(name)
         target = project['targets'][name]
         cfg = settings(root / 'ios' / target['configFiles']['Release'])
-        identities = {'Today': ('One', 'TodayApp', 'com.luworks.today', 'One.entitlements'),
-                      'TodayWidgets': ('TodayWidgets', 'TodayWidgets', 'com.luworks.today.widgets', 'TodayWidgets.entitlements'),
-                      'TodayShare': ('ShareExtension', 'ShareExtension', 'com.luworks.today.share', 'ShareExtension.entitlements')}
+        identities = {'Today': ('One', 'One.app', 'TodayApp', 'com.luworks.today', 'One.entitlements'),
+                      'TodayWidgets': ('TodayWidgets', 'TodayWidgets.appex', 'TodayWidgets', 'com.luworks.today.widgets', 'TodayWidgets.entitlements'),
+                      'TodayShare': ('ShareExtension', 'ShareExtension.appex', 'ShareExtension', 'com.luworks.today.share', 'ShareExtension.entitlements')}
         require(name in identities, 'unexpected_release_target')
-        require(tuple(cfg.get(key) for key in ('PRODUCT_NAME', 'PRODUCT_MODULE_NAME',
+        require(tuple(cfg.get(key) for key in ('EXECUTABLE_NAME', 'WRAPPER_NAME', 'PRODUCT_MODULE_NAME',
                 'PRODUCT_BUNDLE_IDENTIFIER', 'CODE_SIGN_ENTITLEMENTS')) == identities[name], 'source_product_identity_mismatch')
         excluded = set(cfg.get('EXCLUDED_SOURCE_FILE_NAMES', '').split())
         for entry in target.get('sources', []):
@@ -99,11 +99,8 @@ def check(root, run, require):
                     visit(module)
             else:
                 require('sdk' in dep, 'unsupported_release_dependency')
-        return cfg
 
-    cfg = xvisit('Today')
-    require(cfg['PRODUCT_NAME'] == 'One' and cfg['PRODUCT_MODULE_NAME'] == 'TodayApp' and
-            cfg['PRODUCT_BUNDLE_IDENTIFIER'] == 'com.luworks.today', 'source_app_identity_mismatch')
+    xvisit('Today')
     require('One' in visited, 'model_identity_module_missing')
     embeds = {d['target'] for d in project['targets']['Today']['dependencies'] if d.get('embed')}
     require(embeds == {'TodayWidgets', 'TodayShare'}, 'source_extension_embeds_mismatch')
