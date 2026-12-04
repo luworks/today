@@ -147,7 +147,7 @@ class Fixture:
         if argv[0] == 'xcodebuild' and '-showBuildSettings' in argv:
             rows = []
             for name, bundle_id in self.release.PRODUCTS.items():
-                rows.append({'buildSettings': {'PRODUCT_NAME': name, 'PRODUCT_BUNDLE_IDENTIFIER': bundle_id,
+                rows.append({'buildSettings': {'EXECUTABLE_NAME': name, 'PRODUCT_BUNDLE_IDENTIFIER': bundle_id,
                              'PRODUCT_MODULE_NAME': 'TodayApp' if name == 'One' else name,
                              'DEVELOPMENT_TEAM': self.args.team, 'CODE_SIGN_STYLE': 'Manual',
                              'CODE_SIGNING_ALLOWED': 'YES', 'PROVISIONING_PROFILE_SPECIFIER': name,

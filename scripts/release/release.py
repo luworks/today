@@ -162,7 +162,7 @@ def check_signing(root, team, env, version=None, build=None):
                '-disableAutomaticPackageResolution', '-onlyUsePackageVersionsFromResolvedFile', '-skipPackageUpdates',
                '-showBuildSettings', '-json'], root)
     rows = json.loads(raw)
-    settings = {r['buildSettings'].get('PRODUCT_NAME'): r['buildSettings'] for r in rows}
+    settings = {r['buildSettings'].get('EXECUTABLE_NAME'): r['buildSettings'] for r in rows}
     for name, bundle_id in PRODUCTS.items():
         require(name in settings, 'release_product_settings_missing')
         b = settings[name]
