@@ -28,6 +28,7 @@
     let openAlarm: @MainActor (OneAlarm) -> Void
     /// Opens "Tidy overdue" for these reminders (a preview; nothing changes until Apply). Nil hides the button.
     let openTidy: (@MainActor ([OneTask]) -> Void)?
+    let openAlarms: (@MainActor () -> Void)?
 
     package init(
       day: Binding<Date>, nowRequest: Binding<Bool> = .constant(false),
@@ -38,7 +39,8 @@
       calendar: any CalendarService, timers: any TimerService, reminders: any ReminderService,
       ledger: Ledger, travel: any TravelTimeProviding, presentation: PlannerPresentation,
       showsUndoToast: Bool = false,
-      openTidy: (@MainActor ([OneTask]) -> Void)? = nil
+      openTidy: (@MainActor ([OneTask]) -> Void)? = nil,
+      openAlarms: (@MainActor () -> Void)? = nil
     ) {
       self.actions = actions
       self.calendar = calendar
@@ -69,6 +71,7 @@
       self.openAlarm = openAlarm
       self.openTimer = openTimer
       self.openTidy = openTidy
+      self.openAlarms = openAlarms
     }
 
     @Query(sort: \OneEvent.start) private var events: [OneEvent]
@@ -327,6 +330,34 @@
       }
     }
 
+    private var nextAlarm: AlarmPlan.NextAlarm? {
+      AlarmPlan.nextAlarm(
+        rings: alarms.map { $0.nextRing(now: now) }, now: now)
+    }
+
+    private func nextAlarmLine(_ next: AlarmPlan.NextAlarm, open: @escaping @MainActor () -> Void)
+      -> some View
+    {
+      let text = AlarmPlan.nextAlarmLine(next, now: now, calendar: cal)
+      return Button(action: open) {
+        HStack(spacing: 6) {
+          Image(systemName: "alarm.fill").font(.caption2).foregroundStyle(.tint)
+          Text(text).font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+          Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
+            .foregroundStyle(.tertiary)
+        }
+        .frame(minHeight: ButtonConfiguration.minimumHitSize)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(text)
+      .accessibilityAddTraits(.isButton)
+      .accessibilityHint("Opens Alarms")
+      .accessibilityIdentifier("today.nextAlarm")
+      .listRowSeparator(.hidden)
+    }
+
     /// The Today tab on today (not the Calendar tab, not another day).
     private var isTodayTab: Bool { cal.isDate(day, inSameDayAs: now) }
 
@@ -335,6 +366,9 @@
     ) -> some View {
       List {
         if isTodayTab { TodayTimerRows(controller: timers, open: openTimer) }
+        if isTodayTab, let openAlarms, let next = nextAlarm {
+          nextAlarmLine(next, open: openAlarms)
+        }
         if isTodayTab, showsWeather, weather.isAvailable {
           if let snapshot = weather.snapshot {
             TodayWeatherLine(snapshot: snapshot)

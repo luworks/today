@@ -18,31 +18,48 @@
   import SwiftUI
   import SwiftData
 
-  enum HomeTab: String, CaseIterable, Identifiable {
-    case calendar, tasks, clock, today
+  enum TodayLens: String, CaseIterable, Identifiable {
+    case day, week, month, year, lists
 
     var id: Self { self }
 
     var title: String {
       switch self {
-      case .today: "Today"
-      case .calendar: "Calendar"
-      case .tasks: "Reminders"
-      case .clock: "Clock"
+      case .day: "Day"
+      case .week: "Week"
+      case .month: "Month"
+      case .year: "Year"
+      case .lists: "Reminders"
       }
     }
 
-    var icon: String {
+    var calendarMode: CalendarView.Mode? {
       switch self {
-      case .today: "sun.max"
-      case .calendar: "calendar"
-      case .tasks: "checklist"
-      case .clock: "clock"
+      case .week: .week
+      case .month: .month
+      case .year: .year
+      case .day, .lists: nil
+      }
+    }
+
+    init(_ mode: CalendarView.Mode) {
+      switch mode {
+      case .week: self = .week
+      case .month: self = .month
+      case .year: self = .year
+      }
+    }
+
+    var route: String {
+      switch self {
+      case .day: "today"
+      case .lists: "tasks"
+      case .week, .month, .year: "calendar.\(rawValue)"
       }
     }
   }
 
-  /// App shell: the page fills the screen under the status bar; a glass capsule holds capture and navigation beside the Today button.
+  /// App shell: Day · Week · Month · Year · Reminders on top; a glass capsule with + and the Ask field beside the Today button.
   /// A swipe from the left edge opens conversation history in the sidebar.
   public struct HomeView: View {
     private let composition: ShellComposition
@@ -61,52 +78,37 @@
       let args = composition.arguments
       let today = composition.session.runtime.calendar.startOfDay(
         for: composition.session.runtime.now())
-      _calendarDay = State(initialValue: today)
-      _calendarShown = State(initialValue: today...today)
       _todayDay = State(initialValue: today)
       _todayReferenceNow = State(initialValue: composition.session.runtime.now())
-      _tab = State(
+      _lens = State(
         initialValue: Self.restored(
-          HomeTab.self, key: Self.tabKey, defaults: defaults, arguments: args) ?? .today)
+          TodayLens.self, key: Self.lensKey, defaults: defaults, arguments: args) ?? .day)
       _clockSection = State(
         initialValue: Self.restored(
           ClockSection.self, key: Self.clockSectionKey, defaults: defaults, arguments: args)
           ?? .alarms)
-      // Read raw: a view that no longer exists (the 7-day "Week", "ThreeDay") is not a mode and opens on 2 Day.
-      let last =
-        args.contains("-uiTesting") ? nil : defaults.string(forKey: Self.calendarModeKey)
-      _calendarMode = State(
-        initialValue: CalendarView.Mode(
-          rawValue: Preferences.calendarStartChoice(defaults).view(lastUsed: last)) ?? .twoDay)
     }
     @State private var editor: OpenedEntry?
 
     @Environment(\.modelContext) private var context
     @Environment(\.scenePhase) private var scenePhase
 
-    @State private var tab: HomeTab
-    @State private var calendarDay: Date
-    // Each tab's place is kept here, outside the tab, so leaving a tab and coming back finds it where it was
-    // (the open list in Reminders, 2 Day / Month / Year in Calendar, the day in Today).
-    @State private var calendarMode: CalendarView.Mode
-    /// The first and last day the Calendar page shows, published by it for the period in its control row.
-    @State private var calendarShown: ClosedRange<Date>
-    /// Alarms · World Clock · Stopwatch · Timer inside the Clock tab.
+    /// Day · Week · Month · Year · Reminders on the top row. All of them share one day (`todayDay`).
+    @State private var lens: TodayLens
+    /// Alarms · World Clock · Stopwatch · Timer inside the Clock sheet.
     @State private var clockSection: ClockSection
-    @State private var addingCity = false
-    // The tab and the Calendar view also survive a restart (not in UI tests, which always start the same way).
-    private static let tabKey = "today.last.tab", calendarModeKey = "today.last.calendarMode",
-      clockSectionKey = "today.last.clockSection"
+    @State private var showsClock = false
+    // The lens and the Clock section survive a restart (not in UI tests, which always start the same way).
+    private static let lensKey = "today.last.lens", clockSectionKey = "today.last.clockSection"
     private static func restored<T: RawRepresentable>(
       _: T.Type, key: String, defaults: UserDefaults, arguments: [String]
     ) -> T? where T.RawValue == String {
       guard !arguments.contains("-uiTesting") else { return nil }
-      // A tab saved under an old name (`alarms`, now `clock`) still opens on the same tab.
       guard let raw = defaults.string(forKey: key) else { return nil }
-      return T(rawValue: key == tabKey ? TabMemory.migrated(raw) : raw)
+      return T(rawValue: raw)
     }
     @State private var remindersPath: [ReminderTarget] = []
-    /// The day Today shows. Picking a day in Calendar opens it here.
+    /// The day Day shows; Week, Month and Year start from it and picking a day there opens it in Day.
     @State private var todayNowRequest = false
     @State private var todayDay: Date
     @State private var todayReferenceNow: Date
@@ -129,8 +131,6 @@
       @State private var shareImportTestState = ""
     #endif
     @Environment(\.undoManager) private var undoManager
-    /// Counts tab switches made by swiping; drives their haptic (pill taps already have one).
-    @State private var tabSwipes = 0
     /// The keyboard is up (typing a new reminder inline, a list name, …): the floating bar steps aside instead of
     /// riding on top of the keyboard, where it would cover the row being edited and a tap would open Ask.
     @State private var keyboardUp = false
@@ -153,6 +153,7 @@
                 PerformanceTrace.shared.beginPage("search")
                 showsSearch = true
               },
+              onClock: { openClock(clockSection) },
               onSettings: {
                 PerformanceTrace.shared.beginPage("settings")
                 showsSettings = true
@@ -219,13 +220,11 @@
               onClose: closeAsk,
               onMenu: openSidebarFromAsk,
               onBack: { _ in },
-              onAdded: { capture in
-                if capture.hasDay { calendarDay = capture.day }
-              },
+              onAdded: { _ in },
               onOpenDay: { day in
                 closeAsk()
                 drawer.set(open: false, animated: false)
-                tab = .today
+                lens = .day
                 todayDay = session.runtime.calendar.startOfDay(for: day)
               }
             )
@@ -280,42 +279,32 @@
       }
     }
 
-    /// Moves one tab left (-1) or right (+1), stopping at the ends. Used by `TabSwipe`.
-    private func switchTab(by step: Int) {
-      let all = HomeTab.allCases
-      guard let i = all.firstIndex(of: tab) else { return }
-      let next = i + step
-      guard all.indices.contains(next) else { return }
-      traceTabAction(to: all[next])
-      tab = all[next]
-      tabSwipes += 1
+    private var traceRoute: String { lens.route }
+
+    private func select(_ destination: TodayLens) {
+      if PerformanceTrace.enabled, destination != lens {
+        PerformanceTrace.shared.begin(
+          "\(traceRoute)_to_\(destination.route)", destination: destination.route)
+      }
+      lens = destination
     }
 
-    private var traceRoute: String {
-      tab == .calendar ? "calendar.\(calendarMode.rawValue.lowercased())" : tab.rawValue
-    }
-
-    private func traceTabAction(to destination: HomeTab) {
-      guard PerformanceTrace.enabled, destination != tab else { return }
-      let target =
-        destination == .calendar
-        ? "calendar.\(calendarMode.rawValue.lowercased())" : destination.rawValue
-      PerformanceTrace.shared.begin("\(traceRoute)_to_\(target)", destination: target)
-    }
-
-    private var tracedCalendarMode: Binding<CalendarView.Mode> {
+    /// Week, Month and Year are one Calendar page; its own mode changes (a month picked in Year) move the lens.
+    private var calendarMode: Binding<CalendarView.Mode> {
       Binding(
-        get: { calendarMode },
-        set: { mode in
-          if mode != calendarMode {
-            let target = "calendar.\(mode.rawValue.lowercased())"
-            PerformanceTrace.shared.begin("\(traceRoute)_to_\(target)", destination: target)
-          }
-          calendarMode = mode
-        })
+        get: { lens.calendarMode ?? .week },
+        set: { select(TodayLens($0)) })
     }
 
-    private var edgeSwipeEnabled: Bool { !(tab == .tasks && remindersPushed) }
+    private var listPushed: Bool { lens == .lists && remindersPushed }
+
+    private var edgeSwipeEnabled: Bool { !listPushed }
+
+    private func openClock(_ section: ClockSection) {
+      clockSection = section
+      PerformanceTrace.shared.beginPage("clock.\(section.rawValue)")
+      showsClock = true
+    }
 
     /// The bottom field and sidebar New chat start a new conversation; a sidebar row reopens that one.
     /// A new conversation uses the page built hidden ahead of time, so opening only reveals it.
@@ -475,15 +464,16 @@
           .accessibilityElement()
           .accessibilityLabel("Open menu")
           .accessibilityHint(
-            "Shows chats, Search and Settings. You can also swipe from the left edge."
+            "Shows chats, Search, Clock and Settings. You can also swipe from the left edge."
           )
           .accessibilityAddTraits(.isButton)
           .accessibilityAction { drawer.set(open: true) }
           .accessibilityIdentifier("Open menu")
           .frame(maxWidth: .infinity, alignment: .leading)
+        if !listPushed { lensRow }
         Group {
-          switch tab {
-          case .today:
+          switch lens {
+          case .day:
             MonthCalendar(
               calendar: session.calendar, day: $todayDay, foldKey: "today.today.monthWeekMode",
               startsFolded: true, namesMonth: true,
@@ -493,30 +483,24 @@
                 day: $todayDay, nowRequest: $todayNowRequest,
                 openTask: { editor = .task($0) },
                 openEvent: { editor = .local($0) }, openAlarm: { editor = .alarm($0) },
-                openTimer: {
-                  clockSection = .timer
-                  tab = .clock
-                }, actions: session.actions, calendar: session.calendar, timers: session.timers,
+                openTimer: { openClock(.timer) }, actions: session.actions,
+                calendar: session.calendar, timers: session.timers,
                 reminders: session.reminders, ledger: session.ledger, travel: session.travel,
                 presentation: presentation, showsUndoToast: !keyboardUp && !drawer.isOpen,
-                openTidy: { tidying = TidyRoute(overdue: $0) })
+                openTidy: { tidying = TidyRoute(overdue: $0) },
+                openAlarms: { openClock(.alarms) })
             }
-          case .calendar:
+          case .week, .month, .year:
             CalendarView(
-              day: $calendarDay, visibleDay: calendarShown.lowerBound,
-              mode: PerformanceTrace.enabled ? tracedCalendarMode : $calendarMode,
+              day: $todayDay, mode: calendarMode,
               calendar: session.calendar, actions: session.actions, ledger: session.ledger,
               alarms: session.alarms, onOpenTask: { editor = .task($0) },
               onOpenAlarm: { editor = .alarm($0) },
               onOpenDay: { picked in
                 todayDay = picked
-                tab = .today
-              },
-              onVisibleDays: { calendarShown = $0 },
-              period: MonthLabel.period(
-                now: presentation.now, visibleDays: calendarShown,
-                showsYear: calendarMode == .year))
-          case .tasks:
+                select(.day)
+              })
+          case .lists:
             RemindersView(
               isPushed: $remindersPushed,
               path: $remindersPath.performanceAction { $0.isEmpty ? nil : "reminders.list" },
@@ -527,14 +511,6 @@
                 await FirstRun.reminders(
                   session.reminders, defaults: session.defaults, arguments: composition.arguments)
               })
-          case .clock:
-            AlarmsView(
-              section: $clockSection, alarms: session.alarms, timers: session.timers,
-              notifications: session.notifications, soundPreview: session.soundPreview,
-              worldClock: composition.world, stopwatch: composition.stopwatch,
-              now: session.runtime.now, defaults: session.defaults,
-              arguments: composition.arguments, onAlarmCreated: composition.recordCreatedAlarm,
-              showUndo: toast.show)
           }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -558,7 +534,6 @@
       ) { _ in
         keyboardUp = false
       }
-      .sensoryFeedback(.selection, trigger: tabSwipes)
       .sheet(isPresented: $showsSearch) {
         SearchView(calendar: session.calendar, defaults: session.defaults) { destination in
           PlannerEditor(destination: destination, toast: toast, composition: composition)
@@ -569,8 +544,19 @@
           overdue: route.overdue, actions: session.actions, ledger: session.ledger,
           presentation: presentation, toast: toast)
       }
-      .sheet(isPresented: $addingCity) {
-        CityPicker(store: composition.world, now: session.runtime.now)
+      .sheet(isPresented: $showsClock) {
+        AlarmsView(
+          section: $clockSection, alarms: session.alarms, timers: session.timers,
+          notifications: session.notifications, soundPreview: session.soundPreview,
+          worldClock: composition.world, stopwatch: composition.stopwatch,
+          now: session.runtime.now, defaults: session.defaults,
+          arguments: composition.arguments, onAlarmCreated: composition.recordCreatedAlarm,
+          showUndo: toast.show
+        )
+        .padding(.top, 12)
+        .safeAreaInset(edge: .bottom) { UndoToastView() }
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
       }
       .sheet(item: $newItem) { item in
         switch item {
@@ -586,6 +572,49 @@
           ).performanceDestination("alarm.editor")
         }
       }
+    }
+
+    /// Day · Week · Month · Year, and Reminders as a checklist pill at the right end.
+    private var lensRow: some View {
+      ViewThatFits(in: .horizontal) {
+        lensPills(fixed: true)
+        ScrollView(.horizontal, showsIndicators: false) { lensPills(fixed: false) }
+      }
+      .padding(.top, 2)
+      .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+      .sensoryFeedback(InteractionFeedback.selection, trigger: lens)
+    }
+
+    private func lensPills(fixed: Bool) -> some View {
+      HStack(spacing: PillStyle.spacing) {
+        ForEach([TodayLens.day, .week, .month, .year]) { item in
+          PillButton(
+            title: item.title, isSelected: lens == item, identifier: "today.lens.\(item.rawValue)"
+          ) { select(item) }
+        }
+        if fixed { Spacer(minLength: 0) }
+        listsPill
+      }
+      .padding(.horizontal, 20)
+    }
+
+    private var listsPill: some View {
+      let selected = lens == .lists
+      return Button {
+        select(.lists)
+      } label: {
+        Image(systemName: "checklist")
+          .font(PillStyle.Control.font)
+          .frame(width: PillStyle.Control.height + 10, height: PillStyle.Control.height)
+          .background(PillStyle.fill(selected: selected), in: Capsule())
+          .foregroundStyle(PillStyle.text(selected: selected))
+          .frame(minHeight: PillStyle.tapHeight)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(PressScale())
+      .accessibilityLabel(TodayLens.lists.title)
+      .accessibilityAddTraits(selected ? .isSelected : [])
+      .accessibilityIdentifier("today.lens.lists")
     }
 
     private var main: some View {
@@ -622,7 +651,7 @@
             }
           #endif
         }
-        // Timers follow AlarmKit on every tab, so the Today row appears the moment one starts (also from Siri).
+        // Timers follow AlarmKit on every page, so the Today row appears the moment one starts (also from Siri).
         .task { await session.timers.watch() }
         // Store observation lives in a child so a save doesn't re-run this whole shell (and the sheet over it).
         .background { ReminderSignatureObserver(session: session) }
@@ -639,17 +668,17 @@
           default: break
           }
         }
-        .onChange(of: tab) { previous, t in
-          if t == .today {
+        .onChange(of: lens) { previous, l in
+          if l == .day {
             todayDay = session.runtime.refreshedTodayDay(
               todayDay, previousNow: todayReferenceNow, now: session.runtime.now())
           }
-          if previous == .today || t == .today { todayReferenceNow = session.runtime.now() }
-          session.defaults.set(t.rawValue, forKey: Self.tabKey)
-          session.activity.record(ActivityEvents.screenOpen(t.rawValue))
+          if previous == .day || l == .day { todayReferenceNow = session.runtime.now() }
+          session.defaults.set(l.rawValue, forKey: Self.lensKey)
+          session.activity.record(ActivityEvents.screenOpen(l.route))
         }
-        .onChange(of: calendarMode) { _, m in
-          session.defaults.set(m.rawValue, forKey: Self.calendarModeKey)
+        .onChange(of: showsClock) { _, shown in
+          if shown { session.activity.record(ActivityEvents.screenOpen("clock")) }
         }
         .onChange(of: clockSection) { _, s in
           session.defaults.set(s.rawValue, forKey: Self.clockSectionKey)
@@ -662,7 +691,7 @@
             if PerformanceTrace.enabled, PerformanceTrace.shared.launchComplete {
               // Covered roots cannot prove the visible page resumed. Keep those samples absent.
               if !askVisible, !showsSettings, !showsActivity, !showsSearch, newItem == nil,
-                !addingCity, !drawer.isOpen, remindersPath.isEmpty
+                !showsClock, !drawer.isOpen, remindersPath.isEmpty
               {
                 PerformanceTrace.shared.begin("resume_to_content_layout", destination: traceRoute)
               } else {
@@ -692,7 +721,7 @@
         .onOpenURL { url in
           guard let day = WidgetLink.day(from: url) else { return }
           dismissOverlays()
-          tab = .today
+          lens = .day
           todayDay = day
         }
     }
@@ -732,7 +761,7 @@
       prepareNewAsk()
       // The first keyboard of the process is slow to load; load it now so the first Chat tap is as quick as later ones.
       if !askVisible, editor == nil, newItem == nil, !showsSearch, !showsSettings, !showsActivity,
-        !addingCity
+        !showsClock
       {
         KeyboardWarmup.run()
       }
@@ -760,69 +789,77 @@
 
     private var bottomBar: some View {
       VStack(spacing: 8) {
-        if tab != .today, !drawer.isOpen { UndoToastView() }
-        bottomControls
-          .modifier(TabSwipe(isEnabled: !drawer.isOpen, move: switchTab))
-          .drawerSwipeExcluded(tab != HomeTab.allCases.first)
+        if lens != .day, !drawer.isOpen { UndoToastView() }
+        dock
       }
     }
 
-    private var bottomControls: some View {
-      ViewThatFits(in: .horizontal) {
-        dock(height: 56, gap: 10, margin: 20, inset: 5)
-        dock(height: 50, gap: 6, margin: 8, inset: 3)
-      }
-      .padding(.top, 4)
-      .padding(.bottom, 2)
-    }
-
-    private func dock(height: CGFloat, gap: CGFloat, margin: CGFloat, inset: CGFloat) -> some View {
-      GlassEffectContainer(spacing: gap) {
-        HStack(spacing: gap) {
+    /// + and the "Ask or add…" field share one glass capsule; the Today circle sits beside it.
+    private var dock: some View {
+      GlassEffectContainer(spacing: 10) {
+        HStack(spacing: 10) {
           HStack(spacing: 0) {
             plusButton
-            askButton
-            ForEach(HomeTab.allCases.filter { $0 != .today }) { item in
-              DockTab(tab: item, isSelected: item == tab) { select(item) }
-            }
+            askField
           }
-          .padding(.horizontal, inset)
-          .frame(height: height)
+          .padding(.horizontal, 5)
+          .frame(height: 56)
           .glassEffect(.regular, in: Capsule())
 
-          DockTab(
-            tab: .today, isSelected: tab == .today, marked: !showsToday,
-            tint: TodayButtonColor(stored: todayButtonColor).color, standaloneSize: height
-          ) {
-            select(.today)
-          }
-          .glassEffect(.regular.interactive(), in: Circle())
+          todayButton
+            .glassEffect(.regular.interactive(), in: Circle())
         }
       }
-      .padding(.horizontal, margin)
+      .padding(.horizontal, 20)
+      .padding(.top, 4)
+      .padding(.bottom, 2)
+      .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     private var showsToday: Bool {
       todayDay == session.runtime.calendar.startOfDay(for: session.runtime.now())
     }
 
-    private func select(_ item: HomeTab) {
-      traceTabAction(to: item)
-      if item == .today {
+    /// Back to Day, on today, scrolled to Now. Marked with a dot while anything else is on screen.
+    private var todayButton: some View {
+      let tint = TodayButtonColor(stored: todayButtonColor).color
+      let marked = lens != .day || !showsToday
+      return Button {
         todayNowRequest = true
         todayDay = session.runtime.calendar.startOfDay(for: session.runtime.now())
-        calendarDay = todayDay
-        calendarShown = todayDay...todayDay
+        select(.day)
+      } label: {
+        Image(systemName: "sun.max")
+          .symbolVariant(marked ? .none : .fill)
+          .font(ButtonConfiguration.Icon.font)
+          .foregroundStyle(tint)
+          .overlay(alignment: .topTrailing) {
+            if marked {
+              Circle().fill(tint).frame(width: 7, height: 7).offset(x: 5, y: -2)
+            }
+          }
+          .frame(width: 56, height: 56)
+          .contentShape(.interaction, Circle())
       }
-      tab = item
+      .buttonStyle(PressScale())
+      .accessibilityLabel("Today")
+      .accessibilityValue(marked ? "Showing another day" : "")
+      .accessibilityIdentifier("today.button")
     }
 
-    private var askButton: some View {
+    private var askField: some View {
       Button {
         openAsk(nil)
       } label: {
-        Image(systemName: "bubble.left")
-          .modifier(DockIconFrame())
+        Text("Ask or add…")
+          .font(.body)
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+          .padding(.leading, 4)
+          .frame(
+            maxWidth: .infinity, minHeight: ButtonConfiguration.minimumHitSize, alignment: .leading
+          )
+          .contentShape(Rectangle())
       }
       .buttonStyle(PressScale())
       .accessibilityLabel("Chat")
@@ -831,11 +868,7 @@
     }
 
     private var newEventDay: Date {
-      switch tab {
-      case .today: todayDay
-      case .calendar: calendarDay
-      default: session.runtime.now()
-      }
+      lens == .lists ? session.runtime.now() : todayDay
     }
 
     private func dismissOverlays() {
@@ -844,9 +877,9 @@
       showsSettings = false
       showsActivity = false
       showsSearch = false
+      showsClock = false
       tidying = nil
       newItem = nil
-      addingCity = false
       drawer.set(open: false, animated: false)
     }
 
@@ -867,14 +900,11 @@
           calendar: session.runtime.calendar), end: nil, onComplete: nil)
     }
 
-    /// On World Clock, + adds a city.
-    private var plusAddsCity: Bool { tab == .clock && clockSection == .worldClock }
-
     @AppStorage(TodayButtonColor.storageKey) private var todayButtonColor = TodayButtonColor.green
       .stored
 
     private var newReminderListName: String? {
-      guard tab == .tasks, let target = remindersPath.last else { return nil }
+      guard lens == .lists, let target = remindersPath.last else { return nil }
       switch target {
       case .defaultList: return ""
       case .list(let id): return (context.model(for: id) as? OneList)?.name
@@ -896,78 +926,44 @@
       newItem = item
     }
 
-    private var plusLabel: some View {
-      Image(systemName: "plus")
-        .modifier(DockIconFrame())
-    }
-
-    private var creationChoices: some View {
-      Group {
-        if plusAddsCity {
-          Button {
-            PerformanceTrace.shared.beginPage("clock.cityPicker")
-            addingCity = true
-          } label: {
-            Label("Add city", systemImage: "globe")
-          }
-        }
-        Button {
-          presentNewItem(.alarm)
-        } label: {
-          Label("New alarm", systemImage: "alarm")
-        }
+    /// + is the same menu everywhere: a reminder, an event or an alarm, then Timer in Clock.
+    private var plusButton: some View {
+      Menu {
         Button {
           newReminder()
         } label: {
-          Label("New reminder", systemImage: "checklist")
+          Label("New Reminder", systemImage: "checklist")
         }
         Button {
           newEvent()
         } label: {
-          Label("New event", systemImage: "calendar")
+          Label("New Event", systemImage: "calendar")
         }
-      }
-    }
-
-    /// + is the same menu on every page (alarm, reminder, event; plus Add city on World Clock), so what it
-    /// offers never depends on where you are.
-    private var plusButton: some View {
-      Menu {
-        Section(tab == .today ? "Add to Today" : "Add an item") { creationChoices }
+        Button {
+          presentNewItem(.alarm)
+        } label: {
+          Label("New Alarm", systemImage: "alarm")
+        }
+        Divider()
+        Button {
+          openClock(.timer)
+        } label: {
+          Label("Timer", systemImage: "timer")
+        }
       } label: {
-        plusLabel
+        Image(systemName: "plus")
+          .font(ButtonConfiguration.Icon.font)
+          .frame(
+            width: ButtonConfiguration.minimumHitSize, height: ButtonConfiguration.minimumHitSize
+          )
+          .contentShape(Rectangle())
       }
       .tint(.primary)
       .accessibilityIdentifier("New")
-      .accessibilityLabel(tab == .today ? "Add to Today" : "Add an item")
-      .accessibilityHint("Choose an alarm, reminder or event.")
+      .accessibilityLabel("Add")
+      .accessibilityHint("Choose a reminder, event or alarm, or open Timer.")
     }
 
-  }
-
-  /// Swipe left or right on the bottom bar to move to the next or previous tab. The bar holds no rows, so it never
-  /// competes with row swipe actions, Calendar paging or scrolling. Ignores drags that start within 44pt of the left
-  /// edge (they open the sidebar), drags that are not clearly sideways, and short ones.
-  struct TabSwipe: ViewModifier {
-    var isEnabled: Bool
-    /// -1 = previous tab (finger moves right), +1 = next tab (finger moves left).
-    let move: (Int) -> Void
-
-    func body(content: Content) -> some View {
-      content.simultaneousGesture(
-        DragGesture(minimumDistance: 20, coordinateSpace: .global)
-          .onEnded { v in
-            guard isEnabled, v.startLocation.x > 44 else { return }
-            let dx = v.translation.width
-            let dy = v.translation.height
-            guard abs(dx) > 2 * abs(dy) else { return }
-            // A quick flick counts even if the finger only moved a little.
-            let reach =
-              abs(v.predictedEndTranslation.width) > abs(dx) ? v.predictedEndTranslation.width : dx
-            guard abs(reach) > 60 else { return }
-            move(reach < 0 ? 1 : -1)
-          })
-    }
   }
 
   /// What the AI screen opens on. A fresh id per conversation, so a new chat always starts clean.
@@ -991,54 +987,6 @@
   enum NewItem: Identifiable {
     case event, alarm
     var id: Self { self }
-  }
-
-  private struct DockIconFrame: ViewModifier {
-    func body(content: Content) -> some View {
-      content
-        .font(ButtonConfiguration.Icon.font)
-        .frame(minWidth: ButtonConfiguration.minimumHitSize, maxWidth: .infinity)
-        .frame(height: ButtonConfiguration.minimumHitSize)
-        .contentShape(Rectangle())
-    }
-  }
-
-  private struct DockTab: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let tab: HomeTab
-    let isSelected: Bool
-    var marked = false
-    var tint: Color = .primary
-    var standaloneSize: CGFloat? = nil
-    let action: () -> Void
-
-    var body: some View {
-      Button(action: action) {
-        Image(systemName: tab.icon)
-          .symbolVariant(isSelected ? .fill : .none)
-          .foregroundStyle(tint)
-          .overlay(alignment: .topTrailing) {
-            if marked {
-              Circle().fill(tint).frame(width: 7, height: 7).offset(x: 5, y: -2)
-            }
-          }
-          .modifier(DockIconFrame())
-          .background {
-            if isSelected {
-              Capsule().fill(ButtonConfiguration.Icon.selectedFill)
-                .frame(width: standaloneSize == nil ? nil : ButtonConfiguration.minimumHitSize)
-            }
-          }
-          .frame(width: standaloneSize, height: standaloneSize)
-          .contentShape(.interaction, Rectangle())
-          .animation(reduceMotion ? nil : PillStyle.selectionAnimation, value: isSelected)
-      }
-      .buttonStyle(PressScale())
-      .accessibilityLabel(tab.title)
-      .accessibilityValue(marked ? "Showing another day" : "")
-      .accessibilityAddTraits(isSelected ? .isSelected : [])
-      .accessibilityIdentifier("tab.\(tab.rawValue)")
-    }
   }
 
   #if DEBUG

@@ -3,7 +3,7 @@ import Foundation
 /// Stable automation handles. Changing a raw value breaks saved launch configurations.
 public enum TodaySceneID: String, CaseIterable, Codable, Sendable, Identifiable {
   case today = "today"
-  case calendarTwoDay = "calendar.twoday"
+  case calendarWeek = "calendar.week"
   case calendarMonth = "calendar.month"
   case calendarYear = "calendar.year"
   case calendarKey = "calendar.year.key"
@@ -186,7 +186,7 @@ public enum SceneRegistry {
     ]
 
     switch id {
-    case .today, .calendarTwoDay, .calendarMonth, .calendarYear,
+    case .today, .calendarWeek, .calendarMonth, .calendarYear,
       .reminders, .remindersToday, .remindersScheduled, .remindersAll, .remindersFlagged,
       .remindersCompleted, .remindersList:
       states.formUnion([.empty, .dense])

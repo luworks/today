@@ -70,7 +70,7 @@
 
   // MARK: - Calendar
 
-  /// Settings > Calendar: how 2 Day, Month and Year look and where Calendar opens.
+  /// Settings > Calendar: how Week, Month and Year look.
   package struct CalendarSettingsSection: View {
     /// Writable Apple calendars for "New events go to"; empty when Calendar access is off (the row is hidden).
     package init(
@@ -97,8 +97,6 @@
     @AppStorage(Preferences.firstWeekdayKey) private var firstWeekday = Preferences.firstWeekday
       .rawValue
     @AppStorage(Preferences.weekNumbersKey) private var showsWeekNumbers = Preferences.weekNumbers
-    @AppStorage(Preferences.calendarStartKey) private var calendarStart = Preferences.calendarStart
-      .rawValue
 
     package var body: some View {
       Section {
@@ -106,11 +104,11 @@
           .accessibilityIdentifier("settings.secondTimeZone")
         ExplainedToggle(
           title: "Compress empty hours", isOn: $compressesEmptyHours,
-          caption: "Use less space for empty hours in 2 Day.")
+          caption: "Use less space for empty hours in Week.")
         ExplainedToggle(
           title: "Dim past days", isOn: $dimsPast,
           caption:
-            "Days that are over show in light grey in 2 Day and Month, and so do their events.")
+            "Days that are over show in light grey in Week and Month, and so do their events.")
         PillChoiceRow(
           title: "First day of the week",
           items: Preferences.FirstWeekday.allCases,
@@ -121,15 +119,7 @@
           label: { $0.title }, identifier: { "settings.firstWeekday.\($0.rawValue)" })
         ExplainedToggle(
           title: "Show week numbers", isOn: $showsWeekNumbers,
-          caption: "Beside each row in Month, and over the hours in 2 Day (the first day's week).")
-        PillChoiceRow(
-          title: "Open Calendar on",
-          items: Preferences.CalendarStart.allCases,
-          selection: Binding(
-            get: { Preferences.CalendarStart(stored: calendarStart) },
-            set: { calendarStart = $0.rawValue }),
-          caption: "Applies when the app starts. Last used reopens the view you left.",
-          label: { $0.title }, identifier: { "settings.calendarStart.\($0.rawValue)" })
+          caption: "Beside each row in Month, and over the hours in Week.")
         if !calendars.isEmpty {
           MenuChoiceRow(
             title: "New events go to", selection: $newEventCalendar,

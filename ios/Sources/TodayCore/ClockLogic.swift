@@ -14,6 +14,15 @@ public enum ClockSection: String, CaseIterable, Identifiable {
     case .timer: "Timer"
     }
   }
+
+  public var icon: String {
+    switch self {
+    case .alarms: "alarm"
+    case .worldClock: "globe"
+    case .stopwatch: "stopwatch"
+    case .timer: "timer"
+    }
+  }
 }
 
 // MARK: - World Clock

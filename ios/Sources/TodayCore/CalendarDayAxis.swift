@@ -1,6 +1,6 @@
 import Foundation
 
-/// The fixed 00–24 clock axis used by Calendar 2 Day, independent of elapsed DST hours.
+/// The fixed 00–24 clock axis used by the Week grid, independent of elapsed DST hours.
 /// Repeated local times share a coordinate; missing spring hours remain on the axis.
 public enum CalendarDayAxis {
   /// Absolute instants at a wall-clock hour. A spring gap has none; a repeated

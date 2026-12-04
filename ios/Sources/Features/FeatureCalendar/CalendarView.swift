@@ -7,37 +7,27 @@
   import SwiftUI
   import SwiftData
 
-  /// Calendar tab, modeled on Apple Calendar: 2 Day (a time grid of two days, the default), Month (a compact grid with
-  /// the selected day's events listed below) and Year (twelve mini months). The day view is the Today tab: tapping a day's header
-  /// opens it there. One control row under the tab pills: the view switcher. Which calendars show is a Setting.
+  /// The Week, Month and Year lenses of Today, modeled on Apple Calendar. Tapping a day's header opens it in Day.
   /// System events open in Apple's own viewer; new events use Apple's own editor when Calendar access is on.
   package struct CalendarView: View {
     @Environment(PlannerPresentation.self) private var presentation
     package enum Mode: String, CaseIterable, Identifiable {
-      // Raw values are stored (`today.last.calendarMode`) and name identifiers ("calendar.mode.twoday").
-      case twoDay = "TwoDay"
+      case week = "Week"
       case month = "Month"
       case year = "Year"
       package var id: Self { self }
-      package var title: String { self == .twoDay ? "2 Day" : rawValue }
     }
 
     private let actions: PlannerActions
     private let ledger: Ledger
     private let alarms: any AlarmService
     @Binding var day: Date
-    let visibleDay: Date
-    /// 2 Day / Month / Year. Kept by `HomeView`, so switching tabs and back keeps the view.
     @Binding var mode: Mode
     let calendar: any CalendarService
     let onOpenTask: @MainActor (OneTask) -> Void
     let onOpenAlarm: @MainActor (OneAlarm) -> Void
     let onOpenDay: @MainActor (Date) -> Void
-    /// The first and last day on screen (one month's start in Month), for the period named in the control row.
-    let onVisibleDays: @MainActor (ClosedRange<Date>) -> Void
-    let period: MonthLabel.Period?
 
-    @State private var showsTimeZone = false
     @State private var opened: EventPresentation?
     /// Outlives Year itself, so Month ↔ Year reuses the computed marks.
     @State private var yearMarks = YearMarksCache()
@@ -59,18 +49,14 @@
 
     @MainActor
     package init(
-      day: Binding<Date>, visibleDay: Date? = nil, mode: Binding<Mode>,
+      day: Binding<Date>, mode: Binding<Mode>,
       calendar: any CalendarService,
       actions: PlannerActions, ledger: Ledger, alarms: any AlarmService,
       onOpenTask: @escaping @MainActor (OneTask) -> Void,
       onOpenAlarm: @escaping @MainActor (OneAlarm) -> Void,
-      onOpenDay: @escaping @MainActor (Date) -> Void,
-      onVisibleDays: @escaping @MainActor (ClosedRange<Date>) -> Void = { _ in },
-      period: MonthLabel.Period? = nil
+      onOpenDay: @escaping @MainActor (Date) -> Void
     ) {
       _day = day
-      self.period = period
-      self.visibleDay = visibleDay ?? day.wrappedValue
       _mode = mode
       self.calendar = calendar
       self.actions = actions
@@ -79,22 +65,20 @@
       self.onOpenTask = onOpenTask
       self.onOpenAlarm = onOpenAlarm
       self.onOpenDay = onOpenDay
-      self.onVisibleDays = onVisibleDays
     }
 
     package var body: some View {
       VStack(spacing: 0) {
-        controlRow
         Group {
           switch mode {
-          case .twoDay:
-            TwoDayView(
-              calendar: calendar, day: $day, onVisibleDays: onVisibleDays, open: open, edit: edit,
-              create: create, openDay: openDay)
+          case .week:
+            WeekView(
+              calendar: calendar, day: $day, open: open, edit: edit, create: create,
+              openDay: openDay)
           case .month:
             MonthCalendar(
               calendar: calendar, day: $day, foldKey: "today.calendar.monthWeekMode",
-              startsFolded: false, onVisibleDays: onVisibleDays, openDay: openDay
+              startsFolded: false, namesMonth: true, openDay: openDay
             ) { items in
               MonthAgendaList(
                 calendar: calendar, day: $day, events: items.events, tasks: items.tasks,
@@ -103,8 +87,7 @@
           case .year:
             YearView(
               day: $day, calendar: calendar, marks: yearMarks,
-              initialYear: cal.component(.year, from: visibleDay),
-              onVisibleDays: onVisibleDays, openDay: showMonth
+              initialYear: cal.component(.year, from: day), openDay: showMonth
             ) { month in
               day = CalendarMath.landingDay(
                 inMonthOf: month, today: presentation.now, calendar: cal)
@@ -144,7 +127,7 @@
 
     private func edit(_ entry: CalEntry) { open(entry) }
 
-    /// A long-press on an empty slot of the 2 Day grid: Apple's editor when Calendar access is on, else ours, prefilled.
+    /// A long-press on an empty slot of the Week grid: Apple's editor when Calendar access is on, else ours, prefilled.
     private func create(start: Date, end: Date) {
       if calendar.usesNativeEditor, let native = calendar as? any NativeCalendarService {
         native.edit(identifier: nil, start: start, end: end, onComplete: nil)
@@ -160,71 +143,6 @@
     private func showMonth(_ date: Date) {
       day = cal.startOfDay(for: date)
       mode = .month
-    }
-
-    // MARK: One control row: the view switcher
-
-    private func periodText(_ period: MonthLabel.Period, length: MonthLabel.Length) -> some View {
-      Text(
-        MonthLabel.text(
-          period: period, length: length, calendar: presentation.calendar,
-          locale: presentation.locale)
-      )
-      .font(.footnote.weight(.semibold))
-      .foregroundStyle(Color(.secondaryLabel))
-      .lineLimit(1)
-      .fixedSize()
-    }
-
-    /// 2 Day / Month / Year as pills, left-aligned, then the period on screen (`period`, fed by `onVisibleDays`).
-    private var controlRow: some View {
-      HStack(spacing: PillStyle.spacing) {
-        HStack(spacing: PillStyle.spacing) {
-          ForEach(Mode.allCases) { item in
-            PillButton(
-              title: item.title, isSelected: item == mode,
-              identifier: "calendar.mode.\(item.rawValue.lowercased())"
-            ) {
-              mode = item
-            }
-          }
-        }
-        .fixedSize()
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("View")
-        Spacer(minLength: 0)
-        if let period {
-          ViewThatFits(in: .horizontal) {
-            periodText(period, length: .full)
-            periodText(period, length: .short)
-          }
-          .accessibilityLabel(
-            MonthLabel.text(
-              period: period, length: .full, calendar: presentation.calendar,
-              locale: presentation.locale)
-          )
-          .accessibilityIdentifier("calendar.period")
-        }
-        Button {
-          showsTimeZone = true
-        } label: {
-          Image(systemName: "globe")
-        }
-        .accessibilityLabel("Second Time Zone")
-        .accessibilityIdentifier("calendar.secondZone.settings")
-      }
-      .sheet(isPresented: $showsTimeZone) {
-        NavigationStack {
-          CalendarTimeZoneSettings()
-            .toolbar {
-              ToolbarItem(placement: .confirmationAction) {
-                Button("Done") { showsTimeZone = false }
-              }
-            }
-        }
-      }
-      .padding(.horizontal, 20)
-      .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
   }
 
@@ -457,14 +375,12 @@
     let startsFolded: Bool
     let namesMonth: Bool
     let monthAccessory: AnyView?
-    var onVisibleDays: @MainActor (ClosedRange<Date>) -> Void
     var openDay: ((Date) -> Void)?
     let agenda: (MonthItems) -> Agenda
 
     package init(
       calendar: any CalendarService, day: Binding<Date>, foldKey: String, startsFolded: Bool,
       namesMonth: Bool = false, monthAccessory: AnyView? = nil,
-      onVisibleDays: @escaping @MainActor (ClosedRange<Date>) -> Void = { _ in },
       openDay: ((Date) -> Void)? = nil, @ViewBuilder agenda: @escaping (MonthItems) -> Agenda
     ) {
       self.calendar = calendar
@@ -473,7 +389,6 @@
       self.startsFolded = startsFolded
       self.namesMonth = namesMonth
       self.monthAccessory = monthAccessory
-      self.onVisibleDays = onVisibleDays
       self.openDay = openDay
       self.agenda = agenda
     }
@@ -501,7 +416,7 @@
     package var body: some View {
       MonthCalendarLayout(
         calendar: calendar, cal: cal, day: $day, foldKey: foldKey, startsFolded: startsFolded,
-        namesMonth: namesMonth, monthAccessory: monthAccessory, onVisibleDays: onVisibleDays,
+        namesMonth: namesMonth, monthAccessory: monthAccessory,
         openDay: openDay,
         items: items, currentItems: { items }, agenda: agenda
       )
@@ -559,7 +474,6 @@
     let startsFolded: Bool
     let namesMonth: Bool
     let monthAccessory: AnyView?
-    var onVisibleDays: @MainActor (ClosedRange<Date>) -> Void
     var openDay: ((Date) -> Void)?
     let items: MonthItems
     let currentItems: @MainActor () -> MonthItems
@@ -575,7 +489,7 @@
     @State private var weekSettled = 0
     @ScaledMetric(relativeTo: .body) private var calendarRowHeight: CGFloat = 51
     @ScaledMetric(relativeTo: .body) private var todayRowHeight: CGFloat = 44
-    private var rowHeight: CGFloat { namesMonth ? todayRowHeight : calendarRowHeight }
+    private var rowHeight: CGFloat { startsFolded ? todayRowHeight : calendarRowHeight }
     private var base: Date {
       CalendarMath.monthStart(offset: 0, from: presentation.now, calendar: cal)
     }
@@ -635,14 +549,12 @@
           withAnimation(.snappy) { weekPos = week }
         }
       }
-      .onChange(of: month(current)) { _, new in onVisibleDays(new...new) }
       .onAppear {
         let target = CalendarMath.monthOffset(of: day, from: base, calendar: cal)
         settled = target
         pos = target
         weekSettled = MonthWeekStrip.weekOffset(of: day, from: presentation.now, calendar: cal)
         weekPos = weekSettled
-        onVisibleDays(month(target)...month(target))
       }
     }
 
@@ -1005,16 +917,15 @@
     }
   }
 
-  /// A two-column viewport still moves only one day per gesture.
-  private struct OneDayPaging: ScrollTargetBehavior {
+  private struct OneWeekPaging: ScrollTargetBehavior {
     let limitsToAdjacent: Bool
     func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
       target.rect.origin.x = CGFloat(
         CalendarPaging.targetOffset(
           original: Double(context.originalTarget.rect.minX), proposed: Double(target.rect.minX),
           velocity: Double(context.velocity.dx),
-          pageLength: Double(context.containerSize.width) / 2,
-          contentLength: Double(context.contentSize.width), visiblePages: 2,
+          pageLength: Double(context.containerSize.width),
+          contentLength: Double(context.contentSize.width), visiblePages: 1,
           limitsToAdjacent: limitsToAdjacent))
     }
   }
@@ -1395,7 +1306,6 @@
     @Binding var day: Date
     let calendar: any CalendarService
     let marks: YearMarksCache
-    var onVisibleDays: @MainActor (ClosedRange<Date>) -> Void
     var openDay: (Date) -> Void
     var pickMonth: (Date) -> Void
     @Query(sort: \OneEvent.start) private var events: [OneEvent]
@@ -1408,13 +1318,12 @@
 
     init(
       day: Binding<Date>, calendar: any CalendarService, marks: YearMarksCache,
-      initialYear: Int, onVisibleDays: @escaping @MainActor (ClosedRange<Date>) -> Void,
+      initialYear: Int,
       openDay: @escaping (Date) -> Void, pickMonth: @escaping (Date) -> Void
     ) {
       _day = day
       self.calendar = calendar
       self.marks = marks
-      self.onVisibleDays = onVisibleDays
       self.openDay = openDay
       self.pickMonth = pickMonth
       // Supply a target before the lazy layout can publish its first (twenty-years-ago) page.
@@ -1441,13 +1350,6 @@
         .padding(.bottom, 24)
       }
       .scrollPosition(id: $visibleYear, anchor: .top)
-      .onScrollTargetVisibilityChange(idType: Int.self, threshold: 0.001) { years in
-        guard let first = years.min(),
-          let start = cal.date(byAdding: .year, value: first - currentYear, to: baseYear)
-        else { return }
-        // The scroll binding can name the next anchor while the previous year's tail is visible.
-        onVisibleDays(start...start)
-      }
       .onChange(of: day) { _, new in
         withAnimation(.snappy) { visibleYear = cal.component(.year, from: new) }
       }
@@ -1767,9 +1669,9 @@
     }
   }
 
-  // MARK: - 2 Day
+  // MARK: - Week
 
-  /// The 2 Day grid's sideways scroll, in day columns from today (1.5 = halfway between tomorrow and the day after as
+  /// The Week grid's sideways scroll, in day columns from today (1.5 = halfway between tomorrow and the day after as
   /// the first column). Observed apart from the grid, so only the header and the all-day row redraw while the finger moves.
   @MainActor @Observable private final class DayScroll {
     var columns: CGFloat = 0 {
@@ -1778,26 +1680,24 @@
         if next != visibleDayBounds { visibleDayBounds = next }
       }
     }
-    private(set) var visibleDayBounds: Range<Int> = 0..<TwoDayView.columns
+    private(set) var visibleDayBounds: Range<Int> = 0..<WeekView.columns
 
     private static func bounds(for columns: CGFloat) -> Range<Int> {
       let left = Int(columns.rounded(.down))
-      let right = Int((columns + CGFloat(TwoDayView.columns)).rounded(.up))
+      let right = Int((columns + CGFloat(WeekView.columns)).rounded(.up))
       return left..<max(left + 1, right)
     }
   }
 
-  /// Two days side by side on a time grid, like Apple Calendar's multi-day view on iPhone: swipe sideways to move one
-  /// day. The first column is the selected day: today when Calendar opens, the picked day when coming from Month or Year.
+  /// The week of the selected day on a time grid, one column per day: swipe sideways to move one week.
   /// Events are tinted blocks in their calendar's color; reminders with a time and alarms are one-line chips.
   /// Nothing on the grid moves by drag.
-  private struct TwoDayView: View {
-    nonisolated static let columns = 2
+  private struct WeekView: View {
+    nonisolated static let columns = 7
     let calendar: any CalendarService
     @Environment(PlannerPresentation.self) private var presentation
     @Environment(\.colorScheme) private var colorScheme
     @Binding var day: Date
-    var onVisibleDays: @MainActor (ClosedRange<Date>) -> Void
     var open: (CalEntry) -> Void
     var edit: (CalEntry) -> Void
     var create: (Date, Date) -> Void
@@ -1817,8 +1717,9 @@
     @State private var timeRevision = 0
     @State private var didRevealNow = false
     @State private var expandedGaps: Set<CalendarGapLayout.Interval> = []
-    /// Days from today of the first column.
-    @State private var pos: Int? = 0
+    /// Days from today of the first column, a week start.
+    @State private var pos: Int?
+    @State private var showsTimeZone = false
     @State private var scroll = DayScroll()
     @State private var isUserPaging = false
     /// Points per hour; pinch the grid to change it. Saved when the pinch ends, so it survives a restart.
@@ -1838,12 +1739,15 @@
       secondZoneEnabled ? CalendarTimeZone.city(stored: secondZoneCity) : nil
     }
     private let gutter: CGFloat = 52
-    private let range = -800...800
+    private var range: ClosedRange<Int> {
+      let start = weekOffset(of: today)
+      return (start - 805)...(start + 804)
+    }
     private var cal: Calendar {
       Preferences.firstWeekdayChoice(presentation.defaults).calendar(base: presentation.calendar)
     }
     private var today: Date { cal.startOfDay(for: presentation.now) }
-    private var first: Int { pos ?? 0 }
+    private var first: Int { pos ?? weekOffset(of: day) }
     private var alarms: [OneAlarm] { showsAlarms ? allAlarms : [] }
 
     private func date(_ offset: Int) -> Date {
@@ -1851,6 +1755,9 @@
     }
     private func offset(of date: Date) -> Int {
       cal.dateComponents([.day], from: today, to: cal.startOfDay(for: date)).day ?? 0
+    }
+    private func weekOffset(of date: Date) -> Int {
+      offset(of: MonthWeekStrip.weekStart(of: date, calendar: cal))
     }
 
     var body: some View {
@@ -1887,49 +1794,69 @@
         if phase == .active { timeRevision += 1 }
       }
       .onChange(of: today) { _, _ in
-        pos = offset(of: day)
-        scroll.columns = CGFloat(offset(of: day))
+        pos = weekOffset(of: day)
+        scroll.columns = CGFloat(weekOffset(of: day))
       }
       .entryDeleteDialog($pendingDelete)
       .onChange(of: day) { _, new in
-        let target = offset(of: new)
+        let target = weekOffset(of: new)
         if target != pos { withAnimation(.snappy) { pos = target } }
       }
       .onChange(of: pos) { _, new in
-        guard let new, offset(of: day) != new else { return }
-        day = date(new)
+        guard let new, weekOffset(of: day) != new else { return }
+        day = (new..<new + Self.columns).contains(0) ? today : date(new)
       }
-      .onChange(of: visibleDays) { _, new in onVisibleDays(new) }
       .onAppear {
-        let target = offset(of: day)
+        let target = weekOffset(of: day)
         pos = target
         scroll.columns = CGFloat(target)
-        onVisibleDays(date(target)...date(target + Self.columns - 1))
+      }
+      .sheet(isPresented: $showsTimeZone) {
+        NavigationStack {
+          CalendarTimeZoneSettings()
+            .toolbar {
+              ToolbarItem(placement: .confirmationAction) {
+                Button("Done") { showsTimeZone = false }
+              }
+            }
+        }
       }
     }
 
-    private var visibleDays: ClosedRange<Date> { date(first)...date(first + Self.columns - 1) }
-
     // MARK: Header
 
-    /// Settings > Calendar > "Show week numbers": "W43", the week of the first column, over the hour labels.
+    /// The gutter over the hour labels: the Second Time Zone button, then "W43" (Settings > Calendar > "Show week
+    /// numbers") and the second zone's city.
     private var weekNumber: some View {
       let number = CalendarMath.weekNumber(of: date(first), calendar: cal)
-      return VStack(spacing: 3) {
-        if let city = secondCity {
-          Text(city.name)
-            .lineLimit(1)
-            .minimumScaleFactor(0.7)
-            .accessibilityIdentifier("calendar.secondZone.heading")
+      return VStack(spacing: 2) {
+        Button {
+          showsTimeZone = true
+        } label: {
+          Image(systemName: "globe")
+            .font(.system(size: 13))
+            .frame(width: gutter, height: 22)
+            .contentShape(Rectangle())
         }
-        Text(showsWeekNumbers ? "W\(number)" : "")
+        .accessibilityLabel("Second Time Zone")
+        .accessibilityIdentifier("calendar.secondZone.settings")
+        VStack(spacing: 1) {
+          if showsWeekNumbers { Text("W\(number)") }
+          if let city = secondCity {
+            Text(city.name)
+              .lineLimit(1)
+              .minimumScaleFactor(0.7)
+              .accessibilityIdentifier("calendar.secondZone.heading")
+          }
+        }
+        .font(.system(size: 10, weight: .medium).monospacedDigit())
+        .foregroundStyle(.secondary)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(secondCity.map { "\($0.name) and local time" } ?? "Week \(number)")
+        .accessibilityHidden(!showsWeekNumbers && secondCity == nil)
+        .accessibilityIdentifier("calendar.weekNumber")
       }
-      .font(.system(size: 10, weight: .medium).monospacedDigit())
-      .foregroundStyle(.secondary)
       .frame(width: gutter)
-      .accessibilityLabel(secondCity.map { "\($0.name) and local time" } ?? "Week \(number)")
-      .accessibilityHidden(!showsWeekNumbers && secondCity == nil)
-      .accessibilityIdentifier("calendar.weekNumber")
     }
 
     /// Weekday letter over the date; today in a red circle, days that are over dimmed. Tap opens the day in Today.
@@ -2016,7 +1943,7 @@
             }
             .scrollTargetLayout()
           }
-          .scrollTargetBehavior(OneDayPaging(limitsToAdjacent: isUserPaging))
+          .scrollTargetBehavior(OneWeekPaging(limitsToAdjacent: isUserPaging))
           .onScrollPhaseChange { _, phase in
             isUserPaging = phase == .tracking || phase == .interacting || phase == .decelerating
           }
@@ -2097,21 +2024,11 @@
               Text(hourLabel(h))
                 .font(.system(size: 10).monospacedDigit())
                 .frame(height: 12)
-              if let city = secondCity, let zone = city.timeZone {
-                let left = CalendarTimeZone.workingHourLabel(
+              if let city = secondCity, let zone = city.timeZone,
+                let label = CalendarTimeZone.workingHourLabel(
                   h, day: date(first), zone: zone, local: cal)
-                let right = CalendarTimeZone.workingHourLabel(
-                  h, day: date(first + 1), zone: zone, local: cal)
-                if let left, left == right {
-                  secondaryHour(left, spoken: "\(city.name) \(left)")
-                } else {
-                  if let left {
-                    secondaryHour("L " + left, spoken: "\(city.name), left day \(left)")
-                  }
-                  if let right {
-                    secondaryHour("R " + right, spoken: "\(city.name), right day \(right)")
-                  }
-                }
+              {
+                secondaryHour(label, spoken: "\(city.name) \(label)")
               }
             }
             .foregroundStyle(.secondary)
@@ -2208,17 +2125,17 @@
     }
   }
 
-  /// Day cells that follow the 2 Day grid's sideways scroll: the visible days and one on either side, clipped.
+  /// Day cells that follow the Week grid's sideways scroll: the visible days and one on either side, clipped.
   private struct DayStrip<Cell: View>: View {
     let scroll: DayScroll
     let cell: (Int) -> Cell
 
     var body: some View {
       GeometryReader { geo in
-        let width = geo.size.width / CGFloat(TwoDayView.columns)
+        let width = geo.size.width / CGFloat(WeekView.columns)
         let at = scroll.columns
         let first = Int(at.rounded(.down))
-        ForEach(first - 1...first + TwoDayView.columns, id: \.self) { o in
+        ForEach(first - 1...first + WeekView.columns, id: \.self) { o in
           cell(o)
             .frame(width: width, height: geo.size.height)
             .offset(x: (CGFloat(o) - at) * width)
@@ -2228,7 +2145,7 @@
     }
   }
 
-  /// The 2 Day all-day row: banners across the days they cover, following the grid's sideways scroll.
+  /// The Week all-day row: banners across the days they cover, following the grid's sideways scroll.
   private struct AllDayRow: View {
     let scroll: DayScroll
     /// All-day items of the days around the visible ones.
@@ -2266,7 +2183,7 @@
             .frame(width: gutter - 4, height: rowHeight, alignment: .trailing)
             .padding(.trailing, 4)
           GeometryReader { geo in
-            let colW = geo.size.width / CGFloat(TwoDayView.columns)
+            let colW = geo.size.width / CGFloat(WeekView.columns)
             let at = scroll.columns
             ForEach(Array(items.enumerated()), id: \.offset) { i, e in
               if lanes[i] < laneCount {
@@ -2303,7 +2220,7 @@
     }
   }
 
-  /// One day of the 2 Day grid: hour lines, events as blocks (staggered where they overlap), reminders and alarm rings
+  /// One day of the Week grid: hour lines, events as blocks (staggered where they overlap), reminders and alarm rings
   /// as one-line chips at their time, the now line, and a long-press on empty space that places a new event.
   private struct DayColumn: View {
     let calendar: any CalendarService
@@ -2593,7 +2510,7 @@
     }
   }
 
-  /// The 2 Day grid's empty space, as a UIKit view with a long-press recognizer. SwiftUI gestures that track a drag (a
+  /// The Week grid's empty space, as a UIKit view with a long-press recognizer. SwiftUI gestures that track a drag (a
   /// long-press sequenced with a drag), attached to the grid's content, kept the grid from scrolling at all; a UIKit
   /// long-press on a view inside the scroll view behaves like Apple Calendar's: a swipe scrolls, a still press and drag places.
   /// `changed` gets the point (in this view, which fills the grid) from the moment the press is recognized; `ended` gets
@@ -2657,7 +2574,7 @@
     }
   }
 
-  /// Quiet cues on the 2 Day and Month grids: days that are over are dimmed (a Setting). Weekends look like any other day.
+  /// Quiet cues on the Week and Month grids: days that are over are dimmed (a Setting). Weekends look like any other day.
   enum DayTint {
     /// Opacity of event blocks on days that are over.
     static let past = 0.55
