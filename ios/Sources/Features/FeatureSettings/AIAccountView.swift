@@ -48,6 +48,10 @@
               .textContentType(.username)
             SecureField("Password (12 or more characters)", text: $password)
               .textContentType(register ? .newPassword : .password)
+            Text(
+              "Luna AI is for ages 13 and up. If you are under 18, you need permission from a parent or guardian."
+            )
+            .font(.footnote).foregroundStyle(.secondary)
             Toggle("Allow the AI requests described above", isOn: $consent)
             Button(register ? "Create AI account" : "Sign in to AI") {
               Task {

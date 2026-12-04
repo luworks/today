@@ -12,6 +12,8 @@ When travel estimates are enabled, Today uses Apple Maps to calculate routes. Ap
 
 ## Optional Luna AI
 
+Luna AI is for people aged 13 and older. If you are under 18, you need permission from a parent or guardian to use it.
+
 You can use the planner without creating a Luna AI account. If you enable Luna AI, Today sends your request and relevant chat or planner context to the Today service hosted by Cloudflare, which relays it to OpenAI to generate a response. That context can include details you entered in a chat, calendar event, or reminder. The Today service requests that OpenAI not store response state and does not save chat or planner text in its own account database. OpenAI may retain request data for abuse monitoring according to its [API data controls](https://developers.openai.com/api/docs/guides/your-data/).
 
 To operate Luna AI, the Today service stores your username, account identifier, a salted password hash, session token hashes, and request and usage records. It uses IP-derived rate-limiting values to prevent abuse. Sessions expire after 30 days. Account and account-associated usage records are removed when you delete the AI account. Service-wide accounting and anti-abuse counters may remain after account deletion. Today does not sell personal data or use it for advertising or cross-app tracking.
