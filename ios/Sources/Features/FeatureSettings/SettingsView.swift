@@ -403,6 +403,9 @@
     private var aboutSection: some View {
       Section {
         LabeledContent("Version", value: Self.version)
+        if let privacyPolicy = URL(string: "https://github.com/luworks/today/blob/main/PRIVACY.md") {
+          Link("Privacy Policy", destination: privacyPolicy)
+        }
         Button("Export diagnostics") {
           do {
             diagnosticExport = DiagnosticExport(url: try exportDiagnostics())
