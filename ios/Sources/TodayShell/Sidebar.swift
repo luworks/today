@@ -13,13 +13,14 @@
 
   /// Left drawer, like the ChatGPT / Claude iOS apps: most of the screen, with the page peeking out on the right, the list of
   /// past conversations with the AI (newest first, grouped by day), Search at the top, and New chat and Settings at the bottom.
-  /// The four tabs are not repeated here; they are in the pill bar.
+  /// Clock (Alarms · World Clock · Timer) opens from here as a sheet; Day, Week, Month, Year and Reminders are on the page's top row.
   struct Sidebar: View {
     let drawer: DrawerModel
     let width: CGFloat
     var onNewChat: () -> Void
     var onOpen: (ChatThread) -> Void
     var onSearch: () -> Void
+    var onClock: () -> Void
     var onSettings: () -> Void
     /// Opens Activity (the ledger of changes) over the sidebar, like Settings.
     var onActivity: () -> Void = {}
@@ -37,6 +38,11 @@
     var body: some View {
       VStack(alignment: .leading, spacing: 0) {
         header
+        SidebarRow(
+          icon: "clock", title: "Clock", subtitle: "Alarms · World Clock · Timer", action: onClock
+        )
+        .accessibilityIdentifier("sidebar.clock")
+        .modifier(DrawerDrag(model: drawer, width: width))
         SidebarRow(icon: "clock.arrow.circlepath", title: "Activity", action: onActivity)
           .accessibilityIdentifier("sidebar.activity")
           .modifier(DrawerDrag(model: drawer, width: width))
@@ -333,6 +339,7 @@
   struct SidebarRow: View {
     let icon: String
     let title: String
+    var subtitle: String? = nil
     var action: () -> Void
 
     var body: some View {
@@ -340,16 +347,22 @@
         HStack(spacing: 12) {
           Image(systemName: icon)
             .frame(width: 22)
-          Text(title)
+          VStack(alignment: .leading, spacing: 1) {
+            Text(title)
+            if let subtitle {
+              Text(subtitle).font(.footnote).foregroundStyle(.secondary)
+            }
+          }
           Spacer()
         }
         .padding(.horizontal, 14)
-        .frame(height: 44)
+        .frame(minHeight: 44)
         .contentShape(Rectangle())
       }
       .buttonStyle(PressScale())
       .foregroundStyle(Color.primary)
       .accessibilityLabel(title)
+      .accessibilityValue(subtitle ?? "")
       .padding(.horizontal, 6)
     }
   }

@@ -73,32 +73,6 @@ final class PreferencesTests: XCTestCase {
     XCTAssertEqual(CalendarMath.weekdayLetters(calendar: sunday).first, "S")
   }
 
-  // MARK: Calendar start
-
-  func testCalendarStartPicksAViewOrTheLastUsedOne() {
-    XCTAssertEqual(Preferences.CalendarStart.lastUsed.view(lastUsed: "Month"), "Month")
-    XCTAssertEqual(
-      Preferences.CalendarStart.lastUsed.view(lastUsed: nil), "TwoDay",
-      "2 Day the very first time")
-    XCTAssertEqual(Preferences.CalendarStart.year.view(lastUsed: "Month"), "Year")
-    XCTAssertEqual(Preferences.CalendarStart.twoDay.view(lastUsed: "Year"), "TwoDay")
-    XCTAssertEqual(
-      Preferences.CalendarStart(stored: "garbage"), .lastUsed,
-      "an unknown value falls back to the default")
-  }
-
-  /// The 7-day Week and then 3 Day grids became 2 Day: an install that chose one of them is back on Last used.
-  func testRetiredGridChoicesFallBackToLastUsed() {
-    let d = freshDefaults()
-    for retired in ["week", "threeDay"] {
-      d.set(retired, forKey: Preferences.calendarStartKey)
-      XCTAssertEqual(Preferences.calendarStartChoice(d), .lastUsed, retired)
-    }
-    XCTAssertEqual(Preferences.CalendarStart(stored: "month"), .month)
-    XCTAssertEqual(
-      Preferences.CalendarStart.allCases.map(\.title), ["Last used", "2 Day", "Month", "Year"])
-  }
-
   // MARK: Default list
 
   func testDefaultListIsUsedOnlyWhileItExists() {

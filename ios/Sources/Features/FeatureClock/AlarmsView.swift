@@ -7,13 +7,14 @@
   import SwiftData
   import UserNotifications
 
-  /// The Alarms section of the Clock tab, modeled on the Alarms tab of Apple's Clock app: big light times with a small AM/PM and a green switch per row.
-  /// No Edit button or large title (the tab pills on top already say "Clock"); swipe left or long-press a row to delete.
-  /// Adding is the app-wide + at the bottom right.
+  /// Clock, a sheet over Today (from the sidebar, + → Timer, the Next alarm line and a running timer row). Its Alarms
+  /// section is modeled on the Alarms tab of Apple's Clock app: big light times with a small AM/PM and a green switch per row.
+  /// No Edit button or large title; swipe left or long-press a row to delete. + at the right of the switcher adds an
+  /// alarm (Alarms) or a city (World Clock).
   /// Alarms are real: each one is an AlarmKit alarm (they ring through Silent and Focus). The tasks and events
   /// you marked "Ring as alarm" follow in their own section. Reminders and event alerts live in Apple Reminders / Calendar.
-  /// Like Clock, the tab has four sections (Alarms · World Clock · Stopwatch · Timer), picked from a quiet switcher at the
-  /// top of the tab. The section lives in `HomeView`, so leaving the tab and coming back finds the same one.
+  /// Like Clock, it has four sections (Alarms · World Clock · Stopwatch · Timer), picked from a quiet switcher at the
+  /// top. The section lives in `HomeView`, so closing Clock and coming back finds the same one.
   /// The Timer section (`TimerSection`) is a copy of Apple's Timers screen: wheel picker, Recents, running timers (AlarmKit countdowns).
   package struct AlarmsView: View {
     @Binding var section: ClockSection
@@ -28,6 +29,7 @@
     @State private var notificationStatus: UNAuthorizationStatus = .authorized
     @State private var editing: OneAlarm?
     @State private var adding = false
+    @State private var addingCity = false
     /// The one-time "Alarms live in Today" card, decided once when the tab first appears.
     @State private var showsIntro = false
     @State private var showsImportHelp = false
@@ -73,10 +75,12 @@
 
     package var body: some View {
       VStack(spacing: 0) {
-        ClockSectionBar(selection: $section.performanceAction { "clock.\($0.rawValue)" })
-          .padding(.horizontal, 20)
-          .padding(.top, 2)
-          .padding(.bottom, 6)
+        ClockSectionBar(
+          selection: $section.performanceAction { "clock.\($0.rawValue)" }, add: addAction
+        )
+        .padding(.horizontal, 20)
+        .padding(.top, 2)
+        .padding(.bottom, 6)
         Group {
           switch section {
           case .alarms: alarmsList
@@ -97,7 +101,11 @@
       .sheet(isPresented: $adding) {
         AlarmEditor(
           alarms: center, soundPreview: soundPreview, runtime: presentation.runtime,
-          defaults: defaults, onCreated: onAlarmCreated)
+          defaults: defaults, onCreated: onAlarmCreated
+        ).performanceDestination("alarm.editor")
+      }
+      .sheet(isPresented: $addingCity) {
+        CityPicker(store: worldClock, now: now)
       }
       .task { await center.watch(context: context) }
       .onAppear(perform: decideIntro)
@@ -107,6 +115,23 @@
         await FirstRun.alarms(center, notifications: notifications, arguments: arguments)
         notificationStatus = await notifications.authorizationStatus()
         await center.sync(context)
+      }
+    }
+
+    /// + beside the switcher: a new alarm on Alarms, a city on World Clock, nothing on Stopwatch or Timer.
+    private var addAction: ClockSectionBar.Add? {
+      switch section {
+      case .alarms:
+        return ClockSectionBar.Add(label: "New Alarm") {
+          PerformanceTrace.shared.beginPage("alarm.editor")
+          adding = true
+        }
+      case .worldClock:
+        return ClockSectionBar.Add(label: "Add City") {
+          PerformanceTrace.shared.beginPage("clock.cityPicker")
+          addingCity = true
+        }
+      case .stopwatch, .timer: return nil
       }
     }
 
@@ -179,7 +204,7 @@
           .accessibilityLabel("Close")
           .accessibilityIdentifier("alarms.intro.close")
         }
-        introLine("plus", "Tap + and choose New alarm.")
+        introLine("plus", "Tap + above, or New Alarm in the + menu on Today.")
         introLine("mic", "Say “Hey Siri, set an alarm in Today”.")
         introLine("bubble.left", "Or tell the chat: “wake me at 7”.")
         Divider()
@@ -502,13 +527,62 @@
   }
 
   /// The section switcher: the same pills as the Calendar tab's Week / Month / Year row (`PillSwitcher`).
+  /// The selected section shows its icon and name, the others only their icon; + sits at the right when the section adds.
   struct ClockSectionBar: View {
+    struct Add {
+      let label: String
+      let action: () -> Void
+    }
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var selection: ClockSection
+    var add: Add?
 
     var body: some View {
-      PillSwitcher(
-        items: ClockSection.allCases, selection: $selection,
-        title: { $0.title }, identifier: { "clock.section." + $0.rawValue })
+      HStack(spacing: PillStyle.spacing) {
+        ForEach(ClockSection.allCases) { item in
+          pill(item)
+        }
+        Spacer(minLength: 0)
+        if let add {
+          Button(action: add.action) {
+            Image(systemName: "plus")
+              .font(.title3.weight(.semibold))
+              .foregroundStyle(.tint)
+              .frame(width: PillStyle.tapHeight, height: PillStyle.tapHeight)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(PressScale())
+          .accessibilityLabel(add.label)
+          .accessibilityIdentifier("clock.add")
+        }
+      }
+      .animation(reduceMotion ? nil : PillStyle.selectionAnimation, value: selection)
+      .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+      .sensoryFeedback(InteractionFeedback.selection, trigger: selection)
+    }
+
+    private func pill(_ item: ClockSection) -> some View {
+      let selected = item == selection
+      return Button {
+        selection = item
+      } label: {
+        HStack(spacing: PillStyle.Control.iconLabelSpacing) {
+          Image(systemName: item.icon)
+          if selected { Text(item.title).lineLimit(1).fixedSize() }
+        }
+        .font(PillStyle.Control.font)
+        .padding(.horizontal, selected ? PillStyle.Control.padding : 0)
+        .frame(minWidth: PillStyle.Control.height + 10, minHeight: PillStyle.Control.height)
+        .background(PillStyle.fill(selected: selected), in: Capsule())
+        .foregroundStyle(PillStyle.text(selected: selected))
+        .frame(minHeight: PillStyle.tapHeight)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(PressScale())
+      .accessibilityLabel(item.title)
+      .accessibilityAddTraits(selected ? .isSelected : [])
+      .accessibilityIdentifier("clock.section." + item.rawValue)
     }
   }
 

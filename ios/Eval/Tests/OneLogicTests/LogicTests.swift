@@ -286,6 +286,29 @@ final class AlarmPlanTests: XCTestCase {
       AlarmPlan.nextAlarmText(rings: [at(12, 8, 0)], now: now), "an alarm in the past is not next")
   }
 
+  func testNextAlarm() {
+    let now = at(12, 9, 41)
+    XCTAssertNil(AlarmPlan.nextAlarm(rings: [], now: now), "no alarms, no line")
+    XCTAssertEqual(AlarmPlan.nextAlarm(rings: [nil, nil], now: now), .off)
+    XCTAssertEqual(
+      AlarmPlan.nextAlarm(rings: [at(12, 8, 0)], now: now), .off, "a passed ring is not next")
+    XCTAssertEqual(
+      AlarmPlan.nextAlarm(rings: [nil, at(13, 8, 0), at(12, 18, 0)], now: now), .at(at(12, 18, 0)))
+  }
+
+  func testNextAlarmLine() {
+    let now = at(12, 9, 41)
+    XCTAssertEqual(AlarmPlan.nextAlarmLine(.off, now: now, calendar: cal), "No alarm on")
+    XCTAssertTrue(
+      AlarmPlan.nextAlarmLine(.at(at(13, 8, 0)), now: now, calendar: cal).hasPrefix(
+        "Next alarm · Tomorrow 8:00"))
+    XCTAssertTrue(
+      AlarmPlan.nextAlarmLine(.at(at(12, 18, 0)), now: now, calendar: cal).hasPrefix(
+        "Next alarm · Today 6:00"))
+    XCTAssertEqual(AlarmPlan.dayWord(at(15, 7, 0), now: now, calendar: cal), "Thu")
+    XCTAssertEqual(AlarmPlan.dayWord(at(20, 7, 0), now: now, calendar: cal), "Oct 20")
+  }
+
   func testFireOnDay() {
     let now = at(12, 9, 41)
     XCTAssertEqual(

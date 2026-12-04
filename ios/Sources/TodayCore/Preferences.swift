@@ -14,7 +14,6 @@ public enum Preferences {
   public static let dimPastDaysKey = "today.setting.dimPastDays"
   public static let firstWeekdayKey = "today.setting.firstWeekday"
   public static let weekNumbersKey = "today.setting.weekNumbers"
-  public static let calendarStartKey = "today.setting.calendarStart"
   public static let showSettleKey = "today.setting.showSettle"
   public static let showFreeTimeKey = "today.setting.showFreeTime"
   public static let newReminderListKey = "today.setting.newReminderList"
@@ -39,7 +38,7 @@ public enum Preferences {
 
   static let allKeys = [
     CalendarTimeZone.enabledKey, CalendarTimeZone.cityKey,
-    compressEmptyHoursKey, dimPastDaysKey, firstWeekdayKey, weekNumbersKey, calendarStartKey,
+    compressEmptyHoursKey, dimPastDaysKey, firstWeekdayKey, weekNumbersKey,
     showFreeTimeKey, newReminderListKey, newEventCalendarKey, newEventAlertKey,
     newAlarmSnoozeKey, newAlarmSoundKey, eventSoundKey, reminderSoundKey, showSettleKey,
     weatherSummaryKey,
@@ -55,7 +54,6 @@ public enum Preferences {
   public static let dimPastDays = true
   public static let firstWeekday = FirstWeekday.system
   public static let weekNumbers = false
-  public static let calendarStart = CalendarStart.lastUsed
   public static let showSettle = true
   public static let showFreeTime = true
   /// "" = Auto: the list the text clearly belongs to, else the Inbox (Ask), else the default list (quick add).
@@ -129,45 +127,10 @@ public enum Preferences {
     }
   }
 
-  /// Which Calendar view opens when the app starts. Last used keeps the view you left it in.
-  public enum CalendarStart: String, CaseIterable, Identifiable, Sendable {
-    case lastUsed, twoDay, month, year
-    public var id: String { rawValue }
-
-    /// A retired choice (`week`, `threeDay`) or anything unknown is the default.
-    public init(stored: String?) {
-      self = stored.flatMap(CalendarStart.init(rawValue:)) ?? Preferences.calendarStart
-    }
-
-    public var title: String {
-      switch self {
-      case .lastUsed: "Last used"
-      case .twoDay: "2 Day"
-      case .month: "Month"
-      case .year: "Year"
-      }
-    }
-
-    /// The view to open (a `CalendarView.Mode` raw value): this choice when it names one, else the last used
-    /// (2 Day the very first time). A retired last view ("Week", "ThreeDay") is not a mode, so it opens the default.
-    public func view(lastUsed: String?) -> String {
-      switch self {
-      case .lastUsed: lastUsed ?? "TwoDay"
-      case .twoDay: "TwoDay"
-      case .month: "Month"
-      case .year: "Year"
-      }
-    }
-  }
-
   // MARK: Readers for code that is not a view
 
   public static func firstWeekdayChoice(_ defaults: UserDefaults = .standard) -> FirstWeekday {
     FirstWeekday(stored: defaults.string(forKey: firstWeekdayKey))
-  }
-
-  public static func calendarStartChoice(_ defaults: UserDefaults = .standard) -> CalendarStart {
-    CalendarStart(stored: defaults.string(forKey: calendarStartKey))
   }
 
   /// The list a new reminder goes to when nothing else says (see `newReminderList`), only if it still exists.

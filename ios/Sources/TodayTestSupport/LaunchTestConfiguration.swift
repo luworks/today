@@ -96,7 +96,6 @@ public enum LaunchTestConfiguration {
   private static let allKeys = [
     Preferences.compressEmptyHoursKey, Preferences.dimPastDaysKey, Preferences.firstWeekdayKey,
     Preferences.weekNumbersKey,
-    Preferences.calendarStartKey,
     Preferences.showSettleKey,
     Preferences.showFreeTimeKey, Preferences.newReminderListKey,
     Preferences.newEventCalendarKey, Preferences.newEventAlertKey,

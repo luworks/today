@@ -18,16 +18,15 @@ separate tap targets (`docs/design/bottom-bar-options.html`, version B).
 | Today timeline (`DayAgenda` List) | Vertical scroll; top overscroll only rubber-bands. No `refreshable` anywhere in Today/Calendar. | UIKit scroll view inside the SwiftUI `List` |
 | Today week strip | Calendar → Month's folded strip: horizontal paging one week per swipe; its grab handle drags down to the month grid and up to fold back. | `MonthCalendar` (`MonthFold`, `MonthWeekStrip`) |
 | Today rows | Trailing swipe for row actions; 0.35 s hold then move drags one occurrence in time; a still hold opens the long-press menu. | `RowActions`, `TimelineHoldDrag` |
-| Calendar 2 Day | Horizontal paging one day per swipe inside a vertical hour scroll. | `OneDayPaging` in `CalendarView` |
+| Week | Horizontal paging one week per swipe inside a vertical hour scroll. | `OneWeekPaging` in `CalendarView` |
 | Calendar Month | Vertical paging one month per swipe; below the grid a continuous multi-day agenda `List` (`DayAgendaList` until November 2026). | `OneMonthPaging`, `MonthAgendaList` |
 | Calendar Year | Continuous vertical scrolling. | `CalendarView` |
-| Any page | Rightward swipe anywhere opens the sidebar with past chats (from the left edge it always wins; elsewhere a horizontal scroller that can still move right, the ribbon and the bottom bar off the first tab keep it); the same swipe on the Chat page returns to the sidebar. | `DrawerPan` in `HomeView` |
-| Bottom bar | Horizontal swipe switches tabs. | `TabSwipe` |
+| Any page | Rightward swipe anywhere opens the sidebar with past chats (from the left edge it always wins; elsewhere a horizontal scroller that can still move right and the ribbon keep it); the same swipe on the Chat page returns to the sidebar. | `DrawerPan` in `HomeView` |
 | Bottom field | Tap reveals the prebuilt full-screen Chat; an empty new chat focuses its editor on the next frame and the keyboard is warmed at launch. Close (top right) returns to the page underneath, which stayed mounted with its scroll position. | `openAsk` / `closeAsk` in `HomeView`, `AskView` |
 
 Direction check: the owner's words also mention swiping sideways. In the
-current build every horizontal direction is already taken (week paging,
-2 Day paging, row actions, the sidebar edge swipe and tab swipes), so a
+current build every horizontal direction is already taken (week strip paging,
+Week paging, row actions and the sidebar edge swipe), so a
 horizontal "open chat" swipe would fight paging. The free slot is the one
 the request points at first: pulling down past the top of a calendar list,
 which today does nothing but rubber-band because no pull-to-refresh exists
@@ -35,7 +34,7 @@ there. That is the trigger this change uses.
 
 ## The chosen interaction
 
-- **Where.** The Today timeline list and Calendar's 2 Day hour scroll. The
+- **Where.** The Today timeline list and Week's hour scroll. The
   Month pager, the Month agenda and Year scroll keep their vertical
   paging/scrolling: pulling there moves months, earlier days or years, and
   hijacking it would break browsing. Since November 2026 the Month agenda

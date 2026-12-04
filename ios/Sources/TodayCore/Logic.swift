@@ -327,7 +327,7 @@ public enum CalendarMath {
   }
 }
 
-/// Layout helpers for the 2 Day grid. Pure, so they can be tested.
+/// Layout helpers for the Week grid. Pure, so they can be tested.
 public enum CalendarLayout {
   /// Where the timed things of one day column go. `blocks` are events (they have a duration); `marks` are reminders
   /// and alarm rings (a moment): one-line chips at their time, never a box of made-up length.
@@ -473,7 +473,7 @@ public enum CalendarLayout {
     return result
   }
 
-  /// The slot under a point on the 2 Day grid, for a long-press that makes a new event: the day column and the start
+  /// The slot under a point on the Week grid, for a long-press that makes a new event: the day column and the start
   /// minute, snapped down to 15 minutes like Apple Calendar. `x` and `y` are in the grid's space (hour 0 at y = 0,
   /// the hour labels in the first `gutter` points). Clamped to the visible days and to a start no later than 23:45.
   public static func slot(
@@ -484,9 +484,9 @@ public enum CalendarLayout {
     return (day, min(max(minute, 0), 24 * 60 - 15))
   }
 
-  /// Hour heights the 2 Day grid can be pinched to, in points: compact enough for a whole day, roomy enough to read short events.
+  /// Hour heights the Week grid can be pinched to, in points: compact enough for a whole day, roomy enough to read short events.
   public static let hourHeights: ClosedRange<Double> = 28...120
-  /// The 2 Day grid's zoom before the user has pinched it.
+  /// The Week grid's zoom before the user has pinched it.
   public static let defaultHourHeight = 48.0
   /// The last pinched zoom, reopened after a restart (not a Settings choice).
   public static let savedHourHeightKey = "today.last.calendarHourHeight"
@@ -675,6 +675,58 @@ public enum AlarmPlan {
   public static func nextAlarmText(rings: [Date], now: Date) -> String? {
     guard let next = rings.filter({ $0 > now }).min() else { return nil }
     return "Next alarm in " + intervalText(from: now, to: next)
+  }
+
+  public enum NextAlarm: Equatable, Sendable {
+    case off
+    case at(Date)
+  }
+
+  /// The Today line about alarms: nil when there are none, `.off` when none will ring, else the soonest ring.
+  /// `rings` holds one entry per alarm: its next ring while it is on, nil when it is off.
+  public static func nextAlarm(rings: [Date?], now: Date) -> NextAlarm? {
+    guard !rings.isEmpty else { return nil }
+    guard let next = rings.compactMap({ $0 }).filter({ $0 > now }).min() else { return .off }
+    return .at(next)
+  }
+
+  /// "Today", "Tomorrow", a short weekday within the coming week, else month and day.
+  public static func dayWord(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
+    let days =
+      calendar.dateComponents(
+        [.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)
+      ).day ?? 0
+    switch days {
+    case 0: return "Today"
+    case 1: return "Tomorrow"
+    case 2..<7:
+      var style = Date.FormatStyle.dateTime.weekday(.abbreviated)
+      style.calendar = calendar
+      style.timeZone = calendar.timeZone
+      if let locale = calendar.locale { style.locale = locale }
+      return date.formatted(style)
+    default:
+      var style = Date.FormatStyle.dateTime.month(.abbreviated).day()
+      style.calendar = calendar
+      style.timeZone = calendar.timeZone
+      if let locale = calendar.locale { style.locale = locale }
+      return date.formatted(style)
+    }
+  }
+
+  /// "Next alarm · Tomorrow 08:00" or "No alarm on".
+  public static func nextAlarmLine(_ next: NextAlarm, now: Date, calendar: Calendar = .current)
+    -> String
+  {
+    switch next {
+    case .off: return "No alarm on"
+    case .at(let date):
+      var style = Date.FormatStyle(date: .omitted, time: .shortened)
+      style.calendar = calendar
+      style.timeZone = calendar.timeZone
+      if let locale = calendar.locale { style.locale = locale }
+      return "Next alarm · \(dayWord(date, now: now, calendar: calendar)) \(date.formatted(style))"
+    }
   }
 
   /// What Clock calls "Snooze": nine minutes.

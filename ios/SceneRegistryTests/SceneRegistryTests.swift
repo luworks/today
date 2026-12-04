@@ -23,7 +23,7 @@ struct SceneRegistryTests {
 
   @Test func configurationRoundTripPreservesClockCalendarAndIdentity() throws {
     let config = try SceneConfiguration(
-      scene: .calendarTwoDay, scenario: .dense,
+      scene: .calendarWeek, scenario: .dense,
       now: Date(timeIntervalSince1970: 1_794_123_456), uuidSeed: 73,
       timeZoneIdentifier: "Asia/Shanghai", localeIdentifier: "zh_CN")
     let decoded = try JSONDecoder().decode(
@@ -33,7 +33,7 @@ struct SceneRegistryTests {
     #expect(decoded.calendar.locale?.identifier == "zh_CN")
     #expect(decoded.uuid(at: 5) == config.uuid(at: 5))
     #expect(decoded.uuid(at: 5) != config.uuid(at: 6))
-    let anotherSeed = try SceneConfiguration(scene: .calendarTwoDay, uuidSeed: 74)
+    let anotherSeed = try SceneConfiguration(scene: .calendarWeek, uuidSeed: 74)
     #expect(anotherSeed.uuid(at: 5) != config.uuid(at: 5))
     #expect(Set((0..<1_000).map { config.uuid(at: UInt64($0)) }).count == 1_000)
   }

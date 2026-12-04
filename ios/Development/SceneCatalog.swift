@@ -507,7 +507,7 @@
       _day = State(initialValue: session.configuration.now)
       let id = session.configuration.scene
       _mode = State(
-        initialValue: id == .calendarYear ? .year : id == .calendarMonth ? .month : .twoDay)
+        initialValue: id == .calendarYear ? .year : id == .calendarMonth ? .month : .week)
     }
 
     var body: some View {
@@ -540,7 +540,7 @@
       switch session.configuration.scene {
       case .today:
         NavigationStack { agenda }
-      case .calendarTwoDay, .calendarMonth, .calendarYear:
+      case .calendarWeek, .calendarMonth, .calendarYear:
         NavigationStack {
           CalendarView(
             day: $day, mode: $mode, calendar: session.services.calendar,

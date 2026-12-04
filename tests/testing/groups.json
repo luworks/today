@@ -1975,10 +1975,6 @@
               "line": 85
             },
             {
-              "name": "testCalendarStartPicksAViewOrTheLastUsedOne",
-              "line": 94
-            },
-            {
               "name": "testEveningHourChoicesAndOff",
               "line": 104
             },
@@ -2355,20 +2351,6 @@
             {
               "name": "testPageDefaultsToAnalogAndRemembersTheChoice",
               "line": 133
-            }
-          ]
-        },
-        {
-          "suite": "TabMemoryLogicTests",
-          "path": "ios/Eval/Tests/OneLogicTests/TabMemoryLogicTests.swift",
-          "methods": [
-            {
-              "name": "testTheOldAlarmsValueOpensTheClockTab",
-              "line": 6
-            },
-            {
-              "name": "testOtherValuesAreLeftAlone",
-              "line": 10
             }
           ]
         },
