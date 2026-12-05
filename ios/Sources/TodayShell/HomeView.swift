@@ -153,6 +153,10 @@
                 PerformanceTrace.shared.beginPage("search")
                 showsSearch = true
               },
+              onReminders: {
+                select(.lists)
+                drawer.set(open: false)
+              },
               onClock: { openClock(clockSection) },
               onSettings: {
                 PerformanceTrace.shared.beginPage("settings")
@@ -574,7 +578,7 @@
       }
     }
 
-    /// Day · Week · Month · Year, and Reminders as a checklist pill at the right end.
+    /// Day · Week · Month · Year, and + at the right end. Reminders opens from the sidebar.
     private var lensRow: some View {
       ViewThatFits(in: .horizontal) {
         lensPills(fixed: true)
@@ -593,28 +597,21 @@
           ) { select(item) }
         }
         if fixed { Spacer(minLength: 0) }
-        listsPill
+        addPill
       }
       .padding(.horizontal, 20)
     }
 
-    private var listsPill: some View {
-      let selected = lens == .lists
-      return Button {
-        select(.lists)
-      } label: {
-        Image(systemName: "checklist")
+    private var addPill: some View {
+      plusButton {
+        Image(systemName: "plus")
           .font(PillStyle.Control.font)
           .frame(width: PillStyle.Control.height + 10, height: PillStyle.Control.height)
-          .background(PillStyle.fill(selected: selected), in: Capsule())
-          .foregroundStyle(PillStyle.text(selected: selected))
+          .background(PillStyle.fill(selected: false), in: Capsule())
+          .foregroundStyle(PillStyle.text(selected: false))
           .frame(minHeight: PillStyle.tapHeight)
           .contentShape(Rectangle())
       }
-      .buttonStyle(PressScale())
-      .accessibilityLabel(TodayLens.lists.title)
-      .accessibilityAddTraits(selected ? .isSelected : [])
-      .accessibilityIdentifier("today.lens.lists")
     }
 
     private var main: some View {
@@ -794,17 +791,14 @@
       }
     }
 
-    /// + and the "Ask or add…" field share one glass capsule; the Today circle sits beside it.
+    /// The "Ask or add…" field in a glass capsule; the Today circle sits beside it.
     private var dock: some View {
       GlassEffectContainer(spacing: 10) {
         HStack(spacing: 10) {
-          HStack(spacing: 0) {
-            plusButton
-            askField
-          }
-          .padding(.horizontal, 5)
-          .frame(height: 56)
-          .glassEffect(.regular, in: Capsule())
+          askField
+            .padding(.horizontal, 5)
+            .frame(height: 56)
+            .glassEffect(.regular, in: Capsule())
 
           todayButton
             .glassEffect(.regular.interactive(), in: Circle())
@@ -855,7 +849,7 @@
           .font(.body)
           .foregroundStyle(.secondary)
           .lineLimit(1)
-          .padding(.leading, 4)
+          .padding(.leading, 14)
           .frame(
             maxWidth: .infinity, minHeight: ButtonConfiguration.minimumHitSize, alignment: .leading
           )
@@ -927,7 +921,7 @@
     }
 
     /// + is the same menu everywhere: a reminder, an event or an alarm, then Timer in Clock.
-    private var plusButton: some View {
+    private func plusButton<PlusLabel: View>(@ViewBuilder label: () -> PlusLabel) -> some View {
       Menu {
         Button {
           newReminder()
@@ -951,12 +945,7 @@
           Label("Timer", systemImage: "timer")
         }
       } label: {
-        Image(systemName: "plus")
-          .font(ButtonConfiguration.Icon.font)
-          .frame(
-            width: ButtonConfiguration.minimumHitSize, height: ButtonConfiguration.minimumHitSize
-          )
-          .contentShape(Rectangle())
+        label()
       }
       .tint(.primary)
       .accessibilityIdentifier("New")
