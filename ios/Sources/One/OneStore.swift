@@ -1,14 +1,14 @@
 #if os(iOS)
+  import EventKit
   import Foundation
   import SwiftData
-  import EventKit
+  import TodayCore
+  import TodayData
+  import TodayPlatform
+  import TodayShared
   import UserNotifications
   import WidgetKit
   import os
-  import TodayCore
-  import TodayData
-  import TodayShared
-  import TodayPlatform
 
   /// Framework boundary shared by the live app and its App Intents, whichever starts first.
   @MainActor
@@ -59,9 +59,9 @@
           travel: { travel.widgetFields(eventID: $0, start: $1, isAllDay: $2, place: $3, now: $4) },
           save: { $0.save() }, reload: { WidgetCenter.shared.reloadAllTimelines() },
           upNext: upNext, focus: actions.focus)
-        // After the Settle tap's animation transaction; the rewrite reads the whole store.
-        actions.focus.onChange = { [weak widget] in Task { widget?.rewriteFromStore() } }
-        travel.didUpdateEstimate = { [weak widget] in widget?.rewriteFromStore() }
+        // Coalesce Settle and travel estimate updates off the tap animation transaction.
+        actions.focus.onChange = { [weak widget] in widget?.scheduleUpdate() }
+        travel.didUpdateEstimate = { [weak widget] in widget?.scheduleUpdate() }
         // A fresh store must re-import from Apple Reminders, never mirror the empty store there.
         if wasReset { reminders.forgetLink() }
         reminders.configure(container, ledger: ledger)

@@ -30,11 +30,22 @@ public enum OccurrenceTimes {
     let base = Recurrence.occurrences(
       start: start, duration: duration, rule: rule,
       in: DateInterval(start: first, end: last), calendar: calendar)
-    return base.map { original in
-      overrides.first(where: { $0.original == original })?.start ?? original
+    let mapped: [Date]
+    if overrides.count > 4 {
+      var byOriginal: [Date: Date] = Dictionary(minimumCapacity: overrides.count)
+      for item in overrides where byOriginal[item.original] == nil {
+        byOriginal[item.original] = item.start
+      }
+      mapped = base.map { byOriginal[$0] ?? $0 }
+    } else {
+      mapped = base.map { original in
+        overrides.first(where: { $0.original == original })?.start ?? original
+      }
     }
-    .filter { $0 < interval.end && $0.addingTimeInterval(max(1, duration)) > interval.start }
-    .sorted()
+    return
+      mapped
+      .filter { $0 < interval.end && $0.addingTimeInterval(max(1, duration)) > interval.start }
+      .sorted()
   }
 
   public static func moving(

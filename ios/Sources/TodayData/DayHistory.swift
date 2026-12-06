@@ -85,6 +85,14 @@ public struct DayHistory: Equatable, Sendable {
     "change.deleted", "change.unscheduled", "change.planned", "change.updated", "change.undone",
   ]
   public static let deletedKind = ActivityKind.changePrefix + LedgerAction.deleted.rawValue
+  private static let dayKindSet = Set(dayKinds)
+  private static let validSubjectKinds: Set<String> = ["task", "alarm", "event"]
+  private static let moveKinds: Set<String> = ["change.moved", "change.redated"]
+
+  private struct RefBeforeKey: Hashable {
+    let ref: String
+    let beforeTs: Int64
+  }
 
   /// The rules.
   /// - A completion counts unless it was undone (`undone` holds the uids that have an Undo row) or a later `reopened` of the
@@ -99,23 +107,49 @@ public struct DayHistory: Equatable, Sendable {
     observations: [ActivityEvent] = [], related: [ActivityEvent] = [],
     shownLive: Set<String> = [], reopened: Set<String> = [], key: (String) -> String = { $0 }
   ) -> DayHistory {
+    var refCache: [String: String] = [:]
+    func normalizedRef(_ raw: String?) -> String? {
+      guard let raw else { return nil }
+      if let cached = refCache[raw] { return cached }
+      let value = key(raw)
+      refCache[raw] = value
+      return value
+    }
+
     let ordered = dayEvents.sorted { ($0.ts, $0.rowID ?? 0) < ($1.ts, $1.rowID ?? 0) }
     var completions: [Completion] = []
     var open: [String: [Int]] = [:]  // ref -> indices of standing completions, latest last
     var dropped = Set<Int>()
     var stops: [AlarmStop] = []
+    var maxReopenTsByRef: [String: Int64] = [:]
+    var maxReopenTsByRefAndBefore: [RefBeforeKey: Int64] = [:]
     let completed = ActivityKind.changePrefix + LedgerAction.completed.rawValue
     let reopenedKind = ActivityKind.changePrefix + LedgerAction.reopened.rawValue
     for e in ordered {
       switch e.kind {
       case completed where (e.subjectKind ?? "task") == "task" && !undone.contains(e.uid):
-        let ref = e.subjectRef.map(key)
+        let ref = normalizedRef(e.subjectRef)
         completions.append(
           Completion(id: e.uid, title: e.title ?? "", at: e.date, ref: ref))
         if let ref { open[ref, default: []].append(completions.count - 1) }
       case reopenedKind:
-        if let ref = e.subjectRef.map(key), let last = open[ref]?.popLast() {
-          dropped.insert(last)
+        if let ref = normalizedRef(e.subjectRef) {
+          if let last = open[ref]?.popLast() {
+            dropped.insert(last)
+          }
+          if let existing = maxReopenTsByRef[ref] {
+            if e.ts > existing { maxReopenTsByRef[ref] = e.ts }
+          } else {
+            maxReopenTsByRef[ref] = e.ts
+          }
+          if let beforeTs = e.beforeTs {
+            let pair = RefBeforeKey(ref: ref, beforeTs: beforeTs)
+            if let existing = maxReopenTsByRefAndBefore[pair] {
+              if e.ts > existing { maxReopenTsByRefAndBefore[pair] = e.ts }
+            } else {
+              maxReopenTsByRefAndBefore[pair] = e.ts
+            }
+          }
         }
       case ActivityKind.sysAlarmStopped:
         stops.append(
@@ -141,74 +175,106 @@ public struct DayHistory: Equatable, Sendable {
 
     var history = DayHistory(completions: kept, alarmStops: stops, deletedEvents: events)
     history.facts = ordered.filter {
-      dayKinds.contains($0.kind) && ["task", "alarm", "event"].contains($0.subjectKind ?? "task")
+      dayKindSet.contains($0.kind) && validSubjectKinds.contains($0.subjectKind ?? "task")
     }
     .map { event in
-      let reopenedLater =
-        event.kind == "change.completed" && event.beforeTs != nil
-        && ordered.contains {
-          $0.kind == "change.reopened" && $0.ts >= event.ts
-            && event.subjectRef != nil && $0.subjectRef.map(key) == event.subjectRef.map(key)
-            && $0.beforeTs == event.beforeTs
+      var reopenedLater = false
+      var uncertainReopen = false
+      if event.kind == completed, let ref = normalizedRef(event.subjectRef) {
+        if let beforeTs = event.beforeTs {
+          if let maxTs = maxReopenTsByRefAndBefore[RefBeforeKey(ref: ref, beforeTs: beforeTs)],
+            maxTs >= event.ts
+          {
+            reopenedLater = true
+          }
+        } else if let maxTs = maxReopenTsByRef[ref], maxTs >= event.ts {
+          uncertainReopen = true
         }
-      let uncertainReopen =
-        event.kind == "change.completed" && event.beforeTs == nil
-        && ordered.contains {
-          $0.kind == "change.reopened" && $0.ts >= event.ts
-            && $0.subjectRef != nil && $0.subjectRef.map(key) == event.subjectRef.map(key)
-        }
+      }
       return Fact(
         event: event, undone: undone.contains(event.uid) || reopenedLater,
         outcomeUnknown: uncertainReopen)
     }
     // Enrich each action without replacing it with a plan or collapsing other actions in its occurrence.
     var seen = Set<String>()
-    let evidence = (dayEvents + related + observations + deletions).filter {
-      seen.insert($0.uid).inserted
-    }
-    let byReference = Dictionary(grouping: evidence) { $0.subjectRef.map(key) ?? "" }
-    for index in history.facts.indices {
-      let action = history.facts[index].event
-      guard let ref = action.subjectRef else { continue }
-      let candidates = byReference[key(ref)] ?? []
-      var anchors = Set([action.beforeTs, action.afterTs].compactMap { $0 })
-      // Explicit move edges alone connect occurrences. Titles and adjacent series dates never do.
-      for _ in 0..<min(candidates.count, 200) {
-        let before = anchors
-        for edit in candidates where ["change.moved", "change.redated"].contains(edit.kind) {
-          if let from = edit.beforeTs, let to = edit.afterTs,
-            anchors.contains(from) || anchors.contains(to)
-          {
-            anchors.formUnion([from, to])
+    seen.reserveCapacity(dayEvents.count + related.count + observations.count + deletions.count)
+    var byReference: [String: [ActivityEvent]] = [:]
+    var moveEditsByReference: [String: [(from: Int64, to: Int64)]] = [:]
+    var maxCandidateReopenTsByRef: [String: Int64] = [:]
+    var byUndoOf: [String: [ActivityEvent]] = [:]
+    func ingest(_ list: [ActivityEvent]) {
+      for e in list where seen.insert(e.uid).inserted {
+        if let ref = normalizedRef(e.subjectRef) {
+          byReference[ref, default: []].append(e)
+          if moveKinds.contains(e.kind), let from = e.beforeTs, let to = e.afterTs {
+            moveEditsByReference[ref, default: []].append((from, to))
+          }
+          if e.kind == reopenedKind {
+            if let existing = maxCandidateReopenTsByRef[ref] {
+              if e.ts > existing { maxCandidateReopenTsByRef[ref] = e.ts }
+            } else {
+              maxCandidateReopenTsByRef[ref] = e.ts
+            }
           }
         }
-        if anchors == before { break }
+        if let undoOf = e.undoOf {
+          byUndoOf[undoOf, default: []].append(e)
+        }
       }
-      var chain = candidates.filter { event in
-        event.uid != action.uid
-          && (event.beforeTs.map(anchors.contains) == true
-            || event.afterTs.map(anchors.contains) == true
-            || event.undoOf == action.uid
-            || (action.subjectKind == "alarm" && event.kind == deletedKind && event.ts >= action.ts))
+    }
+    ingest(dayEvents)
+    ingest(related)
+    ingest(observations)
+    ingest(deletions)
+    for index in history.facts.indices {
+      let action = history.facts[index].event
+      guard let ref = normalizedRef(action.subjectRef) else { continue }
+      let candidates = byReference[ref] ?? []
+      var anchors = Set([action.beforeTs, action.afterTs].compactMap { $0 })
+      // Explicit move edges alone connect occurrences. Titles and adjacent series dates never do.
+      if !anchors.isEmpty, let moveEdits = moveEditsByReference[ref], !moveEdits.isEmpty {
+        for _ in 0..<min(candidates.count, 200) {
+          let before = anchors.count
+          for edit in moveEdits where anchors.contains(edit.from) || anchors.contains(edit.to) {
+            anchors.insert(edit.from)
+            anchors.insert(edit.to)
+          }
+          if anchors.count == before { break }
+        }
       }
-      let linkedIDs = Set(chain.map(\.uid) + [action.uid])
-      chain += evidence.filter { event in
-        event.uid != action.uid && event.undoOf.map(linkedIDs.contains) == true
-          && !chain.contains(where: { $0.uid == event.uid })
+      var chain: [ActivityEvent] = []
+      var chainUIDs = Set<String>()
+      for event in candidates {
+        guard event.uid != action.uid else { continue }
+        if event.beforeTs.map(anchors.contains) == true
+          || event.afterTs.map(anchors.contains) == true
+          || event.undoOf == action.uid
+          || (action.subjectKind == "alarm" && event.kind == deletedKind && event.ts >= action.ts)
+        {
+          chain.append(event)
+          chainUIDs.insert(event.uid)
+        }
+      }
+      var linkedIDs = chainUIDs
+      linkedIDs.insert(action.uid)
+      for linkedID in linkedIDs {
+        guard let undos = byUndoOf[linkedID] else { continue }
+        for event in undos where event.uid != action.uid && chainUIDs.insert(event.uid).inserted {
+          chain.append(event)
+        }
       }
       history.facts[index].related = chain.sorted { ($0.ts, $0.uid) < ($1.ts, $1.uid) }
-      if action.kind == "change.completed" {
-        history.facts[index].undone =
-          history.facts[index].undone
-          || chain.contains {
-            $0.ts >= action.ts && ($0.kind == "change.reopened" || $0.undoOf == action.uid)
+      if action.kind == completed {
+        if !history.facts[index].undone {
+          history.facts[index].undone = chain.contains {
+            $0.ts >= action.ts && ($0.kind == reopenedKind || $0.undoOf == action.uid)
           }
-        history.facts[index].outcomeUnknown =
-          history.facts[index].outcomeUnknown
-          || (action.beforeTs == nil
-            && candidates.contains {
-              $0.kind == "change.reopened" && $0.ts >= action.ts
-            })
+        }
+        if !history.facts[index].outcomeUnknown, action.beforeTs == nil,
+          let maxTs = maxCandidateReopenTsByRef[ref], maxTs >= action.ts
+        {
+          history.facts[index].outcomeUnknown = true
+        }
       }
     }
     history.facts.sort { ($0.at, $0.id) < ($1.at, $1.id) }
@@ -261,25 +327,42 @@ extension DayHistory {
       }
       return out
     }
-    let dayEvents = try all { try store.dayPage(kinds: dayKinds, day: stamp, after: $0) }
+    let dayEvents = try all {
+      try store.dayPage(kinds: dayKinds, day: stamp, after: $0, includeSnapshot: false)
+    }
     let deletions = try all {
       try store.beforePage(
         kind: deletedKind, startMs: ActivityClock.ms(start), endMs: ActivityClock.ms(end),
-        after: $0)
+        after: $0, includeSnapshot: false)
     }
     let observations = try all {
       try store.beforePage(
         kind: observationKind, startMs: ActivityClock.ms(start),
-        endMs: ActivityClock.ms(end), after: $0)
+        endMs: ActivityClock.ms(end), after: $0, includeSnapshot: false)
     }
-    var related: [ActivityEvent] = []
-    for ref in Set((dayEvents + observations).compactMap(\.subjectRef)).sorted().prefix(200) {
-      related += try store.page(ActivityQuery(subjectRef: ref), limit: 200)
-    }
-    let undone = try store.undone(among: (dayEvents + deletions + related).map(\.uid))
+    let refs = Array(Set((dayEvents + observations).compactMap(\.subjectRef)).sorted().prefix(200))
+    let related = try store.events(
+      forSubjectRefs: refs, limitPerRef: 200, includeSnapshot: false)
+    var uids = Set<String>()
+    uids.reserveCapacity(dayEvents.count + deletions.count + related.count)
+    for e in dayEvents { uids.insert(e.uid) }
+    for e in deletions { uids.insert(e.uid) }
+    for e in related { uids.insert(e.uid) }
+    let undone = try store.undone(among: Array(uids))
     return reconstruct(
       dayEvents: dayEvents, deletions: deletions, undone: undone,
       observations: observations, related: related, shownLive: shownLive,
       reopened: reopened, key: key)
+  }
+
+  public static func loadAsync(
+    from store: ActivityStore, day: Date, calendar: Calendar, shownLive: Set<String>,
+    reopened: Set<String>, key: @escaping @Sendable (String) -> String, maxRows: Int = 2000
+  ) async throws -> DayHistory {
+    try await Task.detached(priority: .userInitiated) {
+      try load(
+        from: store, day: day, calendar: calendar, shownLive: shownLive,
+        reopened: reopened, key: key, maxRows: maxRows)
+    }.value
   }
 }

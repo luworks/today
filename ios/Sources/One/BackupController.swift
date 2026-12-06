@@ -1,10 +1,10 @@
 #if os(iOS)
-  import Foundation
   import CoreFoundation
-  import SwiftData
-  import UIKit
+  import Foundation
   import Observation
+  import SwiftData
   import TodayData
+  import UIKit
 
   /// Folder grants and backup metadata are local; archive contents are explicitly selected.
   @MainActor @Observable
@@ -14,8 +14,26 @@
     package private(set) var folder = ""
     package private(set) var lastSaved: Date?
     package private(set) var hasRemote = false
+    private enum TransportSpec: Sendable {
+      case local(URL)
+      case bookmark(Data)
+
+      nonisolated func makeTransport() -> FolderRecoveryTransport {
+        switch self {
+        case .local(let url): FolderRecoveryTransport(localDirectory: url)
+        case .bookmark(let data): FolderRecoveryTransport(bookmark: data)
+        }
+      }
+    }
+
+    private struct SaveResult: Sendable {
+      let publishedID: UUID
+      let validated: RecoveryArchive.Validated
+    }
+
     private var remote: RecoveryArchive.Validated?
     private var transport: FolderRecoveryTransport?
+    private var bookmark: Data?
     private var account = ""
     private var expected: UUID?
     private var container: ModelContainer?
@@ -23,16 +41,20 @@
     private var activityURL: URL?
     private var testFolder: URL?
     private var pending: Task<Void, Never>?
+    private var discoverTask: Task<Void, Never>?
+    private var saveTask: Task<Void, Never>?
     private var observers: [NSObjectProtocol] = []
     private var busy = false
     private var suspended = false
+    private var needsBackup = false
     private let defaults: UserDefaults
     private let restoreRoot: URL
     private let preferencesDomain: String
-    private let identityProvider: () throws -> String
+    private let identityProvider: @Sendable () throws -> String
+    private static let minAutoInterval: TimeInterval = 30
     package init(
       defaults: UserDefaults = .standard, restoreRoot: URL = BackupController.root,
-      identity: (() throws -> String)? = nil, testFolder: URL? = nil,
+      identity: (@Sendable () throws -> String)? = nil, testFolder: URL? = nil,
       preferencesDomain: String = Bundle.main.bundleIdentifier ?? "com.luworks.today"
     ) {
       self.preferencesDomain = preferencesDomain
@@ -43,6 +65,7 @@
       self.restoreRoot = restoreRoot
       self.identityProvider = identity ?? Self.currentIdentity
       if let bookmark = defaults.data(forKey: "backup.bookmark") {
+        self.bookmark = bookmark
         transport =
           testFolder.map { FolderRecoveryTransport(localDirectory: $0) }
           ?? FolderRecoveryTransport(bookmark: bookmark)
@@ -87,26 +110,31 @@
       "activity.setting.tier.4",
       "activity.setting.paused", "activity.setting.retention", "activity.setting.keepChatText",
     ]
-    package static var root: URL {
+    nonisolated package static var root: URL {
       URL.applicationSupportDirectory.appendingPathComponent("Recovery", isDirectory: true)
     }
     package static var active: URL? {
       UserDefaults.standard.string(forKey: "backup.active").map { root.appendingPathComponent($0) }
     }
-    package static var schema: Schema {
+    nonisolated package static var schema: Schema {
       Schema([
         OneTask.self, OneEvent.self, OneAlarm.self, OneList.self, ChatThread.self,
         ShareImportReceipt.self,
       ])
     }
     private func identity() throws -> String { try identityProvider() }
-    private static func currentIdentity() throws -> String {
+    nonisolated private static func currentIdentity() throws -> String {
       let token = FileManager.default.ubiquityIdentityToken
       if let token {
         return try NSKeyedArchiver.archivedData(withRootObject: token, requiringSecureCoding: false)
           .base64EncodedString()
       }
       return "selected-folder-local"
+    }
+    private func currentTransportSpec() -> TransportSpec? {
+      if let testFolder { return .local(testFolder) }
+      if let bookmark { return .bookmark(bookmark) }
+      return nil
     }
     package func reportRestoreFailure(_ error: Error) {
       suspended = true
@@ -120,28 +148,82 @@
           ?? ActivityStore.defaultURL())
       session.activity.beforeClear = { [weak self] in self?.cancelRestore() }
       if let bookmark = defaults.data(forKey: "backup.bookmark") {
+        self.bookmark = bookmark
         transport =
           testFolder.map { FolderRecoveryTransport(localDirectory: $0) }
           ?? FolderRecoveryTransport(bookmark: bookmark)
         account = defaults.string(forKey: "backup.account") ?? ""
         expected = defaults.string(forKey: "backup.head").flatMap(UUID.init(uuidString:))
-        do { try discover() } catch {
-          status = "Backup unavailable. Re-select the folder or retry. \(error)"
-        }
+        // Stay fail-closed until deferred background discovery verifies the remote generation.
+        suspended = true
+        scheduleInitialDiscover()
       }
       if defaults.string(forKey: "backup.pending") != nil { suspended = true }
-      for name in [
-        ModelContext.didSave, Notification.Name("ActivityCenter.didChange"),
-        UIApplication.didEnterBackgroundNotification, UIApplication.willEnterForegroundNotification,
-      ] {
-        observers.append(
-          NotificationCenter.default.addObserver(
-            forName: name,
-            object: name == ModelContext.didSave ? session.container.mainContext : nil, queue: .main
-          ) {
-            [weak self] _ in
-            Task { @MainActor in self?.schedule() }
-          })
+      observers.append(
+        NotificationCenter.default.addObserver(
+          forName: ModelContext.didSave,
+          object: session.container.mainContext, queue: .main
+        ) { [weak self] _ in
+          Task { @MainActor in
+            self?.needsBackup = true
+            self?.schedule()
+          }
+        })
+      observers.append(
+        NotificationCenter.default.addObserver(
+          forName: Notification.Name("ActivityCenter.didChange"),
+          object: nil, queue: .main
+        ) { [weak self] notification in
+          if notification.userInfo?["hasChanges"] as? Bool == false { return }
+          Task { @MainActor in
+            self?.needsBackup = true
+            self?.schedule()
+          }
+        })
+      observers.append(
+        NotificationCenter.default.addObserver(
+          forName: UIApplication.didEnterBackgroundNotification,
+          object: nil, queue: .main
+        ) { [weak self] _ in
+          Task { @MainActor in self?.saveForBackground() }
+        })
+    }
+    private func scheduleInitialDiscover() {
+      guard let spec = currentTransportSpec() else { return }
+      let expectedAccount = account
+      let expectedHead = expected
+      let provider = identityProvider
+      discoverTask?.cancel()
+      discoverTask = Task { @MainActor [weak self] in
+        await Task.yield()
+        guard let self, !Task.isCancelled else { return }
+        do {
+          let found = try await Task.detached(priority: .utility) {
+            guard try provider() == expectedAccount else {
+              throw RecoveryArchive.Failure.accountMismatch
+            }
+            let transport = spec.makeTransport()
+            return try transport.access(account: provider) { directory, _ in
+              try RecoveryGenerations.read(in: directory, account: expectedAccount)
+            }
+          }.value
+          guard !Task.isCancelled, self.account == expectedAccount else { return }
+          self.remote = found
+          self.hasRemote = found != nil
+          self.suspended =
+            self.defaults.string(forKey: "backup.pending") != nil
+            || found?.manifest.generation != expectedHead
+          self.status =
+            self.suspended
+            ? "Backup found. Automatic backup paused; choose Restore or keep both."
+            : "Automatic backup enabled."
+          if !self.suspended && self.needsBackup {
+            self.schedule()
+          }
+        } catch {
+          guard !Task.isCancelled, self.account == expectedAccount else { return }
+          self.status = "Backup unavailable. Re-select the folder or retry. \(error)"
+        }
       }
     }
     package func bind(container: ModelContainer, activity: ActivityCenter, activityURL: URL) {
@@ -152,6 +234,7 @@
     }
     package func select(_ url: URL) {
       do {
+        discoverTask?.cancel()
         let bookmark =
           try testFolder.map { Data($0.path.utf8) } ?? FolderRecoveryTransport.bookmark(for: url)
         let selected =
@@ -161,6 +244,7 @@
         let found = try selected.access(account: { try self.identity() }) { directory, _ in
           try RecoveryGenerations.read(in: directory, account: binding)
         }
+        self.bookmark = bookmark
         transport = selected
         account = binding
         remote = found
@@ -176,7 +260,10 @@
           found == nil
           ? "Folder selected. Automatic backup is enabled."
           : "Backup found. Keep both or restore on next launch. Automatic backup is paused."
-        if found == nil { schedule() }
+        if found == nil {
+          needsBackup = true
+          schedule()
+        }
       } catch { status = "Folder unavailable. Nothing was replaced. \(error)" }
     }
     private func discover() throws {
@@ -196,30 +283,46 @@
     package func schedule() {
       guard transport != nil, !suspended else { return }
       pending?.cancel()
+      let delay: TimeInterval
+      if let lastSaved {
+        let elapsed = Date.now.timeIntervalSince(lastSaved)
+        delay = max(3, Self.minAutoInterval - elapsed)
+      } else {
+        delay = 3
+      }
       pending = Task { @MainActor [weak self] in
-        do { try await Task.sleep(for: .seconds(3)) } catch { return }
+        do { try await Task.sleep(for: .seconds(delay)) } catch { return }
         self?.save()
       }
     }
+    private func saveForBackground() {
+      guard transport != nil, !suspended, needsBackup || pending != nil else { return }
+      pending?.cancel()
+      pending = nil
+      save(inBackground: true)
+    }
     package func retry() {
       do {
+        discoverTask?.cancel()
         expected = defaults.string(forKey: "backup.head").flatMap(UUID.init(uuidString:))
         try discover()
         if !suspended { save() }
       } catch { status = "Backup unavailable; local data is safe. \(error)" }
     }
     package func save() {
+      save(inBackground: false)
+    }
+    private func save(inBackground: Bool) {
       guard defaults.string(forKey: "backup.pending") == nil, !busy, !suspended, let container,
-        let activity, let activityURL, let transport
+        let activity, let activityURL, let spec = currentTransportSpec()
       else {
         return
       }
       busy = true
-      defer { busy = false }
       do {
-        guard try identity() == account else { throw RecoveryArchive.Failure.accountMismatch }
         if container.mainContext.hasChanges { try container.mainContext.save() }
         activity.recorder.flush()
+        let preferences = Self.explicitPreferences(defaults, domain: preferencesDomain)
         let count =
           try container.mainContext.fetchCount(FetchDescriptor<OneTask>())
           + container.mainContext.fetchCount(FetchDescriptor<ChatThread>())
@@ -227,29 +330,93 @@
           + container.mainContext.fetchCount(FetchDescriptor<OneAlarm>())
           + container.mainContext.fetchCount(FetchDescriptor<OneList>())
           + (try activity.store?.count() ?? 0)
-          + Self.explicitPreferences(defaults, domain: preferencesDomain).count
+          + preferences.count
         guard count > 0 || expected != nil else {
           status = "Folder selected. Waiting for data before the first backup."
+          busy = false
           return
         }
-        let files = try Self.payload(
-          container: container,
-          activityURL: activityURL, defaults: defaults, preferencesDomain: preferencesDomain)
-        let data = try RecoveryArchive.encode(files: files, account: account)
-        expected = try transport.access(account: { try self.identity() }) { directory, _ in
-          try RecoveryGenerations.publish(
-            data, in: directory, account: self.account, expected: self.expected,
-            localHasUserData: true)
+        guard let storeURL = container.configurations.first?.url else {
+          throw RecoveryArchive.Failure.unavailable
         }
-        remote = try RecoveryArchive.validate(data, account: account)
-        hasRemote = true
-        defaults.set(expected?.uuidString, forKey: "backup.head")
-        lastSaved = .now
-        defaults.set(lastSaved, forKey: "backup.saved")
-        status = "Saved to selected folder. Files manages cloud synchronization."
+        let preferencesData = try JSONSerialization.data(withJSONObject: preferences)
+        let account = self.account
+        let expected = self.expected
+        let provider = self.identityProvider
+        if testFolder != nil {
+          defer { busy = false }
+          let result = try Self.performSave(
+            storeURL: storeURL, activityURL: activityURL, preferencesData: preferencesData,
+            account: account, expected: expected, spec: spec, identityProvider: provider)
+          applySaveSuccess(result)
+          return
+        }
+        @MainActor
+        final class BackgroundTaskToken {
+          var id: UIBackgroundTaskIdentifier = .invalid
+          func end() {
+            guard id != .invalid else { return }
+            let current = id
+            id = .invalid
+            UIApplication.shared.endBackgroundTask(current)
+          }
+        }
+        let token = BackgroundTaskToken()
+        if inBackground {
+          token.id = UIApplication.shared.beginBackgroundTask(withName: "backup.save") {
+            token.end()
+          }
+        }
+        saveTask = Task { @MainActor [weak self] in
+          defer { token.end() }
+          do {
+            let result = try await Task.detached(priority: .utility) {
+              try Self.performSave(
+                storeURL: storeURL, activityURL: activityURL, preferencesData: preferencesData,
+                account: account, expected: expected, spec: spec, identityProvider: provider)
+            }.value
+            guard let self else { return }
+            self.applySaveSuccess(result)
+            self.busy = false
+          } catch {
+            guard let self else { return }
+            self.status =
+              "Backup failed; previous backup retained. Retry or re-select folder. \(error)"
+            self.busy = false
+          }
+        }
       } catch {
         status = "Backup failed; previous backup retained. Retry or re-select folder. \(error)"
+        busy = false
       }
+    }
+    private func applySaveSuccess(_ result: SaveResult) {
+      expected = result.publishedID
+      remote = result.validated
+      hasRemote = true
+      defaults.set(expected?.uuidString, forKey: "backup.head")
+      lastSaved = .now
+      defaults.set(lastSaved, forKey: "backup.saved")
+      needsBackup = false
+      status = "Saved to selected folder. Files manages cloud synchronization."
+    }
+    nonisolated private static func performSave(
+      storeURL: URL, activityURL: URL, preferencesData: Data, account: String, expected: UUID?,
+      spec: TransportSpec, identityProvider: @Sendable () throws -> String
+    ) throws -> SaveResult {
+      guard try identityProvider() == account else {
+        throw RecoveryArchive.Failure.accountMismatch
+      }
+      let files = try buildPayload(
+        storeURL: storeURL, activityURL: activityURL, preferencesData: preferencesData)
+      let (data, validated) = try RecoveryArchive.encodeValidated(files: files, account: account)
+      let transport = spec.makeTransport()
+      let publishedID = try transport.access(account: identityProvider) { directory, _ in
+        try RecoveryGenerations.publishValidated(
+          data, validated: validated, in: directory, account: account, expected: expected,
+          localHasUserData: true)
+      }
+      return SaveResult(publishedID: publishedID, validated: validated)
     }
     package static func payload(
       container: ModelContainer, activityURL: URL, defaults: UserDefaults,
@@ -257,10 +424,20 @@
     )
       throws -> [String: Data]
     {
-      let store = container.configurations.first!.url
+      guard let storeURL = container.configurations.first?.url else {
+        throw RecoveryArchive.Failure.unavailable
+      }
+      let preferences = Self.explicitPreferences(defaults, domain: preferencesDomain)
+      let preferencesData = try JSONSerialization.data(withJSONObject: preferences)
+      return try buildPayload(
+        storeURL: storeURL, activityURL: activityURL, preferencesData: preferencesData)
+    }
+    nonisolated private static func buildPayload(
+      storeURL: URL, activityURL: URL, preferencesData: Data
+    ) throws -> [String: Data] {
       // The current schema uses inline Data. Refuse unknown external storage rather than omit it.
-      let support = store.deletingLastPathComponent().appendingPathComponent(
-        ".\(store.lastPathComponent)_SUPPORT")
+      let support = storeURL.deletingLastPathComponent().appendingPathComponent(
+        ".\(storeURL.lastPathComponent)_SUPPORT")
       guard !FileManager.default.fileExists(atPath: support.path) else {
         throw RecoveryArchive.Failure.unsupportedVersion
       }
@@ -268,24 +445,24 @@
       try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
       defer { try? FileManager.default.removeItem(at: scratch) }
       let snapshot = scratch.appendingPathComponent("default.store")
-      try RecoveryArchive.sqliteSnapshot(at: store).write(to: snapshot)
+      try RecoveryArchive.sqliteSnapshot(at: storeURL).write(to: snapshot)
       // Sanitize only the copy: restored alarms require explicit review, never an old runtime ID.
       do {
         let copy = try ModelContainer(
           for: Self.schema, configurations: ModelConfiguration(url: snapshot))
-        for alarm in try copy.mainContext.fetch(FetchDescriptor<OneAlarm>()) {
+        let copyContext = ModelContext(copy)
+        for alarm in try copyContext.fetch(FetchDescriptor<OneAlarm>()) {
           alarm.alarmKitID = nil
           alarm.isOn = false
         }
-        for task in try copy.mainContext.fetch(FetchDescriptor<OneTask>()) {
+        for task in try copyContext.fetch(FetchDescriptor<OneTask>()) {
           task.ringsAsAlarm = false
         }
-        for event in try copy.mainContext.fetch(FetchDescriptor<OneEvent>()) {
+        for event in try copyContext.fetch(FetchDescriptor<OneEvent>()) {
           event.ringsAsAlarm = false
         }
-        try copy.mainContext.save()
+        try copyContext.save()
       }
-      let preferences = Self.explicitPreferences(defaults, domain: preferencesDomain)
       let historyCopy = scratch.appendingPathComponent("activity.sqlite")
       try RecoveryArchive.sqliteSnapshot(at: activityURL).write(to: historyCopy)
       do {
@@ -295,7 +472,7 @@
       return [
         "default.store": try RecoveryArchive.sqliteSnapshot(at: snapshot),
         "activity.sqlite": try RecoveryArchive.sqliteSnapshot(at: historyCopy),
-        "preferences.json": try JSONSerialization.data(withJSONObject: preferences),
+        "preferences.json": preferencesData,
         "payload.json": Data(
           "{\"payloadVersion\":1,\"appSchemaVersion\":1,\"components\":[\"swiftdata\",\"activity\",\"preferences\"]}"
             .utf8),

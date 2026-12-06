@@ -1,4 +1,21 @@
 import Foundation
+import os
+
+private enum TimeZoneCache {
+  private static let store = OSAllocatedUnfairLock(initialState: [String: TimeZone?]())
+
+  static func zone(for identifier: String) -> TimeZone? {
+    if let hit = store.withLock({ $0[identifier] }) {
+      return hit
+    }
+    let zone = TimeZone(identifier: identifier)
+    store.withLock { cache in
+      if cache.count >= 512 { cache.removeAll(keepingCapacity: true) }
+      cache[identifier] = zone
+    }
+    return zone
+  }
+}
 
 /// One city of the bundled list (`cities.json`, built by `scripts/build_cities.py` from GeoNames, CC BY 4.0).
 public struct CityRecord: Codable, Hashable, Identifiable, Sendable {
@@ -37,7 +54,7 @@ public struct CityRecord: Codable, Hashable, Identifiable, Sendable {
   public var key: String { id > 0 ? "g\(id)" : tz }
 
   public var isCapital: Bool { capital == true }
-  public var timeZone: TimeZone? { TimeZone(identifier: tz) }
+  public var timeZone: TimeZone? { TimeZoneCache.zone(for: tz) }
 
   /// Sort weight for results: capitals count as much larger cities (smaller is better).
   public var importance: Int { rank - (isCapital ? 250 : 0) }
@@ -48,8 +65,8 @@ public struct CityRecord: Codable, Hashable, Identifiable, Sendable {
 public struct CityDatabase: Sendable {
   public let cities: [CityRecord]
   private let byKey: [String: CityRecord]
-  private let folded: [String: Folded]
-  private let countryNames: [String: (en: String, zh: String)]
+  private let citiesByImportance: [CityRecord]
+  private let searchIndex: LazySearchIndex
 
   private struct Folded: Sendable {
     var name: String
@@ -58,33 +75,65 @@ public struct CityDatabase: Sendable {
     var tz: String
   }
 
-  public init(cities: [CityRecord]) {
-    self.cities = cities
-    var keys: [String: CityRecord] = [:]
-    var folds: [String: Folded] = [:]
-    var countries: [String: (en: String, zh: String)] = [:]
-    let en = Locale(identifier: "en_US")
-    let zh = Locale(identifier: "zh_Hans")
-    // One conversion for all Chinese names: a transform per name would take seconds.
-    let simplifiedNames = Self.simplified(cities.map { $0.zh ?? "" }.joined(separator: "\n"))
-      .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-    for (i, c) in cities.enumerated() {
-      keys[c.key] = c
-      let name = Self.fold(c.name)
-      folds[c.key] = Folded(
-        name: name, words: name.split(separator: " ").map(String.init),
-        zhHans: i < simplifiedNames.count ? Self.fold(simplifiedNames[i]) : "",
-        tz: Self.fold(c.tz.replacingOccurrences(of: "_", with: " ")))
-      if countries[c.cc] == nil, !c.cc.isEmpty {
-        countries[c.cc] = (
-          Self.fold(en.localizedString(forRegionCode: c.cc) ?? c.cc),
-          Self.fold(zh.localizedString(forRegionCode: c.cc) ?? "")
-        )
+  private struct CountryNames: Sendable {
+    let en: String
+    let zh: String
+  }
+
+  private struct SearchIndex: Sendable {
+    let folded: [String: Folded]
+    let countryNames: [String: CountryNames]
+  }
+
+  private final class LazySearchIndex: Sendable {
+    private let lock = OSAllocatedUnfairLock<SearchIndex?>(initialState: nil)
+
+    func get(cities: [CityRecord]) -> SearchIndex {
+      if let existing = lock.withLock({ $0 }) {
+        return existing
+      }
+      let built = Self.build(cities: cities)
+      return lock.withLock { state in
+        if let existing = state { return existing }
+        state = built
+        return built
       }
     }
+
+    private static func build(cities: [CityRecord]) -> SearchIndex {
+      var folds: [String: Folded] = Dictionary(minimumCapacity: cities.count)
+      var countries: [String: CountryNames] = [:]
+      let en = Locale(identifier: "en_US")
+      let zh = Locale(identifier: "zh_Hans")
+      // One conversion for all Chinese names: a transform per name would take seconds.
+      let simplifiedNames = CityDatabase.simplified(
+        cities.map { $0.zh ?? "" }.joined(separator: "\n")
+      ).split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+      for (i, c) in cities.enumerated() {
+        let name = CityDatabase.fold(c.name)
+        folds[c.key] = Folded(
+          name: name, words: name.split(separator: " ").map(String.init),
+          zhHans: i < simplifiedNames.count ? CityDatabase.fold(simplifiedNames[i]) : "",
+          tz: CityDatabase.fold(c.tz.replacingOccurrences(of: "_", with: " ")))
+        if countries[c.cc] == nil, !c.cc.isEmpty {
+          countries[c.cc] = CountryNames(
+            en: CityDatabase.fold(en.localizedString(forRegionCode: c.cc) ?? c.cc),
+            zh: CityDatabase.fold(zh.localizedString(forRegionCode: c.cc) ?? ""))
+        }
+      }
+      return SearchIndex(folded: folds, countryNames: countries)
+    }
+  }
+
+  public init(cities: [CityRecord]) {
+    self.cities = cities
+    var keys: [String: CityRecord] = Dictionary(minimumCapacity: cities.count)
+    for city in cities { keys[city.key] = city }
     byKey = keys
-    folded = folds
-    countryNames = countries
+    citiesByImportance = cities.sorted { a, b in
+      a.importance != b.importance ? a.importance < b.importance : a.id < b.id
+    }
+    searchIndex = LazySearchIndex()
   }
 
   public static func decode(_ data: Data) throws -> CityDatabase {
@@ -95,12 +144,38 @@ public struct CityDatabase: Sendable {
 
   /// Lowercase, no diacritics, no apostrophes or hyphens, single spaces: "Xi’an" and "xian", "São Paulo" and "sao paulo" meet.
   public static func fold(_ text: String) -> String {
-    var s = text.folding(
-      options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
-    for mark in ["'", "\u{2019}", "\u{2018}", "\u{02BB}", "-", ".", ","] {
-      s = s.replacingOccurrences(of: mark, with: mark == "-" ? " " : "")
+    guard !text.isEmpty else { return "" }
+    let source =
+      text.allSatisfy(\.isASCII)
+      ? text
+      : text.folding(
+        options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+    var out = String()
+    out.reserveCapacity(source.utf8.count)
+    var pendingSpace = false
+    for scalar in source.unicodeScalars {
+      switch scalar.value {
+      case 0x27, 0x2019, 0x2018, 0x02BB, 0x2E, 0x2C:
+        continue
+      case 0x20, 0x2D:
+        if !out.isEmpty { pendingSpace = true }
+      case 0x41...0x5A:
+        if pendingSpace {
+          out.append(" ")
+          pendingSpace = false
+        }
+        if let lower = UnicodeScalar(scalar.value + 32) {
+          out.unicodeScalars.append(lower)
+        }
+      default:
+        if pendingSpace {
+          out.append(" ")
+          pendingSpace = false
+        }
+        out.unicodeScalars.append(scalar)
+      }
     }
-    return s.split(whereSeparator: { $0 == " " }).joined(separator: " ")
+    return out
   }
 
   /// Traditional characters to simplified, so "紐約" and "纽约" are the same search.
@@ -139,7 +214,7 @@ public struct CityDatabase: Sendable {
 
   /// A city for a time zone identifier that no listed city uses ("Pacific/Chatham" → "Chatham").
   private func madeUp(fromIdentifier identifier: String) -> CityRecord? {
-    guard TimeZone(identifier: identifier) != nil,
+    guard TimeZoneCache.zone(for: identifier) != nil,
       let name = WorldClock.cityName(fromIdentifier: identifier)
     else { return nil }
     return CityRecord(id: 0, name: name, tz: identifier)
@@ -183,14 +258,17 @@ public struct CityDatabase: Sendable {
   /// everything, most important first.
   public func search(_ query: String, limit: Int? = nil) -> [CityRecord] {
     let q = Self.fold(query)
-    let qHans = Self.fold(Self.simplified(query.trimmingCharacters(in: .whitespacesAndNewlines)))
+    if q.isEmpty {
+      return limit.map { Array(citiesByImportance.prefix($0)) } ?? citiesByImportance
+    }
+    let index = searchIndex.get(cities: cities)
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    let qHans = trimmed.allSatisfy(\.isASCII) ? q : Self.fold(Self.simplified(trimmed))
     var ranked: [(tier: Int, city: CityRecord)] = []
     for city in cities {
-      guard let f = folded[city.key] else { continue }
+      guard let f = index.folded[city.key] else { continue }
       let tier: Int?
-      if q.isEmpty {
-        tier = 0
-      } else if f.name == q {
+      if f.name == q {
         tier = 0
       } else if f.name.hasPrefix(q) {
         tier = 1
@@ -204,7 +282,7 @@ public struct CityDatabase: Sendable {
         tier = 3
       } else if !f.zhHans.isEmpty, f.zhHans.contains(qHans) {
         tier = 3
-      } else if q.count >= 2, let country = countryNames[city.cc],
+      } else if q.count >= 2, let country = index.countryNames[city.cc],
         country.en.contains(q) || (!country.zh.isEmpty && country.zh.contains(qHans))
       {
         tier = 4

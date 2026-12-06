@@ -164,6 +164,9 @@
     package weak var sink: (any AgentCardSink)?
 
     private var eveningTargetID: String?
+    private var cachedTurnRunID: String?
+    private var cachedLists: [OneList]?
+    private var cachedAlarms: [OneAlarm]?
 
     private let context: ModelContext
     private let calendar: any CalendarService
@@ -234,22 +237,63 @@
       return (try? context.fetch(d)) ?? []
     }
 
+    private func invalidateTurnCaches() {
+      cachedLists = nil
+      cachedAlarms = nil
+    }
+
+    private func syncTurnCacheScope() {
+      let key = turn.runID
+      guard !key.isEmpty else {
+        invalidateTurnCaches()
+        return
+      }
+      if cachedTurnRunID != key {
+        cachedTurnRunID = key
+        invalidateTurnCaches()
+      }
+    }
+
     private func alarms() -> [OneAlarm] {
+      syncTurnCacheScope()
+      if let cached = cachedAlarms,
+        !cached.contains(where: { $0.isDeleted || $0.modelContext == nil })
+      {
+        return cached
+      }
       var d = FetchDescriptor<OneAlarm>(sortBy: [SortDescriptor(\.hour), SortDescriptor(\.minute)])
       d.fetchLimit = 200
-      return (try? context.fetch(d)) ?? []
+      let fetched = (try? context.fetch(d)) ?? []
+      if !turn.runID.isEmpty { cachedAlarms = fetched }
+      return fetched
     }
 
     private func lists() -> [OneList] {
+      syncTurnCacheScope()
+      if let cached = cachedLists,
+        !cached.contains(where: { $0.isDeleted || $0.modelContext == nil })
+      {
+        return cached
+      }
       var d = FetchDescriptor<OneList>(sortBy: [SortDescriptor(\.order)])
       d.fetchLimit = 200
-      return (try? context.fetch(d)) ?? []
+      let fetched = (try? context.fetch(d)) ?? []
+      if !turn.runID.isEmpty { cachedLists = fetched }
+      return fetched
     }
 
-    private func entries(in interval: DateInterval, includeDone: Bool) -> [CalEntry] {
+    private func entries(
+      in interval: DateInterval, includeDone: Bool,
+      includeEvents: Bool = true, includeTasks: Bool = true, includeAlarms: Bool = true,
+      preFetchedTasks: [OneTask]? = nil
+    ) -> [CalEntry] {
       CalendarEntries.make(
-        in: interval, events: events(before: interval.end), tasks: tasks(includeDone: includeDone),
-        alarms: alarms(), calendarService: calendar, now: now, calendar: cal)
+        in: interval,
+        events: includeEvents ? events(before: interval.end) : [],
+        tasks: includeTasks ? (preFetchedTasks ?? tasks(includeDone: includeDone)) : [],
+        alarms: includeAlarms ? alarms() : [],
+        calendarService: calendar, now: now, calendar: cal,
+        systemEvents: includeEvents ? nil : [])
     }
 
     // MARK: Short ids
@@ -311,11 +355,26 @@
       f.dateFormat = "EEE yyyy-MM-dd"
       return f
     }()
+    private static let momentFormatters: [(formatter: DateFormatter, hasTime: Bool)] = [
+      ("yyyy-MM-dd'T'HH:mm:ssXXXXX", true), ("yyyy-MM-dd'T'HH:mm:ss", true),
+      ("yyyy-MM-dd'T'HH:mm", true), ("yyyy-MM-dd HH:mm", true), ("yyyy-MM-dd", false),
+    ].map { format, hasTime in
+      let f = DateFormatter()
+      f.locale = Locale(identifier: "en_US_POSIX")
+      f.dateFormat = format
+      return (f, hasTime)
+    }
+    private static let eveningSlotFormatter: DateFormatter = {
+      let f = DateFormatter()
+      f.locale = Locale(identifier: "en_US_POSIX")
+      f.dateFormat = "yyyy-MM-dd HH:mm"
+      return f
+    }()
 
     private func stamp(_ date: Date?, allDay: Bool = false) -> JSONValue {
       guard let date else { return .null }
       let f = allDay ? Self.dayStamp : Self.stamp
-      f.timeZone = cal.timeZone
+      if f.timeZone != cal.timeZone { f.timeZone = cal.timeZone }
       return .string(f.string(from: date))
     }
 
@@ -324,14 +383,8 @@
       guard let raw = words?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
         return nil
       }
-      for (format, hasTime) in [
-        ("yyyy-MM-dd'T'HH:mm:ssXXXXX", true), ("yyyy-MM-dd'T'HH:mm:ss", true),
-        ("yyyy-MM-dd'T'HH:mm", true), ("yyyy-MM-dd HH:mm", true), ("yyyy-MM-dd", false),
-      ] {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = cal.timeZone
-        f.dateFormat = format
+      for (f, hasTime) in Self.momentFormatters {
+        if f.timeZone != cal.timeZone { f.timeZone = cal.timeZone }
         if let d = f.date(from: raw) { return (d, hasTime) }
       }
       let parsed = CaptureParser.parse(raw, now: now, calendar: cal)
@@ -471,16 +524,17 @@
         return .error("unreadable_date", "Couldn't read that date range. Ask the user which day.")
       }
       let want = kinds(a["kinds"])
-      var rows = entries(in: interval, includeDone: true).filter {
-        switch $0.source {
-        case .task: matches(want, "reminder")
-        case .alarm: matches(want, "alarm")
-        case .local, .system: matches(want, "event")
-        }
-      }.sorted { $0.start < $1.start }.map(describe)
+      let wantEvents = matches(want, "event")
+      let wantReminders = matches(want, "reminder")
+      let wantAlarms = matches(want, "alarm")
+      let allTasks = wantReminders ? tasks(includeDone: true) : []
+      var rows = entries(
+        in: interval, includeDone: true, includeEvents: wantEvents, includeTasks: wantReminders,
+        includeAlarms: wantAlarms, preFetchedTasks: allTasks
+      ).sorted { $0.start < $1.start }.map(describe)
       // Reminders due on a day without a time ("Anytime").
-      if matches(want, "reminder") {
-        rows += tasks(includeDone: true).filter {
+      if wantReminders {
+        rows += allTasks.filter {
           guard let due = $0.due, !$0.dueHasTime else { return false }
           return interval.contains(due)
         }.prefix(20).map(describe)
@@ -492,26 +546,52 @@
       ])
     }
 
-    private static func fold(_ s: String) -> String {
-      s.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
-        .replacingOccurrences(of: #"[\s\[\]【】"“”'‘’]+"#, with: " ", options: .regularExpression)
-        .trimmingCharacters(in: .whitespaces)
+    private nonisolated static func fold(_ s: String) -> String {
+      let folded = s.folding(
+        options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+      return RegexCache.replacingMatches(
+        #"[\s\[\]【】"“”'‘’]+"#, in: folded, with: " "
+      ).trimmingCharacters(in: .whitespaces)
+    }
+
+    private struct PreparedQuery {
+      let folded: String
+      let words: [String]
+      let hanPairs: [String]
+
+      init(_ query: String) {
+        let q = AgentPlannerTools.fold(query)
+        folded = q
+        words = q.split(separator: " ").filter { $0.count >= 2 }.map(String.init)
+        let han = Array(
+          q.filter {
+            $0.unicodeScalars.first.map { (0x4E00...0x9FFF).contains($0.value) } ?? false
+          })
+        if han.count >= 2 {
+          var pairs: [String] = []
+          pairs.reserveCapacity(han.count - 1)
+          for i in 0..<(han.count - 1) { pairs.append(String(han[i...i + 1])) }
+          hanPairs = pairs
+        } else {
+          hanPairs = []
+        }
+      }
+
+      /// 2 = one contains the other; 1 = a shared word (or two Han characters); 0 = no match.
+      func score(_ title: String) -> Int {
+        guard !folded.isEmpty else { return 0 }
+        let t = AgentPlannerTools.fold(title)
+        guard !t.isEmpty else { return 0 }
+        if t.contains(folded) || folded.contains(t) { return 2 }
+        if words.contains(where: { t.contains($0) }) { return 1 }
+        if hanPairs.contains(where: { t.contains($0) }) { return 1 }
+        return 0
+      }
     }
 
     /// 2 = one contains the other; 1 = a shared word (or two Han characters); 0 = no match.
     private static func score(_ title: String, _ query: String) -> Int {
-      let t = fold(title)
-      let q = fold(query)
-      guard !q.isEmpty, !t.isEmpty else { return 0 }
-      if t.contains(q) || q.contains(t) { return 2 }
-      let words = q.split(separator: " ").filter { $0.count >= 2 }
-      if words.contains(where: { t.contains($0) }) { return 1 }
-      let han = Array(
-        q.filter { $0.unicodeScalars.first.map { (0x4E00...0x9FFF).contains($0.value) } ?? false })
-      if han.count >= 2 {
-        for i in 0..<(han.count - 1) where t.contains(String(han[i...i + 1])) { return 1 }
-      }
-      return 0
+      PreparedQuery(query).score(title)
     }
 
     private static let log = Logger(subsystem: "com.luworks.today", category: "Agent")
@@ -519,14 +599,21 @@
     /// Finds by name. When the kinds the model asked for have no match, other kinds are offered
     /// (a "dentist appointment" may be a reminder, not an event).
     private func find(_ a: JSONValue) -> AgentToolOutcome {
+      let requested = kinds(a["kinds"])
       let first = search(a)
-      guard first.total == 0, !kinds(a["kinds"]).isEmpty, case .object(var all) = a else {
+      guard first.total == 0, !requested.isEmpty, case .object(var fallback) = a else {
         return AgentToolOutcome([
           "items": .array(first.items), "total": .number(Double(first.total)),
         ])
       }
-      all["kinds"] = []
-      let other = search(.object(all))
+      let unsearched = Set(["reminder", "event", "alarm"]).subtracting(requested)
+      guard !unsearched.isEmpty else {
+        return AgentToolOutcome([
+          "items": .array(first.items), "total": .number(Double(first.total)),
+        ])
+      }
+      fallback["kinds"] = .array(unsearched.sorted().map(JSONValue.string))
+      let other = search(.object(fallback))
       var out: [String: JSONValue] = [
         "items": .array(other.items), "total": .number(Double(other.total)),
       ]
@@ -537,7 +624,7 @@
     }
 
     private func search(_ a: JSONValue) -> (items: [JSONValue], total: Int) {
-      let query = a["query"]?.string ?? ""
+      let prepared = PreparedQuery(a["query"]?.string ?? "")
       let want = kinds(a["kinds"])
       let includeDone = a["include_done"]?.bool ?? false
       let today = cal.startOfDay(for: now)
@@ -549,42 +636,47 @@
             end: cal.date(byAdding: .day, value: 60, to: today) ?? today))
         ?? DateInterval(start: today, duration: 86_400 * 60)
       var found: [(score: Int, distance: TimeInterval, value: JSONValue)] = []
+      let hasExplicitRange = a["start"]?.string != nil || a["end"]?.string != nil
       if matches(want, "reminder") {
         for t in tasks(includeDone: includeDone) {
-          let s = Self.score(t.title, query)
+          let s = prepared.score(t.title)
           guard s > 0 else { continue }
-          if let due = t.due, a["start"]?.string != nil || a["end"]?.string != nil,
-            !window.contains(due)
-          {
+          if let due = t.due, hasExplicitRange, !window.contains(due) {
             continue
           }
           found.append((s, abs((t.due ?? now).timeIntervalSince(now)), describe(t)))
         }
       }
-      if matches(want, "event") || matches(want, "alarm") {
-        for e in entries(in: window, includeDone: false) {
-          switch e.source {
-          case .task: continue
-          case .alarm: if !matches(want, "alarm") { continue }
-          case .local, .system: if !matches(want, "event") { continue }
-          }
-          let s = Self.score(e.title, query)
+      let wantEvents = matches(want, "event")
+      let wantAlarms = matches(want, "alarm")
+      var foundIDs = Set<JSONValue>()
+      if wantEvents || wantAlarms {
+        for e in entries(
+          in: window, includeDone: false, includeEvents: wantEvents, includeTasks: false,
+          includeAlarms: wantAlarms)
+        {
+          let s = prepared.score(e.title)
           guard s > 0 else { continue }
-          found.append((s, abs(e.start.timeIntervalSince(now)), describe(e)))
+          let value = describe(e)
+          if let valueID = value["id"] { foundIDs.insert(valueID) }
+          found.append((s, abs(e.start.timeIntervalSince(now)), value))
         }
       }
       // An alarm with no ring in the window is still findable by its label.
-      if matches(want, "alarm") {
-        for alarm in alarms() where Self.score(alarm.label, query) > 0 {
+      if wantAlarms {
+        for alarm in alarms() {
+          let s = prepared.score(alarm.label)
+          guard s > 0 else { continue }
+          let alarmID = JSONValue.string(id(for: alarm, prefix: "a"))
+          guard !foundIDs.contains(alarmID) else { continue }
+          foundIDs.insert(alarmID)
           let v: JSONValue = [
-            "id": .string(id(for: alarm, prefix: "a")), "kind": "alarm",
+            "id": alarmID, "kind": "alarm",
             "title": .string(alarm.label),
             "time": .string(String(format: "%02d:%02d", alarm.hour, alarm.minute)),
             "on": .bool(alarm.isOn),
           ]
-          if !found.contains(where: { $0.value["id"] == v["id"] }) {
-            found.append((Self.score(alarm.label, query), 0, v))
-          }
+          found.append((s, 0, v))
         }
       }
       found.sort { $0.score != $1.score ? $0.score > $1.score : $0.distance < $1.distance }
@@ -646,8 +738,10 @@
       guard let window = capture.timeWindow, capture.hour == nil,
         let day = cal.dateInterval(of: .day, for: capture.day)
       else { return capture }
-      let busy = entries(in: day, includeDone: false).filter {
-        !$0.isAllDay && !$0.isBackground && !$0.isTask && !$0.isAlarm && $0.end > $0.start
+      let busy = entries(
+        in: day, includeDone: false, includeEvents: true, includeTasks: false, includeAlarms: false
+      ).filter {
+        !$0.isAllDay && !$0.isBackground && $0.end > $0.start
       }.map { DateInterval(start: $0.start, end: $0.end) }
       let minutes = capture.kind == .event ? capture.durationMinutes ?? actions.newEventMinutes : 1
       var usual: Date?
@@ -679,8 +773,11 @@
       }
       let start = cal.startOfDay(for: day)
       let interval = DateInterval(start: start, duration: 86_400)
-      let busy = entries(in: interval, includeDone: false).filter {
-        !$0.isAllDay && !$0.isBackground && !$0.isTask && !$0.isAlarm
+      let busy = entries(
+        in: interval, includeDone: false, includeEvents: true, includeTasks: false,
+        includeAlarms: false
+      ).filter {
+        !$0.isAllDay && !$0.isBackground
       }.map { DateInterval(start: $0.start, end: max($0.end, $0.start)) }
       let minimum = max(5, a["min_minutes"]?.int ?? 30)
       let gaps = DaySchedule.freeGaps(
@@ -744,9 +841,10 @@
 
     private func listName(_ raw: String?) -> String? {
       guard let raw = raw?.trimmingCharacters(in: .whitespaces), !raw.isEmpty else { return nil }
+      let prepared = PreparedQuery(raw)
       let names = lists().map(\.name)
-      return names.first { Self.fold($0) == Self.fold(raw) }
-        ?? names.first { Self.score($0, raw) == 2 }
+      return names.first { Self.fold($0) == prepared.folded }
+        ?? names.first { prepared.score($0) == 2 }
     }
 
     /// The capture a create item describes, or the reason it can't be prepared.
@@ -1005,10 +1103,12 @@
 
     /// Builds the change a propose_edit / propose_delete describes, or why it can't.
     private func change(
-      _ shortID: String, operation op: (Date?) -> Result<AgentChange.Operation, AgentToolOutcome>
+      _ shortID: String, resolved preResolved: Resolved? = nil,
+      systemSnapshot preSnapshot: CalendarMoveSnapshot? = nil,
+      operation op: (Date?) -> Result<AgentChange.Operation, AgentToolOutcome>
     ) -> Result<AgentChange, AgentToolOutcome> {
       let asked = AgentRouting.userAskedToMove(turn.text)
-      switch resolve(shortID) {
+      switch preResolved ?? resolve(shortID) {
       case .task(let t)?:
         let operation: AgentChange.Operation
         switch op(t.due) {
@@ -1065,7 +1165,8 @@
             ))
         }
         guard
-          let snapshot = try? calendar.moveSnapshot(externalID: identifier, occurrence: occurrence)
+          let snapshot = preSnapshot
+            ?? (try? calendar.moveSnapshot(externalID: identifier, occurrence: occurrence))
         else {
           return .failure(
             .error("not_available", "This event can't be changed here. Open it in Calendar."))
@@ -1193,13 +1294,17 @@
           turn.text = "move this item to " + answer + " pm"
         }
       }
+      var preResolved: Resolved?
+      var preSnapshot: CalendarMoveSnapshot?
       if let words = a["when_text"]?.string,
         ["evening", "tonight", "晚上", "改到晚上"].contains(words.lowercased())
       {
         eveningTargetID = shortID
         let start: Date?
         let duration: TimeInterval
-        switch resolve(shortID) {
+        let target = resolve(shortID)
+        preResolved = target
+        switch target {
         case .event(let event)?:
           start = event.start
           duration = TimeInterval(event.durationMinutes * 60)
@@ -1210,6 +1315,7 @@
           else {
             return .error("not_available", "Calendar access or this occurrence is unavailable.")
           }
+          preSnapshot = snapshot
           start = snapshot.start
           duration = snapshot.end.timeIntervalSince(snapshot.start)
         case .task(let task)?:
@@ -1223,8 +1329,11 @@
         guard let start, let interval = cal.dateInterval(of: .day, for: start),
           let evening = cal.date(bySettingHour: 18, minute: 0, second: 0, of: start)
         else { return .error("missing_day", "Ask which day to use.") }
-        let busy = entries(in: interval, includeDone: false).filter {
-          self.id(for: $0) != shortID && !$0.isBackground && !$0.isTask && !$0.isAlarm
+        let busy = entries(
+          in: interval, includeDone: false, includeEvents: true, includeTasks: false,
+          includeAlarms: false
+        ).filter {
+          self.id(for: $0) != shortID && !$0.isBackground
         }.map { DateInterval(start: $0.start, end: max($0.start, $0.end)) }
         let gaps = DaySchedule.freeGaps(
           busy: busy, day: start, now: now, minimum: 1, calendar: cal)
@@ -1240,16 +1349,14 @@
             "No full-duration evening slot is available on this date. Ask whether to use another day; do not move another item."
           )
         }
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = cal.timeZone
-        f.dateFormat = "yyyy-MM-dd HH:mm"
+        let f = Self.eveningSlotFormatter
+        if f.timeZone != cal.timeZone { f.timeZone = cal.timeZone }
         if case .object(var object) = fields {
           object["when_text"] = .string(f.string(from: slot))
           fields = .object(object)
         }
       }
-      let result = change(shortID) { start in
+      let result = change(shortID, resolved: preResolved, systemSnapshot: preSnapshot) { start in
         self.operation(fields, kind: self.kindName(shortID), start: start, title: "")
       }
       switch result {
@@ -1386,6 +1493,7 @@
     /// Records what the user did with a card, so the model can read it back (revise, receipts).
     package func mark(_ id: String, _ status: AgentProposalBook.Status, created ref: String? = nil)
     {
+      invalidateTurnCaches()
       var itemID: String?
       if let ref, let key = Optional(Ledger.comparisonKey(ref)) {
         let prefix = ref.contains("OneEvent") ? "e" : (ref.contains("OneAlarm") ? "a" : "t")
@@ -1465,6 +1573,7 @@
       case .apply: break
       }
       let outcome = await write(change, chinese: zh)
+      invalidateTurnCaches()
       if outcome.kind == .applied { book.set(id, status: .applied) }
       if outcome.kind == .void { book.set(id, status: .void) }
       return outcome

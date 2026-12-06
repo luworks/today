@@ -36,38 +36,49 @@ public struct LunaStreamDecoder: Sendable {
   }
 
   private mutating func decode(_ payload: String) throws -> [AgentEvent] {
-    guard payload != "[DONE]", let event = JSONValue.parse(payload) else { return [] }
-    switch event["type"]?.string {
+    guard payload != "[DONE]",
+      let payloadData = payload.data(using: .utf8),
+      let dict = (try? JSONSerialization.jsonObject(with: payloadData)) as? [String: Any],
+      let type = dict["type"] as? String
+    else { return [] }
+    switch type {
     case "response.output_item.added":
-      if let item = event["item"], item["type"]?.string == "function_call",
-        let id = item["id"]?.string, let callID = item["call_id"]?.string,
-        let name = item["name"]?.string
+      if let item = dict["item"] as? [String: Any],
+        (item["type"] as? String) == "function_call",
+        let id = item["id"] as? String,
+        let callID = item["call_id"] as? String,
+        let name = item["name"] as? String
       {
         pending[id] = (callID, name)
       }
       return []
     case "response.function_call_arguments.done":
-      guard let id = event["item_id"]?.string, let args = event["arguments"]?.string,
+      guard let id = dict["item_id"] as? String,
+        let args = dict["arguments"] as? String,
         let call = pending[id], !emitted.contains(call.callID)
       else { return [] }
       emitted.insert(call.callID)
       return [.functionCall(callID: call.callID, name: call.name, arguments: args)]
     case "response.output_item.done":
       // Fallback when the arguments event was not seen.
-      guard let item = event["item"], item["type"]?.string == "function_call",
-        let callID = item["call_id"]?.string, let name = item["name"]?.string,
-        let args = item["arguments"]?.string, !emitted.contains(callID)
+      guard let item = dict["item"] as? [String: Any],
+        (item["type"] as? String) == "function_call",
+        let callID = item["call_id"] as? String,
+        let name = item["name"] as? String,
+        let args = item["arguments"] as? String,
+        !emitted.contains(callID)
       else { return [] }
       emitted.insert(callID)
       return [.functionCall(callID: callID, name: name, arguments: args)]
     case "response.output_text.delta":
-      return event["delta"]?.string.map { [.textDelta($0)] } ?? []
+      return (dict["delta"] as? String).map { [.textDelta($0)] } ?? []
     case "response.completed":
       finished = true
-      let response = event["response"]
-      return [
-        .completed(output: response?["output"]?.array ?? [], usage: AgentUsage(response?["usage"]))
-      ]
+      let response = dict["response"] as? [String: Any]
+      let rawOutput = response?["output"] as? [Any] ?? []
+      let output = rawOutput.compactMap(JSONValue.fromFoundation)
+      let usage = AgentUsage(response?["usage"].flatMap(JSONValue.fromFoundation))
+      return [.completed(output: output, usage: usage)]
     case "response.incomplete", "response.failed", "error":
       finished = true
       throw ModelClientError.incomplete
@@ -78,7 +89,7 @@ public struct LunaStreamDecoder: Sendable {
 
   /// Maps a Worker error body and HTTP status to the client error the runner understands.
   public static func failure(status: Int, body: Data) -> ModelClientError {
-    let code = (try? JSONDecoder().decode(JSONValue.self, from: body))?["error"]?.string ?? ""
+    let code = JSONValue.parse(body)?["error"]?.string ?? ""
     switch status {
     case 401, 403: return .unavailable
     case 429: return .quota(code.isEmpty ? "rate_limit" : code)

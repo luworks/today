@@ -1,9 +1,27 @@
 #if os(iOS)
   import One
-  import TodayCore
-  import TodayPlatform
-  import TodayDesignSystem
   import SwiftUI
+  import TodayCore
+  import TodayDesignSystem
+  import TodayPlatform
+
+  /// Holds the wheel duration and label draft outside `TimerSection.body` so scrubbing or typing never invalidates running cards or recents.
+  @MainActor
+  @Observable
+  private final class TimerDraft {
+    var seconds: Int
+    var label = ""
+
+    init(seconds: Int) {
+      self.seconds = seconds
+    }
+  }
+
+  /// Apple's screen insets: the title 20 pt, the buttons and card 26 pt, Recents 30 pt (28 on the right).
+  private enum TimerSectionInset {
+    static let card: CGFloat = 26
+    static let recents: CGFloat = 30
+  }
 
   /// The Timer section of the Clock tab, copied from the Timers screen of Apple's Clock app (iPhone, 440 pt wide):
   /// the running timers (rings, several stack), Apple's hours / min / sec wheel with a gray X
@@ -14,15 +32,12 @@
   /// the three Pomodoro presets (25:00 Focus, 5:00 Short break, 15:00 Long break) fill Recents until you start your own.
   /// Logic: TimerRecents.swift, TimerList.swift, Pomodoro.swift; the countdowns: TimerController.swift.
   package struct TimerSection: View {
-    @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     private let controller: any TimerService
     private let alarms: any AlarmService
     private let soundPreview: any SoundPreviewing
-    @Environment(PlannerPresentation.self) private var presentation
     /// What the wheel shows; starts at the last timer you started.
-    @State private var seconds: Int
-    @State private var label = ""
+    @State private var draft: TimerDraft
     @State private var showsSound = false
 
     package init(
@@ -31,29 +46,26 @@
       self.controller = controller
       self.soundPreview = soundPreview
       self.alarms = alarms
-      _seconds = State(initialValue: controller.recents.first?.seconds ?? 0)
-    }
-
-    /// Apple's screen insets: the title 20 pt, the buttons and card 26 pt, Recents 30 pt (28 on the right).
-    private enum Inset {
-      static let card: CGFloat = 26
-      static let recents: CGFloat = 30
+      _draft = State(initialValue: TimerDraft(seconds: controller.recents.first?.seconds ?? 0))
     }
 
     package var body: some View {
       NavigationStack {
         List {
-          runningCards
-          TimerWheel(seconds: $seconds)
-            .frame(height: 216)
-            .accessibilityIdentifier("timer.picker")
-            .row(top: 0, bottom: 0, leading: 0, trailing: 0)
-          pickerButtons.row(top: 4, bottom: 0, leading: Inset.card, trailing: Inset.card)
-          messageRow
-          optionsCard.row(top: 20, bottom: 0, leading: Inset.card, trailing: Inset.card)
-          recentsHeader.row(top: 40, bottom: 8, leading: Inset.recents + 1, trailing: Inset.recents)
-          recentRows
-          siriNote.row(top: 18, bottom: 24, leading: Inset.recents, trailing: Inset.recents)
+          TimerRunningCards(controller: controller)
+          TimerDraftRows(
+            draft: draft,
+            controller: controller,
+            alarms: alarms,
+            onStart: { start($0, clearsLabel: true) },
+            onShowSound: { showsSound = true })
+          TimerRecentRows(
+            controller: controller,
+            onLoad: load,
+            onStart: { start($0, clearsLabel: false) })
+          siriNote.row(
+            top: 18, bottom: 24, leading: TimerSectionInset.recents,
+            trailing: TimerSectionInset.recents)
         }
         .listStyle(.plain)
         .accessibilityIdentifier("timer.list")
@@ -74,9 +86,39 @@
       .onChange(of: scenePhase) { _, phase in if phase == .active { controller.refresh() } }
     }
 
-    // MARK: Running timers
+    /// What iOS allows: Today can show only the timers it started. A timer made with Siri's default Clock is invisible
+    /// to other apps (AlarmKit lists only the app's own), so the way to see a voice timer here is to ask for it by name.
+    private var siriNote: some View {
+      Text(
+        "Timers set with Siri's default Clock aren't visible to other apps. Say “Start a timer in Today for 10 minutes” and it shows here and on the Today tab."
+      )
+      .font(.footnote)
+      .foregroundStyle(.secondary)
+      .fixedSize(horizontal: false, vertical: true)
+      .accessibilityIdentifier("timer.siriNote")
+    }
 
-    @ViewBuilder private var runningCards: some View {
+    // MARK: Actions
+
+    private func start(_ recent: RecentTimer, clearsLabel: Bool) {
+      guard recent.seconds > 0 else { return }
+      if clearsLabel { draft.label = "" }
+      Task { await controller.start(seconds: recent.seconds, label: recent.label, byHand: true) }
+    }
+
+    /// Puts a recent on the wheel and in the Label field, without starting it.
+    private func load(_ recent: RecentTimer) {
+      draft.seconds = recent.seconds
+      draft.label = recent.label ?? ""
+    }
+  }
+
+  /// Running timer cards isolated from wheel/label draft edits.
+  private struct TimerRunningCards: View {
+    @Environment(PlannerPresentation.self) private var presentation
+    let controller: any TimerService
+
+    var body: some View {
       ForEach(
         TimerList.ordered(controller.timers, ringing: controller.ringing, now: presentation.now)
       ) { timer in
@@ -88,29 +130,49 @@
           },
           onCancel: { withAnimation(.snappy) { controller.cancel(timer.id) } }
         )
-        .row(top: 14, bottom: 0, leading: Inset.card, trailing: Inset.card)
+        .row(top: 14, bottom: 0, leading: TimerSectionInset.card, trailing: TimerSectionInset.card)
       }
     }
+  }
 
-    // MARK: Picker and its buttons
+  /// Picker, buttons, permission message and Label/Sound options isolated to observe `draft`.
+  private struct TimerDraftRows: View {
+    @Environment(\.openURL) private var openURL
+    @Bindable var draft: TimerDraft
+    let controller: any TimerService
+    let alarms: any AlarmService
+    let onStart: (RecentTimer) -> Void
+    let onShowSound: () -> Void
+
+    var body: some View {
+      TimerWheel(seconds: $draft.seconds)
+        .frame(height: 216)
+        .accessibilityIdentifier("timer.picker")
+        .row(top: 0, bottom: 0, leading: 0, trailing: 0)
+      pickerButtons.row(
+        top: 4, bottom: 0, leading: TimerSectionInset.card, trailing: TimerSectionInset.card)
+      messageRow
+      optionsCard.row(
+        top: 20, bottom: 0, leading: TimerSectionInset.card, trailing: TimerSectionInset.card)
+    }
 
     private var pickerButtons: some View {
       HStack {
         TimerRoundButton(kind: .cancel) {
-          seconds = 0
-          label = ""
+          draft.seconds = 0
+          draft.label = ""
         }
-        .opacity(seconds > 0 || !label.isEmpty ? 1 : 0.5)
-        .disabled(seconds == 0 && label.isEmpty)
+        .opacity(draft.seconds > 0 || !draft.label.isEmpty ? 1 : 0.5)
+        .disabled(draft.seconds == 0 && draft.label.isEmpty)
         .accessibilityLabel("Clear")
         .accessibilityIdentifier("timer.reset")
         Spacer()
         TimerRoundButton(kind: .play) {
-          start(RecentTimer(seconds: seconds, label: label), clearsLabel: true)
+          onStart(RecentTimer(seconds: draft.seconds, label: draft.label))
         }
-        .opacity(seconds > 0 ? 1 : 0.5)
-        .disabled(seconds == 0)
-        .accessibilityLabel("Start timer \(IntentTimer.spoken(seconds: seconds))")
+        .opacity(draft.seconds > 0 ? 1 : 0.5)
+        .disabled(draft.seconds == 0)
+        .accessibilityLabel("Start timer \(IntentTimer.spoken(seconds: draft.seconds))")
         .accessibilityIdentifier("timer.start")
       }
     }
@@ -130,7 +192,8 @@
             .font(.footnote.weight(.semibold))
           }
         }
-        .row(top: 12, bottom: 0, leading: Inset.card + 4, trailing: Inset.card)
+        .row(
+          top: 12, bottom: 0, leading: TimerSectionInset.card + 4, trailing: TimerSectionInset.card)
       }
     }
 
@@ -139,7 +202,7 @@
       VStack(spacing: 0) {
         HStack {
           Text("Label")
-          TextField("Timer", text: $label)
+          TextField("Timer", text: $draft.label)
             .multilineTextAlignment(.trailing)
             .submitLabel(.done)
             .accessibilityIdentifier("timer.label")
@@ -149,7 +212,7 @@
         Divider().padding(.horizontal, 20)
         Button {
           PerformanceTrace.shared.beginPage("timer.sound")
-          showsSound = true
+          onShowSound()
         } label: {
           HStack {
             Text("Sound")
@@ -172,8 +235,41 @@
         Color(.secondarySystemBackground),
         in: RoundedRectangle(cornerRadius: 26, style: .continuous))
     }
+  }
 
-    // MARK: Recents
+  /// Recents header and rows isolated from wheel/label draft edits.
+  private struct TimerRecentRows: View {
+    let controller: any TimerService
+    let onLoad: (RecentTimer) -> Void
+    let onStart: (RecentTimer) -> Void
+
+    var body: some View {
+      let seeded = controller.recents.isEmpty
+      recentsHeader.row(
+        top: 40, bottom: 8, leading: TimerSectionInset.recents + 1,
+        trailing: TimerSectionInset.recents)
+      ForEach(Array(TimerRecents.shown(controller.recents).enumerated()), id: \.element.id) {
+        index, recent in
+        RecentTimerRow(
+          recent: recent,
+          onLoad: { onLoad(recent) },
+          onStart: { onStart(recent) }
+        )
+        .listRowSeparator(.visible, edges: index == 0 ? .all : .bottom)
+        .listRowBackground(Color.clear)
+        .listRowInsets(
+          EdgeInsets(
+            top: 0, leading: TimerSectionInset.recents, bottom: 0,
+            trailing: TimerSectionInset.recents - 2)
+        )
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+          // The seeded Pomodoro presets are not the user's recents: nothing to delete yet.
+          if !seeded {
+            RowAction.delete { withAnimation(.snappy) { controller.deleteRecent(id: recent.id) } }
+          }
+        }
+      }
+    }
 
     private var recentsHeader: some View {
       VStack(alignment: .leading, spacing: 2) {
@@ -189,55 +285,6 @@
             .accessibilityIdentifier("pomodoro.rounds")
         }
       }
-    }
-
-    @ViewBuilder private var recentRows: some View {
-      let seeded = controller.recents.isEmpty
-      ForEach(Array(TimerRecents.shown(controller.recents).enumerated()), id: \.element.id) {
-        index, recent in
-        RecentTimerRow(
-          recent: recent,
-          onLoad: { load(recent) },
-          onStart: { start(recent, clearsLabel: false) }
-        )
-        .listRowSeparator(.visible, edges: index == 0 ? .all : .bottom)
-        .listRowBackground(Color.clear)
-        .listRowInsets(
-          EdgeInsets(top: 0, leading: Inset.recents, bottom: 0, trailing: Inset.recents - 2)
-        )
-        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-          // The seeded Pomodoro presets are not the user's recents: nothing to delete yet.
-          if !seeded {
-            RowAction.delete { withAnimation(.snappy) { controller.deleteRecent(id: recent.id) } }
-          }
-        }
-      }
-    }
-
-    /// What iOS allows: Today can show only the timers it started. A timer made with Siri's default Clock is invisible
-    /// to other apps (AlarmKit lists only the app's own), so the way to see a voice timer here is to ask for it by name.
-    private var siriNote: some View {
-      Text(
-        "Timers set with Siri's default Clock aren't visible to other apps. Say “Start a timer in Today for 10 minutes” and it shows here and on the Today tab."
-      )
-      .font(.footnote)
-      .foregroundStyle(.secondary)
-      .fixedSize(horizontal: false, vertical: true)
-      .accessibilityIdentifier("timer.siriNote")
-    }
-
-    // MARK: Actions
-
-    private func start(_ recent: RecentTimer, clearsLabel: Bool) {
-      guard recent.seconds > 0 else { return }
-      if clearsLabel { label = "" }
-      Task { await controller.start(seconds: recent.seconds, label: recent.label, byHand: true) }
-    }
-
-    /// Puts a recent on the wheel and in the Label field, without starting it.
-    private func load(_ recent: RecentTimer) {
-      seconds = recent.seconds
-      label = recent.label ?? ""
     }
   }
 

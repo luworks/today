@@ -6,14 +6,14 @@ public enum ChatRouting {
   public enum Intent: Equatable, Sendable { case capture, conversation, unsure }
 
   private static func has(_ text: String, _ pattern: String) -> Bool {
-    text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
+    RegexCache.containsMatch(pattern, in: text, caseInsensitive: true)
   }
 
   /// Use the same polite request boundary for creation and content-generation exclusions.
   private static func requestBody(_ text: String) -> String {
-    text.replacingOccurrences(
-      of: #"^(?:(?:please|can you|could you|would you)\s+)+"#, with: "",
-      options: [.regularExpression, .caseInsensitive])
+    RegexCache.replacingMatches(
+      #"^(?:(?:please|can you|could you|would you)\s+)+"#, in: text, with: "",
+      caseInsensitive: true)
   }
 
   /// An anchored event creation request; never a quoted or reported command.
@@ -72,16 +72,27 @@ public enum ChatRouting {
   private static let chineseTimeToken =
     #"(?:"# + #"每(?:个)?工作日|每(?:个)?周末|"# + CaptureParser.chineseWeeklyDays + "|" + chineseWeekday
     + #"|[明天早上下晚今后中午晨点分半零一二三四五六七八九十两0-9:：\s])"#
+  private static let leadingChineseTimePattern = "^" + chineseTimeToken + #"*(?:的时候)?"#
+  private static let chineseReminderObjectPrefix =
+    #"^(?:(?:一个|一条|个|条)?提醒[，,：:]\s*)?"# + chineseTimeToken + "*"
+  private static let englishRecurrenceLeadPattern =
+    "^(?:" + CaptureParser.englishWeeklyDays
+    + #"|every\s+weekday|weekdays|every\s+weekend|weekends)\s+(?:(?:at\s+)?[0-9]{1,2}(?::[0-9]{2})?\s*(?:am|pm)\s*)?[, ]*"#
+  private static let chineseDirectRequestPattern =
+    #"^(?:(?:请|麻烦|可以|能不能|能|可不可以)(?:你)?(?:帮我)?|帮我)?"#
+    + chineseTimeToken
+    + #"*(?:的时候)?(?:吧)?[，,]?\s*(?:就)?(?:提醒我|提醒一下|提醒(?=\s+\S)|记得|别忘了|帮我记|新建|添加|(?:增加|新增)\s*(?:一?个|一条)?\s*(?:reminder|提醒事项|提醒|待办事项|待办|任务)|加一个|加个)"#
+  private static let chineseTimedClausePattern =
+    #"(?:^|[，,。；;]|然后)\s*"# + chineseTimeToken + #"+(?:的时候)?提醒我"#
 
   /// Inspect the leading action, not action words inside the object of an explicit request.
   private static func isChineseReportedActionQuestion(_ text: String) -> Bool {
-    let body = requestBody(text).replacingOccurrences(
-      of: "^" + chineseTimeToken + #"*(?:的时候)?"#,
-      with: "", options: .regularExpression)
+    guard !text.allSatisfy(\.isASCII) else { return false }
+    let body = RegexCache.replacingMatches(
+      leadingChineseTimePattern, in: requestBody(text), with: "")
     guard
-      let verb = body.range(
-        of: #"^(?:创建|添加|增加|新增|新建|提醒(?:我|一下)?)"#,
-        options: .regularExpression)
+      let verb = RegexCache.firstRange(
+        #"^(?:创建|添加|增加|新增|新建|提醒(?:我|一下)?)"#, in: body)
     else { return false }
     let remainder = String(body[verb.upperBound...])
     // Attributive/past action plus an inquiry, or a completed action being confirmed.
@@ -94,9 +105,8 @@ public enum ChatRouting {
     guard has(remainder, #"(?:了|过)吗[?？]*$"#) else { return false }
     // A check/inquiry verb starts a subordinate question in the requested object. Leading
     // completed actions and relative-clause questions above still describe the reminder itself.
-    let object = remainder.replacingOccurrences(
-      of: #"^(?:(?:一个|一条|个|条)?提醒[，,：:]\s*)?"# + chineseTimeToken + "*",
-      with: "", options: .regularExpression)
+    let object = RegexCache.replacingMatches(
+      chineseReminderObjectPrefix, in: remainder, with: "")
     return !has(object, #"^(?:确认|检查|问|询问|核实|查看|查明|看看)"#)
   }
 
@@ -115,19 +125,18 @@ public enum ChatRouting {
     }
     if isContextQuestion(text) { return .conversation }
     // A complete leading clock phrase may introduce an explicit imperative.
-    let withoutClock = text.replacingOccurrences(
-      of: #"^(?:at\s+)?[0-9]{1,2}(?::[0-9]{2})?\s*(?:am|pm)\s*(?:today|tonight|tomorrow)?[, ]+"#,
-      with: "", options: [.regularExpression, .caseInsensitive])
+    let withoutClock = RegexCache.replacingMatches(
+      #"^(?:at\s+)?[0-9]{1,2}(?::[0-9]{2})?\s*(?:am|pm)\s*(?:today|tonight|tomorrow)?[, ]+"#,
+      in: text, with: "", caseInsensitive: true)
     if withoutClock != text,
       has(requestBody(withoutClock), #"^(?:remind me|set (?:an? |that )?alarm)\b"#),
       intent(withoutClock) == .capture
     {
       return .capture
     }
-    if let prefix = text.range(
-      of:
-        #"^(?:today|tonight|tomorrow)\s+(?:(?:at\s+)?[0-9]{1,2}(?::[0-9]{2})?\s*(?:am|pm)\s*)?[, ]*"#,
-      options: [.regularExpression, .caseInsensitive]),
+    if let prefix = RegexCache.firstRange(
+      #"^(?:today|tonight|tomorrow)\s+(?:(?:at\s+)?[0-9]{1,2}(?::[0-9]{2})?\s*(?:am|pm)\s*)?[, ]*"#,
+      in: text, caseInsensitive: true),
       prefix.upperBound < text.endIndex
     {
       let remainingIntent = intent(String(text[prefix.upperBound...]))
@@ -135,10 +144,8 @@ public enum ChatRouting {
     }
     // Recurrence can lead a direct request, just as "at 5pm" can. Re-route only
     // the remaining imperative; quoted, reported and declined statements keep their guards.
-    if let prefix = text.range(
-      of: "^(?:" + CaptureParser.englishWeeklyDays
-        + #"|every\s+weekday|weekdays|every\s+weekend|weekends)\s+(?:(?:at\s+)?[0-9]{1,2}(?::[0-9]{2})?\s*(?:am|pm)\s*)?[, ]*"#,
-      options: [.regularExpression, .caseInsensitive]),
+    if let prefix = RegexCache.firstRange(
+      englishRecurrenceLeadPattern, in: text, caseInsensitive: true),
       prefix.upperBound < text.endIndex
     {
       let remainingIntent = intent(String(text[prefix.upperBound...]))
@@ -191,15 +198,8 @@ public enum ChatRouting {
       // Dialogue's unanchored matcher also protects editing follow-ups. At this NEW-message
       // boundary require the request itself, rather than a report/question quoting its words.
       if has(requestBody(text), #"^[\p{Han}0-9]"#) {
-        let when = chineseTimeToken
-        let direct =
-          #"^(?:(?:请|麻烦|可以|能不能|能|可不可以)(?:你)?(?:帮我)?|帮我)?"#
-          + when
-          + #"*(?:的时候)?(?:吧)?[，,]?\s*(?:就)?(?:提醒我|提醒一下|提醒(?=\s+\S)|记得|别忘了|帮我记|新建|添加|(?:增加|新增)\s*(?:一?个|一条)?\s*(?:reminder|提醒事项|提醒|待办事项|待办|任务)|加一个|加个)"#
-        // A narrative can end in an explicit timed reminder clause. Its earlier words
-        // need not be a command, but the reminder clause itself must start at a boundary.
-        let timedClause = #"(?:^|[，,。；;]|然后)\s*"# + when + #"+(?:的时候)?提醒我"#
-        return has(requestBody(text), direct) || has(text, timedClause) ? .capture : .conversation
+        return has(requestBody(text), chineseDirectRequestPattern)
+          || has(text, chineseTimedClausePattern) ? .capture : .conversation
       }
       return has(
         requestBody(text),
@@ -283,12 +283,12 @@ public enum ChatRouting {
   ) -> String? {
     guard hasTimeContext else { return nil }
     var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    text = text.replacingOccurrences(of: #"[?？]+$"#, with: "", options: .regularExpression)
-    text = text.replacingOccurrences(
-      of: #"^(?:how about|what about)\s+"#, with: "",
-      options: [.regularExpression, .caseInsensitive])
-    text = text.replacingOccurrences(
-      of: #"(?:[,，]\s*)?(?:可以吗|行吗|好吗)$"#, with: "", options: .regularExpression)
+    text = RegexCache.replacingMatches(#"[?？]+$"#, in: text, with: "")
+    text = RegexCache.replacingMatches(
+      #"^(?:how about|what about)\s+"#, in: text, with: "", caseInsensitive: true)
+    if !text.allSatisfy(\.isASCII) {
+      text = RegexCache.replacingMatches(#"(?:[,，]\s*)?(?:可以吗|行吗|好吗)$"#, in: text, with: "")
+    }
     text = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard Dialogue.isOnlyWhen(text, now: now, calendar: calendar) else { return nil }
     return text

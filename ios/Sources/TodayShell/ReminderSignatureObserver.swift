@@ -1,15 +1,15 @@
 #if os(iOS)
   import One
-  import SwiftUI
   import SwiftData
+  import SwiftUI
 
-  /// Watches every reminder, event and alarm and resyncs notifications, AlarmKit and widgets when one changes.
-  /// It owns the store queries so a save re-renders only this empty view, not the whole shell and the sheet over
-  /// it (a save under Add Alarm made the wheel stutter).
+  /// Watches open reminders, events and alarms and resyncs notifications, AlarmKit and widgets when
+  /// one changes. It owns the store queries so a save re-renders only this empty view, not the whole
+  /// shell and the sheet over it (a save under Add Alarm made the wheel stutter).
   struct ReminderSignatureObserver: View {
     let session: PlannerSession
     @Environment(\.modelContext) private var context
-    @Query private var allTasks: [OneTask]
+    @Query(filter: #Predicate<OneTask> { !$0.isDone }) private var allTasks: [OneTask]
     @Query private var allEvents: [OneEvent]
     @Query private var allAlarms: [OneAlarm]
 
@@ -22,15 +22,14 @@
           allAlarms.forEach { $0.retireIfRung(now: session.runtime.now()) }
           await session.notifications.resync()
           await session.alarms.sync(context)
-          session.widget.update(
-            tasks: allTasks, events: allEvents, alarms: allAlarms, now: session.runtime.now(),
-            calendar: session.runtime.calendar)
+          session.widget.scheduleUpdate()
         }
     }
 
     /// Changes whenever anything that affects reminders changes.
     private var signature: Int {
       var h = Hasher()
+      h.combine(allTasks.count)
       for t in allTasks {
         h.combine(t.title)
         h.combine(t.isDone)
@@ -57,15 +56,6 @@
         h.combine(e.location)
       }
       return h.finalize()
-    }
-
-    /// Rewrites the Lock Screen / Home Screen widget snapshot (skipped when nothing changed).
-    @MainActor static func updateWidgets(session: PlannerSession, context: ModelContext) {
-      session.widget.update(
-        tasks: (try? context.fetch(FetchDescriptor<OneTask>())) ?? [],
-        events: (try? context.fetch(FetchDescriptor<OneEvent>())) ?? [],
-        alarms: (try? context.fetch(FetchDescriptor<OneAlarm>())) ?? [],
-        now: session.runtime.now(), calendar: session.runtime.calendar)
     }
   }
 

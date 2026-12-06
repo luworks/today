@@ -1,11 +1,11 @@
 #if os(iOS)
-  import TodayCore
-  import TodayShared
-  import TodayData
-  import TodayPlatform
   import EventKit
   import EventKitUI
   import SwiftUI
+  import TodayCore
+  import TodayData
+  import TodayPlatform
+  import TodayShared
   import os
 
   /// A read-only event from the system calendar (Apple Calendar, Google, Exchange…).
@@ -160,11 +160,14 @@
   }
 
   private actor CalendarFocusReader {
+    private var store: EKEventStore?
+
     func load(_ records: [FocusRecord]) -> [CalendarFocusImport] {
       guard !Task.isCancelled, EKEventStore.authorizationStatus(for: .event) == .fullAccess else {
         return []
       }
-      let store = EKEventStore()
+      let store = self.store ?? EKEventStore()
+      self.store = store
       var result: [CalendarFocusImport] = []
       for record in records {
         guard !Task.isCancelled, EKEventStore.authorizationStatus(for: .event) == .fullAccess else {
@@ -287,12 +290,23 @@
           forName: .EKEventStoreChanged, object: s, queue: .main
         ) { [weak self] _ in
           Task { @MainActor in
-            guard let self, !self.disposed else { return }
-            self.version += 1
+            self?.scheduleStoreChangeVersionBump()
           }
         })
       return s
     }()
+    @ObservationIgnored private var storeChangeDebounceTask: Task<Void, Never>?
+
+    private func scheduleStoreChangeVersionBump() {
+      guard !disposed else { return }
+      storeChangeDebounceTask?.cancel()
+      storeChangeDebounceTask = Task { @MainActor [weak self] in
+        do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+        guard let self, !self.disposed, !Task.isCancelled else { return }
+        self.storeChangeDebounceTask = nil
+        self.version += 1
+      }
+    }
     private static let enabledKey = "today.calendarSync.enabled"
     private static let hiddenKey = "today.calendarSync.hiddenCalendars"
 
@@ -322,6 +336,7 @@
     @ObservationIgnored private let arguments: [String]
     @ObservationIgnored private let makeStore: () -> EKEventStore
     @ObservationIgnored private let readEvents: ((DateInterval) -> [ExternalEvent])?
+    @ObservationIgnored private let focusReader: CalendarFocusReader
     @ObservationIgnored private let loadFocus:
       @Sendable ([FocusRecord]) async -> [CalendarFocusImport]
     @ObservationIgnored private let authorizationStatus: () -> EKAuthorizationStatus
@@ -334,9 +349,7 @@
       defaults: UserDefaults, runtime: PlannerRuntime, arguments: [String],
       makeStore: @escaping () -> EKEventStore,
       readEvents: ((DateInterval) -> [ExternalEvent])? = nil,
-      loadFocus: @escaping @Sendable ([FocusRecord]) async -> [CalendarFocusImport] = { records in
-        await CalendarFocusReader().load(records)
-      },
+      loadFocus: (@Sendable ([FocusRecord]) async -> [CalendarFocusImport])? = nil,
       authorizationStatus: @escaping () -> EKAuthorizationStatus = {
         EKEventStore.authorizationStatus(for: .event)
       },
@@ -348,7 +361,9 @@
       self.makeStore = makeStore
       self.readEvents = readEvents
       storeReady = readEvents != nil
-      self.loadFocus = loadFocus
+      let reader = CalendarFocusReader()
+      self.focusReader = reader
+      self.loadFocus = loadFocus ?? { records in await reader.load(records) }
       self.authorizationStatus = authorizationStatus
       self.requestFullAccess = requestFullAccess
       enabled =
@@ -364,11 +379,15 @@
       pendingFullAccessGrant = false
       observers.forEach(NotificationCenter.default.removeObserver)
       observers.removeAll()
+      storeChangeDebounceTask?.cancel()
+      storeChangeDebounceTask = nil
       warmTask?.cancel()
       warmTask = nil
       cachedSystemCalendars = nil
       cachedVisibleEKCalendars = nil
       cachedEventRanges.removeAll()
+      cachedEventRangeOrder.removeAll()
+      audienceCache.removeAll()
       nativePresenter.dispose()
     }
 
@@ -445,7 +464,11 @@
     package var eventStore: EKEventStore { store }
 
     /// Tells views to refetch (after Apple's editor saved or deleted something).
-    package func refresh() { version += 1 }
+    package func refresh() {
+      storeChangeDebounceTask?.cancel()
+      storeChangeDebounceTask = nil
+      version += 1
+    }
 
     // MARK: Calendars list
 
@@ -455,6 +478,7 @@
     @ObservationIgnored private var cachedVisibleEKCalendarsVersion = -1
     @ObservationIgnored private var cachedVisibleEKCalendarsHidden: Set<String> = []
     @ObservationIgnored private var cachedEventRanges: [DateInterval: [ExternalEvent]] = [:]
+    @ObservationIgnored private var cachedEventRangeOrder: [DateInterval] = []
     @ObservationIgnored private var cachedEventRangesVersion = -1
     @ObservationIgnored private var cachedEventRangesHidden: Set<String> = []
 
@@ -530,11 +554,23 @@
       }
       if cachedEventRangesVersion != current || cachedEventRangesHidden != hiddenCalendarIDs {
         cachedEventRanges.removeAll(keepingCapacity: true)
+        cachedEventRangeOrder.removeAll(keepingCapacity: true)
         cachedEventRangesVersion = current
         cachedEventRangesHidden = hiddenCalendarIDs
       }
       if let cached = cachedEventRanges[interval] {
         return exclude.isEmpty ? cached : cached.filter { !exclude.contains($0.eventIdentifier) }
+      }
+      if let superset = cachedEventRanges.first(where: {
+        $0.key.start <= interval.start && $0.key.end >= interval.end
+      })?.value {
+        return superset.filter { event in
+          guard exclude.isEmpty || !exclude.contains(event.eventIdentifier) else { return false }
+          if event.start == event.end {
+            return event.start >= interval.start && event.start < interval.end
+          }
+          return event.start < interval.end && event.end > interval.start
+        }
       }
       let visible = visibleCalendars()
       if let visible, visible.isEmpty { return [] }
@@ -567,19 +603,26 @@
             value, identity: identity, canDelete: e.calendar.allowsContentModifications)
           return value
         }
-      if cachedEventRanges.count >= 64 { cachedEventRanges.removeAll(keepingCapacity: true) }
+      if cachedEventRanges.count >= 64 {
+        let evictCount = max(1, cachedEventRangeOrder.count / 2)
+        for oldKey in cachedEventRangeOrder.prefix(evictCount) {
+          cachedEventRanges.removeValue(forKey: oldKey)
+        }
+        cachedEventRangeOrder.removeFirst(evictCount)
+      }
       cachedEventRanges[interval] = fetched
+      cachedEventRangeOrder.append(interval)
       return exclude.isEmpty ? fetched : fetched.filter { !exclude.contains($0.eventIdentifier) }
     }
 
     @ObservationIgnored private let rangeReader = CalendarRangeReader()
 
     /// `events(in:excluding:)` read on a background actor: no travel place and no focus snapshots (the Year view needs
-    /// neither). Fixtures and a store that is still warming up take the main-actor path.
+    /// neither). Injected fixtures take the main-actor path; live reads use the reader's own store without waiting on `storeReady`.
     package func loadEvents(in interval: DateInterval, excluding exclude: Set<String>) async
       -> [ExternalEvent]
     {
-      guard isOn, readEvents == nil, storeReady else {
+      guard isOn, readEvents == nil else {
         return events(in: interval, excluding: exclude)
       }
       let rows = await rangeReader.events(in: interval, hidden: hiddenCalendarIDs)
@@ -592,6 +635,11 @@
       return events(in: interval, excluding: exclude)
     }
 
+    private struct FocusRequestKey: Hashable {
+      let identity: FocusIdentity
+      let localReference: String
+    }
+
     /// Called by the root lifecycle, never by a row/body lookup. Only saved exact anchors are read.
     package func hydrateFocus(_ records: [FocusRecord]) async {
       guard isOn, !Task.isCancelled else { return }
@@ -601,29 +649,55 @@
           && $0.localReference?.hasPrefix("eventkit:") == true
       }
       guard !requested.isEmpty else { return }
-      // A resume can discover a removed event without a version notification. Retire old display data first.
+      let requestedKeys = Set(
+        requested.compactMap { record -> FocusRequestKey? in
+          guard let ref = record.localReference else { return nil }
+          return FocusRequestKey(identity: record.identity, localReference: ref)
+        })
+      let imported = await loadFocus(requested)
+      guard !Task.isCancelled, isOn, version == requestedVersion else { return }
+      if focusSnapshotVersion != version {
+        focusSnapshots.removeAll()
+        focusSnapshotVersion = version
+      }
+      var affectedIDs = Set<String>()
+      for record in requested {
+        guard let ref = record.localReference else { continue }
+        affectedIDs.insert(String(ref.dropFirst("eventkit:".count)))
+      }
+      for row in imported {
+        affectedIDs.insert(row.externalID)
+      }
+      var beforeByID: [String: [FocusSnapshot]] = [:]
+      beforeByID.reserveCapacity(affectedIDs.count)
+      for id in affectedIDs {
+        beforeByID[id] = focusSnapshots[id] ?? []
+      }
+      // Retire stale display data for requested identities before inserting refreshed snapshots.
       for record in requested {
         guard let ref = record.localReference else { continue }
         let id = String(ref.dropFirst("eventkit:".count))
         focusSnapshots[id]?.removeAll { $0.identity == record.identity }
       }
-      focusSnapshotRevision += 1
-      let imported = await loadFocus(requested)
-      guard !Task.isCancelled, isOn, version == requestedVersion else { return }
       for row in imported {
-        guard
-          requested.contains(where: {
-            $0.identity == row.identity && $0.localReference == "eventkit:" + row.externalID
-          }), !hiddenCalendarIDs.contains(row.identity.calendar)
-        else { continue }
+        let key = FocusRequestKey(
+          identity: row.identity, localReference: "eventkit:" + row.externalID)
+        guard requestedKeys.contains(key), !hiddenCalendarIDs.contains(row.identity.calendar) else {
+          continue
+        }
         acceptFocusSnapshot(row.event, identity: row.identity, canDelete: row.canDelete)
       }
-      focusSnapshotRevision += 1
+      let changed = affectedIDs.contains { id in
+        (focusSnapshots[id] ?? []) != (beforeByID[id] ?? [])
+      }
+      if changed {
+        focusSnapshotRevision += 1
+      }
     }
 
     package private(set) var focusSnapshotRevision = 0
 
-    private struct FocusSnapshot {
+    private struct FocusSnapshot: Equatable {
       let event: ExternalEvent
       let identity: FocusIdentity?
       let canDelete: Bool
@@ -1148,12 +1222,24 @@
       return ek.hasRecurrenceRules
     }
 
+    @ObservationIgnored private var audienceCache: [String: (attendees: Int, isOrganizer: Bool)?] =
+      [:]
+    @ObservationIgnored private var audienceCacheVersion = -1
+
     /// Who a change to the system copy of an event reaches: attendee count and whether you organize it. Nil without a system copy.
     package func audience(externalID: String?) -> (attendees: Int, isOrganizer: Bool)? {
-      guard isOn, storeReady, let id = externalID, let ek = store.event(withIdentifier: id) else {
-        return nil
+      let current = version
+      guard isOn, storeReady, let id = externalID else { return nil }
+      if audienceCacheVersion != current {
+        audienceCache.removeAll(keepingCapacity: true)
+        audienceCacheVersion = current
       }
-      return (ek.attendees?.count ?? 0, ek.organizer?.isCurrentUser ?? true)
+      if let cached = audienceCache[id] { return cached }
+      let result: (attendees: Int, isOrganizer: Bool)? = store.event(withIdentifier: id).map { ek in
+        (ek.attendees?.count ?? 0, ek.organizer?.isCurrentUser ?? true)
+      }
+      audienceCache[id] = result
+      return result
     }
     @ObservationIgnored private lazy var nativePresenter = NativeEvents(sync: self)
 
@@ -1218,11 +1304,19 @@
   package final class NativeEvents {
     private unowned let sync: CalendarSync
     private var watchTask: Task<Void, Never>?
+    private var watchObserver: NSObjectProtocol?
     package init(sync: CalendarSync) { self.sync = sync }
     package func dispose() {
+      stopWatching()
+      retainedCoordinator = nil
+    }
+    private func stopWatching() {
       watchTask?.cancel()
       watchTask = nil
-      retainedCoordinator = nil
+      if let watchObserver {
+        NotificationCenter.default.removeObserver(watchObserver)
+        self.watchObserver = nil
+      }
     }
     // Retained because EventKitUI holds its delegate weakly; Delegate holds this owner weakly.
     private var retainedCoordinator: Delegate?
@@ -1262,31 +1356,48 @@
       if let identifier { watch(vc, identifier: identifier, occurrence: start) }
     }
 
+    private func checkEditedEventGone(
+      _ vc: EKEventEditViewController, identifier: String, occurrence: Date
+    ) -> Bool {
+      // Gone: the whole event, or (a repeating/detached one) just the occurrence that was open.
+      let live = sync.eventStore.event(withIdentifier: identifier)
+      let gone =
+        live == nil
+        || ((live?.hasRecurrenceRules == true || live?.isDetached == true)
+          && sync.occurrence(identifier, at: occurrence) == nil)
+      guard gone else { return false }
+      log.info("editor: event is gone, closing")
+      stopWatching()
+      sync.refresh()
+      let completion = retainedCoordinator?.onComplete
+      vc.dismiss(animated: true) { completion?(.deleted) }
+      retainedCoordinator = nil
+      return true
+    }
+
     /// iOS 27's editor deletes the event but may not call its delegate, so it stays on screen and the list keeps the row,
     /// which looks like the delete failed (reproduced in the simulator: the event was gone from the calendar database).
-    /// While the editor is up, check whether the event still exists; once it is gone, close the editor and refresh.
+    /// While the editor is up, react immediately to `.EKEventStoreChanged` with a 2s fallback check.
     private func watch(_ vc: EKEventEditViewController, identifier: String, occurrence: Date) {
-      watchTask?.cancel()
+      stopWatching()
+      watchObserver = NotificationCenter.default.addObserver(
+        forName: .EKEventStoreChanged, object: sync.eventStore, queue: .main
+      ) { [weak self, weak vc] _ in
+        Task { @MainActor in
+          guard let self, let vc, vc.presentingViewController != nil else { return }
+          _ = self.checkEditedEventGone(vc, identifier: identifier, occurrence: occurrence)
+        }
+      }
       watchTask = Task { @MainActor [weak self, weak vc] in
         guard let self else { return }
         while let vc, vc.presentingViewController != nil {
-          do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+          do { try await Task.sleep(for: .seconds(2)) } catch { return }
           guard !Task.isCancelled else { return }
-          // Gone: the whole event, or (a repeating/detached one) just the occurrence that was open.
-          let live = self.sync.eventStore.event(withIdentifier: identifier)
-          let gone =
-            live == nil
-            || ((live?.hasRecurrenceRules == true || live?.isDetached == true)
-              && self.sync.occurrence(identifier, at: occurrence) == nil)
-          if gone {
-            log.info("editor: event is gone, closing")
-            self.sync.refresh()
-            let completion = self.retainedCoordinator?.onComplete
-            vc.dismiss(animated: true) { completion?(.deleted) }
-            self.retainedCoordinator = nil
+          if self.checkEditedEventGone(vc, identifier: identifier, occurrence: occurrence) {
             return
           }
         }
+        self.stopWatching()
         self.sync.refresh()
       }
     }
@@ -1311,8 +1422,7 @@
       /// Swiped down: nothing to save; refetch in case something changed meanwhile.
       func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
         Task { @MainActor in
-          self.owner?.watchTask?.cancel()
-          self.owner?.watchTask = nil
+          self.owner?.stopWatching()
           self.owner?.sync.refresh()
           self.owner?.retainedCoordinator = nil
         }
@@ -1325,8 +1435,7 @@
           "apple editor done: \(action == .deleted ? "deleted" : action == .saved ? "saved" : "cancelled", privacy: .public)"
         )
         Task { @MainActor in
-          self.owner?.watchTask?.cancel()
-          self.owner?.watchTask = nil
+          self.owner?.stopWatching()
           self.owner?.sync.refresh()
           controller.dismiss(animated: true) { self.onComplete?(action) }
           self.owner?.retainedCoordinator = nil

@@ -1,19 +1,20 @@
 #if os(iOS)
-  import TodayPlannerUI
-  import One
-  import TodayCore
-  import TodayShared
-  import TodayData
-  import TodayPlatform
-  import TodayDesignSystem
   import FeatureClock
   import FeatureHealth
-  import SwiftUI
+  import One
   import SwiftData
+  import SwiftUI
+  import TodayCore
+  import TodayData
+  import TodayDesignSystem
+  import TodayPlannerUI
+  import TodayPlatform
+  import TodayShared
 
-  /// Left drawer, like the ChatGPT / Claude iOS apps: most of the screen, with the page peeking out on the right, the list of
-  /// past conversations with the AI (newest first, grouped by day), Search at the top, and New chat and Settings at the bottom.
-  /// Reminders and Clock (Alarms · World Clock · Timer, as a sheet) open from here; Day, Week, Month and Year are on the page's top row.
+  /// Left drawer, like the ChatGPT / Claude iOS apps: most of the screen, with the page peeking out
+  /// on the right, the list of past conversations with the AI (newest first, grouped by day), Search
+  /// at the top, and New chat and Settings at the bottom. Reminders and Clock (Alarms · World Clock
+  /// · Timer, as a sheet) open from here; Day, Week, Month and Year are on the page's top row.
   struct Sidebar: View {
     let drawer: DrawerModel
     let width: CGFloat
@@ -28,13 +29,8 @@
     var close: () -> Void
 
     @Environment(\.modelContext) private var context
-    @Environment(UndoToast.self) private var toast: UndoToast?
-    @Query(sort: \ChatThread.updatedAt, order: .reverse) private var threads: [ChatThread]
     /// Refreshed each time the sidebar opens, so "Today" is right after the app sat open overnight.
     @State private var now = Date.now
-    @State private var showArchived = false
-    @State private var renaming: ChatThread?
-    @State private var renameText = ""
 
     var body: some View {
       VStack(alignment: .leading, spacing: 0) {
@@ -50,11 +46,7 @@
         SidebarRow(icon: "clock.arrow.circlepath", title: "Activity", action: onActivity)
           .accessibilityIdentifier("sidebar.activity")
           .modifier(DrawerDrag(model: drawer, width: width))
-        if threads.isEmpty {
-          emptyState
-        } else {
-          conversationList
-        }
+        SidebarThreadList(drawer: drawer, width: width, now: now, onOpen: onOpen)
         footer
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -63,9 +55,13 @@
       .accessibilityIdentifier("sidebar")
       // On the container itself: a hide applied from outside does not reach an explicit accessibility container.
       .accessibilityHidden(!drawer.isOpen)
-      .onChange(of: drawer.isOpen) { _, open in
-        guard open else { return }
-        now = .now
+      .onChange(of: drawer.isOpen, initial: true) { _, open in
+        if open { now = .now }
+      }
+      .task(id: drawer.isOpen) {
+        guard drawer.isOpen else { return }
+        do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+        guard !Task.isCancelled, drawer.isOpen else { return }
         ChatAutoArchive.run(context)
       }
     }
@@ -95,156 +91,6 @@
       // Fixed-size round buttons, capped like the page's top and bottom bars so they never clip.
       .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
       .modifier(DrawerDrag(model: drawer, width: width))
-    }
-
-    // MARK: Middle: conversations
-
-    private var emptyState: some View {
-      Text("Your conversations with AI will appear here.")
-        .font(.subheadline)
-        .foregroundStyle(.secondary)
-        .multilineTextAlignment(.center)
-        .padding(.horizontal, 40)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .contentShape(Rectangle())
-        .modifier(DrawerDrag(model: drawer, width: width))
-    }
-
-    private var activeThreads: [ChatThread] { threads.filter { !$0.archived } }
-    private var archivedThreads: [ChatThread] { threads.filter(\.archived) }
-
-    private var conversationList: some View {
-      List {
-        ForEach(ConversationHistory.group(activeThreads, date: \.updatedAt, now: now), id: \.bucket)
-        { group in
-          Section {
-            ForEach(group.items) { thread in
-              row(thread)
-            }
-          } header: {
-            sectionHeader(group.bucket.title)
-          }
-          .listSectionSeparator(.hidden)
-        }
-        if !archivedThreads.isEmpty {
-          Section {
-            if showArchived {
-              ForEach(archivedThreads) { thread in
-                row(thread)
-              }
-            }
-          } header: {
-            Button {
-              withAnimation(.snappy) { showArchived.toggle() }
-            } label: {
-              HStack(spacing: 6) {
-                sectionHeader("Archived (\(archivedThreads.count))")
-                Image(systemName: "chevron.right")
-                  .font(.caption2.weight(.semibold))
-                  .foregroundStyle(.secondary)
-                  .rotationEffect(.degrees(showArchived ? 90 : 0))
-                Spacer()
-              }
-              .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Archived, \(archivedThreads.count)")
-            .accessibilityValue(showArchived ? "Expanded" : "Collapsed")
-            .accessibilityIdentifier("conversation.archived")
-          }
-          .listSectionSeparator(.hidden)
-        }
-      }
-      .listStyle(.plain)
-      .scrollContentBackground(.hidden)
-      // No close-drag on the list itself: a right-to-left swipe on a row shows its actions, like every other list.
-      // The sidebar closes from the page strip on the right, the header, the footer or the empty state.
-      // `presenting:` hands the thread to the buttons: the alert clears `renaming` as it closes, which can happen
-      // before Save's action runs.
-      .alert(
-        "Rename Conversation",
-        isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }),
-        presenting: renaming
-      ) { thread in
-        TextField("Title", text: $renameText)
-        Button("Cancel", role: .cancel) {}
-        Button("Save") {
-          let title = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
-          if !title.isEmpty {
-            thread.title = title
-            try? context.save()
-          }
-        }
-      }
-    }
-
-    private func sectionHeader(_ title: String) -> some View {
-      Text(title)
-        .font(.footnote.weight(.semibold))
-        // secondaryLabel, not .secondary: a list header is already dimmed, and .secondary on top read too faint.
-        .foregroundStyle(Color(.secondaryLabel))
-        .textCase(nil)
-    }
-
-    /// Swipe right to left shows Delete and Archive (as on every list), press and hold for Rename / Archive / Delete. Archive and Delete both have Undo.
-    private func row(_ thread: ChatThread) -> some View {
-      ConversationRow(thread: thread, now: now) { onOpen(thread) }
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
-        .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
-        // The same swipe actions as every other list (see `RowAction`): Delete, then Archive, from the trailing edge.
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-          RowAction.delete { delete(thread) }
-          RowAction.archive(thread.archived) { setArchived(thread, !thread.archived) }
-        }
-        .contextMenu {
-          Button {
-            renameText = thread.title
-            renaming = thread
-          } label: {
-            Label("Rename", systemImage: "pencil")
-          }
-          archiveButton(thread)
-          Divider()
-          Button(role: .destructive) {
-            delete(thread)
-          } label: {
-            Label("Delete", systemImage: "trash")
-          }
-        }
-    }
-
-    private func archiveButton(_ thread: ChatThread) -> some View {
-      Button {
-        setArchived(thread, !thread.archived)
-      } label: {
-        if thread.archived {
-          Label("Unarchive", systemImage: "tray.and.arrow.up")
-        } else {
-          Label("Archive", systemImage: "archivebox")
-        }
-      }
-      .tint(.indigo)
-    }
-
-    private func setArchived(_ thread: ChatThread, _ archived: Bool) {
-      withAnimation { thread.archived = archived }
-      try? context.save()
-      toast?.show(archived ? "Archived “\(thread.title)”" : "Unarchived “\(thread.title)”") {
-        withAnimation { thread.archived = !archived }
-        try? context.save()
-      }
-    }
-
-    private func delete(_ thread: ChatThread) {
-      if renaming === thread { renaming = nil }
-      let backup = thread.copy()
-      withAnimation { context.delete(thread) }
-      try? context.save()
-      toast?.show("Deleted “\(backup.title)”") {
-        withAnimation { context.insert(backup) }
-        try? context.save()
-      }
     }
 
     // MARK: Bottom: New chat and Settings
@@ -302,6 +148,242 @@
     }
   }
 
+  /// Value snapshot of grouped conversations so the hidden sidebar never recomputes buckets or
+  /// retains deleted SwiftData objects while chat messages arrive.
+  private struct ThreadItem: Identifiable, Equatable {
+    let id: PersistentIdentifier
+    let title: String
+    let updatedAt: Date
+    let archived: Bool
+  }
+
+  private struct ThreadGroup: Identifiable, Equatable {
+    let bucket: ConversationBucket
+    let items: [ThreadItem]
+    var id: ConversationBucket { bucket }
+  }
+
+  private struct ThreadSnapshot: Equatable {
+    var isEmpty = true
+    var groups: [ThreadGroup] = []
+    var archived: [ThreadItem] = []
+
+    @MainActor
+    static func build(from threads: [ChatThread], now: Date) -> Self {
+      guard !threads.isEmpty else { return ThreadSnapshot() }
+      var active: [ThreadItem] = []
+      var archived: [ThreadItem] = []
+      active.reserveCapacity(threads.count)
+      for thread in threads {
+        let item = ThreadItem(
+          id: thread.persistentModelID, title: thread.title, updatedAt: thread.updatedAt,
+          archived: thread.archived)
+        if thread.archived {
+          archived.append(item)
+        } else {
+          active.append(item)
+        }
+      }
+      let groups = ConversationHistory.group(active, date: \.updatedAt, now: now).map {
+        ThreadGroup(bucket: $0.bucket, items: $0.items)
+      }
+      return ThreadSnapshot(isEmpty: false, groups: groups, archived: archived)
+    }
+  }
+
+  /// Isolates the `ChatThread` query and grouping work so chat updates never re-render `Sidebar`
+  /// chrome or re-bucket conversations while the drawer is closed.
+  private struct SidebarThreadList: View {
+    let drawer: DrawerModel
+    let width: CGFloat
+    let now: Date
+    let onOpen: (ChatThread) -> Void
+
+    @Environment(\.modelContext) private var context
+    @Environment(UndoToast.self) private var toast: UndoToast?
+    @Query(sort: \ChatThread.updatedAt, order: .reverse) private var threads: [ChatThread]
+    @State private var snapshot = ThreadSnapshot()
+    @State private var showArchived = false
+    @State private var renaming: ChatThread?
+    @State private var renameText = ""
+
+    var body: some View {
+      let displayed = drawer.isOpen ? ThreadSnapshot.build(from: threads, now: now) : snapshot
+      Group {
+        if displayed.isEmpty {
+          emptyState
+        } else {
+          conversationList(displayed)
+        }
+      }
+      .onAppear {
+        snapshot = ThreadSnapshot.build(from: threads, now: now)
+      }
+      .onChange(of: drawer.isOpen) { _, open in
+        if !open {
+          snapshot = ThreadSnapshot.build(from: threads, now: now)
+        }
+      }
+    }
+
+    private var emptyState: some View {
+      Text("Your conversations with AI will appear here.")
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 40)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .modifier(DrawerDrag(model: drawer, width: width))
+    }
+
+    private func conversationList(_ displayed: ThreadSnapshot) -> some View {
+      List {
+        ForEach(displayed.groups) { group in
+          Section {
+            ForEach(group.items) { item in
+              row(item)
+            }
+          } header: {
+            sectionHeader(group.bucket.title)
+          }
+          .listSectionSeparator(.hidden)
+        }
+        if !displayed.archived.isEmpty {
+          Section {
+            if showArchived {
+              ForEach(displayed.archived) { item in
+                row(item)
+              }
+            }
+          } header: {
+            Button {
+              withAnimation(.snappy) { showArchived.toggle() }
+            } label: {
+              HStack(spacing: 6) {
+                sectionHeader("Archived (\(displayed.archived.count))")
+                Image(systemName: "chevron.right")
+                  .font(.caption2.weight(.semibold))
+                  .foregroundStyle(.secondary)
+                  .rotationEffect(.degrees(showArchived ? 90 : 0))
+                Spacer()
+              }
+              .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Archived, \(displayed.archived.count)")
+            .accessibilityValue(showArchived ? "Expanded" : "Collapsed")
+            .accessibilityIdentifier("conversation.archived")
+          }
+          .listSectionSeparator(.hidden)
+        }
+      }
+      .listStyle(.plain)
+      .scrollContentBackground(.hidden)
+      // No close-drag on the list itself: a right-to-left swipe on a row shows its actions, like every other list.
+      // The sidebar closes from the page strip on the right, the header, the footer or the empty state.
+      // `presenting:` hands the thread to the buttons: the alert clears `renaming` as it closes, which can happen
+      // before Save's action runs.
+      .alert(
+        "Rename Conversation",
+        isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }),
+        presenting: renaming
+      ) { thread in
+        TextField("Title", text: $renameText)
+        Button("Cancel", role: .cancel) {}
+        Button("Save") {
+          let title = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+          if !title.isEmpty {
+            thread.title = title
+            try? context.save()
+          }
+        }
+      }
+    }
+
+    private func sectionHeader(_ title: String) -> some View {
+      Text(title)
+        .font(.footnote.weight(.semibold))
+        // secondaryLabel, not .secondary: a list header is already dimmed, and .secondary on top read too faint.
+        .foregroundStyle(Color(.secondaryLabel))
+        .textCase(nil)
+    }
+
+    private func thread(for item: ThreadItem) -> ChatThread? {
+      threads.first { $0.persistentModelID == item.id }
+    }
+
+    /// Swipe right to left shows Delete and Archive (as on every list), press and hold for Rename /
+    /// Archive / Delete. Archive and Delete both have Undo.
+    private func row(_ item: ThreadItem) -> some View {
+      ConversationRow(title: item.title, updatedAt: item.updatedAt, now: now) {
+        if let thread = thread(for: item) { onOpen(thread) }
+      }
+      .listRowBackground(Color.clear)
+      .listRowSeparator(.hidden)
+      .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
+      // The same swipe actions as every other list (see `RowAction`): Delete, then Archive, from the trailing edge.
+      .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+        RowAction.delete {
+          if let thread = thread(for: item) { delete(thread) }
+        }
+        RowAction.archive(item.archived) {
+          if let thread = thread(for: item) { setArchived(thread, !thread.archived) }
+        }
+      }
+      .contextMenu {
+        Button {
+          if let thread = thread(for: item) {
+            renameText = thread.title
+            renaming = thread
+          }
+        } label: {
+          Label("Rename", systemImage: "pencil")
+        }
+        archiveButton(item)
+        Divider()
+        Button(role: .destructive) {
+          if let thread = thread(for: item) { delete(thread) }
+        } label: {
+          Label("Delete", systemImage: "trash")
+        }
+      }
+    }
+
+    private func archiveButton(_ item: ThreadItem) -> some View {
+      Button {
+        if let thread = thread(for: item) { setArchived(thread, !thread.archived) }
+      } label: {
+        if item.archived {
+          Label("Unarchive", systemImage: "tray.and.arrow.up")
+        } else {
+          Label("Archive", systemImage: "archivebox")
+        }
+      }
+      .tint(.indigo)
+    }
+
+    private func setArchived(_ thread: ChatThread, _ archived: Bool) {
+      withAnimation { thread.archived = archived }
+      try? context.save()
+      toast?.show(archived ? "Archived “\(thread.title)”" : "Unarchived “\(thread.title)”") {
+        withAnimation { thread.archived = !archived }
+        try? context.save()
+      }
+    }
+
+    private func delete(_ thread: ChatThread) {
+      if renaming === thread { renaming = nil }
+      let backup = thread.copy()
+      withAnimation { context.delete(thread) }
+      try? context.save()
+      toast?.show("Deleted “\(backup.title)”") {
+        withAnimation { context.insert(backup) }
+        try? context.save()
+      }
+    }
+  }
+
   /// A round button face with a hairline border and a soft shadow, as in the ChatGPT drawer.
   private struct SidebarCircle: ViewModifier {
     var size: CGFloat = 44
@@ -318,14 +400,15 @@
 
   private struct ConversationRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
-    let thread: ChatThread
+    let title: String
+    let updatedAt: Date
     let now: Date
     var action: () -> Void
 
     var body: some View {
       // No time on the row: the list is already ordered by time and grouped by day. VoiceOver still reads it.
       Button(action: action) {
-        Text(thread.title)
+        Text(title)
           .font(.body)
           .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
           .multilineTextAlignment(.leading)
@@ -334,8 +417,8 @@
           .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
-      .accessibilityLabel(thread.title)
-      .accessibilityValue(ConversationHistory.timeText(thread.updatedAt, now: now))
+      .accessibilityLabel(title)
+      .accessibilityValue(ConversationHistory.timeText(updatedAt, now: now))
       .accessibilityIdentifier("conversation.row")
     }
   }

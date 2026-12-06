@@ -97,6 +97,46 @@
     }
   }
 
+  @MainActor
+  private enum TimeColumnFormatter {
+    private struct Key: Hashable {
+      let locale: String
+      let calendar: Calendar.Identifier
+      let timeZone: String
+    }
+
+    struct Entry {
+      let formatter: DateFormatter
+      let ref11: String
+      let ref23: String
+    }
+
+    private static var cache: [Key: Entry] = [:]
+
+    static func entry(locale: Locale, calendar: Calendar) -> Entry {
+      let key = Key(
+        locale: locale.identifier, calendar: calendar.identifier,
+        timeZone: calendar.timeZone.identifier)
+      if let cached = cache[key] { return cached }
+      let formatter = DateFormatter()
+      formatter.locale = locale
+      formatter.calendar = calendar
+      formatter.timeZone = calendar.timeZone
+      formatter.dateStyle = .none
+      formatter.timeStyle = .short
+      let base = Date(timeIntervalSinceReferenceDate: 0)
+      let d11 = calendar.date(bySettingHour: 11, minute: 58, second: 0, of: base) ?? base
+      let d23 = calendar.date(bySettingHour: 23, minute: 58, second: 0, of: base) ?? base
+      let entry = Entry(
+        formatter: formatter,
+        ref11: formatter.string(from: d11),
+        ref23: formatter.string(from: d23))
+      if cache.count >= 8 { cache.removeAll(keepingCapacity: true) }
+      cache[key] = entry
+      return entry
+    }
+  }
+
   package struct TimeColumn: View {
     package init(date: Date, compact: Bool = false, tint: Color? = nil) {
       self.date = date
@@ -110,13 +150,6 @@
     @Environment(\.agendaTimeEdit) private var edit
     @Environment(\.agendaDragTime) private var dragTime
     private var secondaryTime = AgendaSecondaryTime()
-    private func label(_ value: Date) -> Text {
-      Text(
-        value.formatted(
-          Date.FormatStyle(
-            date: .omitted, time: .shortened, locale: presentation.locale,
-            calendar: presentation.calendar, timeZone: presentation.calendar.timeZone)))
-    }
 
     package var body: some View {
       // An overlay, so the 44pt target leaves the row's height alone.
@@ -143,25 +176,23 @@
     }
 
     private var column: some View {
-      ZStack(alignment: .leading) {
+      let entry = TimeColumnFormatter.entry(
+        locale: presentation.locale, calendar: presentation.calendar)
+      return ZStack(alignment: .leading) {
         if compact {
           // Reserve the same two-digit hour and AM/PM width in every Today row.
           // Hidden references size the localized column without truncating large text.
-          ForEach([11, 23], id: \.self) { hour in
-            label(
-              presentation.calendar.date(bySettingHour: hour, minute: 58, second: 0, of: date)
-                ?? date
-            ).hidden()
-          }
+          Text(verbatim: entry.ref11).hidden()
+          Text(verbatim: entry.ref23).hidden()
         }
         if let dragTime {
-          label(dragTime)
+          Text(verbatim: entry.formatter.string(from: dragTime))
             .foregroundStyle(.white)
             .contentTransition(.numericText())
             .background(
               Capsule().fill(Color.accentColor).padding(.horizontal, -5).padding(.vertical, -2))
         } else {
-          label(date)
+          Text(verbatim: entry.formatter.string(from: date))
         }
       }
       .font(AgendaRowStyle.detail.monospacedDigit())
@@ -169,6 +200,116 @@
       .lineLimit(1)
       .fixedSize()
       .frame(minWidth: compact ? AgendaRowStyle.timeWidth : 58, alignment: .leading)
+    }
+  }
+
+  /// Places a title and detail side-by-side when both fit on one line, or stacked vertically.
+  /// Unlike `ViewThatFits`, this keeps a single child view tree.
+  private struct TitleDetailFitLayout: Layout {
+    let horizontalSpacing: CGFloat
+    let verticalSpacing: CGFloat
+
+    struct Cache {
+      var ideal0: ViewDimensions?
+      var ideal1: ViewDimensions?
+    }
+
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+      cache.ideal0 = nil
+      cache.ideal1 = nil
+    }
+
+    private func idealDimensions(subviews: Subviews, cache: inout Cache) -> (
+      ViewDimensions, ViewDimensions
+    ) {
+      let d0 = cache.ideal0 ?? subviews[0].dimensions(in: .unspecified)
+      let d1 = cache.ideal1 ?? subviews[1].dimensions(in: .unspecified)
+      cache.ideal0 = d0
+      cache.ideal1 = d1
+      return (d0, d1)
+    }
+
+    private func fitsHorizontally(
+      proposedWidth: CGFloat?, d0: ViewDimensions, d1: ViewDimensions
+    ) -> Bool {
+      guard let proposedWidth else { return true }
+      return d0.width + horizontalSpacing + d1.width <= proposedWidth
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize
+    {
+      guard !subviews.isEmpty else { return .zero }
+      guard subviews.count >= 2 else { return subviews[0].sizeThatFits(proposal) }
+      let (d0, d1) = idealDimensions(subviews: subviews, cache: &cache)
+      if fitsHorizontally(proposedWidth: proposal.width, d0: d0, d1: d1) {
+        let baseline = max(d0[.firstTextBaseline], d1[.firstTextBaseline])
+        let y0 = baseline - d0[.firstTextBaseline]
+        let y1 = baseline - d1[.firstTextBaseline]
+        return CGSize(
+          width: d0.width + horizontalSpacing + d1.width,
+          height: max(y0 + d0.height, y1 + d1.height))
+      }
+      let childProposal = ProposedViewSize(width: proposal.width, height: nil)
+      let s0 = subviews[0].sizeThatFits(childProposal)
+      let s1 = subviews[1].sizeThatFits(childProposal)
+      return CGSize(width: max(s0.width, s1.width), height: s0.height + verticalSpacing + s1.height)
+    }
+
+    func placeSubviews(
+      in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache
+    ) {
+      guard !subviews.isEmpty else { return }
+      guard subviews.count >= 2 else {
+        subviews[0].place(at: bounds.origin, anchor: .topLeading, proposal: proposal)
+        return
+      }
+      let (d0, d1) = idealDimensions(subviews: subviews, cache: &cache)
+      if fitsHorizontally(proposedWidth: proposal.width ?? bounds.width, d0: d0, d1: d1) {
+        let baseline = max(d0[.firstTextBaseline], d1[.firstTextBaseline])
+        let y0 = baseline - d0[.firstTextBaseline]
+        let y1 = baseline - d1[.firstTextBaseline]
+        subviews[0].place(
+          at: CGPoint(x: bounds.minX, y: bounds.minY + y0), anchor: .topLeading,
+          proposal: ProposedViewSize(width: d0.width, height: d0.height))
+        subviews[1].place(
+          at: CGPoint(x: bounds.minX + d0.width + horizontalSpacing, y: bounds.minY + y1),
+          anchor: .topLeading,
+          proposal: ProposedViewSize(width: d1.width, height: d1.height))
+      } else {
+        let childProposal = ProposedViewSize(width: bounds.width, height: nil)
+        let s0 = subviews[0].sizeThatFits(childProposal)
+        subviews[0].place(at: bounds.origin, anchor: .topLeading, proposal: childProposal)
+        subviews[1].place(
+          at: CGPoint(x: bounds.minX, y: bounds.minY + s0.height + verticalSpacing),
+          anchor: .topLeading, proposal: childProposal)
+      }
+    }
+
+    func explicitAlignment(
+      of guide: VerticalAlignment, in bounds: CGRect, proposal: ProposedViewSize,
+      subviews: Subviews, cache: inout Cache
+    ) -> CGFloat? {
+      guard guide == .firstTextBaseline || guide == .lastTextBaseline, !subviews.isEmpty else {
+        return nil
+      }
+      guard subviews.count >= 2 else {
+        return bounds.minY + subviews[0].dimensions(in: proposal)[guide]
+      }
+      let (d0, d1) = idealDimensions(subviews: subviews, cache: &cache)
+      if fitsHorizontally(proposedWidth: proposal.width ?? bounds.width, d0: d0, d1: d1) {
+        let baseline = max(d0[.firstTextBaseline], d1[.firstTextBaseline])
+        if guide == .firstTextBaseline { return bounds.minY + baseline }
+        let y0 = baseline - d0[.firstTextBaseline]
+        let y1 = baseline - d1[.firstTextBaseline]
+        return bounds.minY + max(y0 + d0[.lastTextBaseline], y1 + d1[.lastTextBaseline])
+      }
+      let childProposal = ProposedViewSize(width: bounds.width, height: nil)
+      let c0 = subviews[0].dimensions(in: childProposal)
+      if guide == .firstTextBaseline { return bounds.minY + c0[.firstTextBaseline] }
+      let c1 = subviews[1].dimensions(in: childProposal)
+      return bounds.minY + c0.height + verticalSpacing + c1[.lastTextBaseline]
     }
   }
 
@@ -202,15 +343,9 @@
           title.lineLimit(2).fixedSize(horizontal: false, vertical: true)
         }
       } else if hasDetail {
-        ViewThatFits(in: .horizontal) {
-          HStack(alignment: .firstTextBaseline, spacing: 8) {
-            title.lineLimit(1)
-            detail.lineLimit(1)
-          }
-          VStack(alignment: .leading, spacing: 1) {
-            title.lineLimit(1)
-            detail.lineLimit(1)
-          }
+        TitleDetailFitLayout(horizontalSpacing: 8, verticalSpacing: 1) {
+          title.lineLimit(1)
+          detail.lineLimit(1)
         }
       } else {
         title.lineLimit(2)
@@ -252,10 +387,8 @@
     package init(date: Date) { self.date = date }
 
     private var time: String {
-      date.formatted(
-        Date.FormatStyle(
-          date: .omitted, time: .shortened, locale: presentation.locale,
-          calendar: presentation.calendar, timeZone: presentation.calendar.timeZone))
+      TimeColumnFormatter.entry(locale: presentation.locale, calendar: presentation.calendar)
+        .formatter.string(from: date)
     }
 
     package var body: some View {

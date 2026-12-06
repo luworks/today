@@ -9,7 +9,7 @@ public enum RecoveryArchive {
     case unsupportedVersion, corrupt, accountMismatch, localDataExists, unavailable, sqlite
   }
 
-  public struct Manifest: Codable, Equatable {
+  public struct Manifest: Codable, Equatable, Sendable {
     public let version: Int
     public let account: String
     public let generation: UUID
@@ -22,7 +22,7 @@ public enum RecoveryArchive {
     var files: [String: Data]
   }
 
-  public struct Validated {
+  public struct Validated: Sendable {
     public let manifest: Manifest
     public let files: [String: Data]
   }
@@ -34,13 +34,22 @@ public enum RecoveryArchive {
   /// Single immutable object: readers never observe a manifest from another generation.
   public static func encode(files: [String: Data], account: String, now: Date = .now) throws -> Data
   {
+    try encodeValidated(files: files, account: account, now: now).data
+  }
+
+  /// Encodes and returns both the serialized bytes and the already-validated archive so callers
+  /// avoid re-decoding and re-hashing data they just constructed in memory.
+  public static func encodeValidated(
+    files: [String: Data], account: String, now: Date = .now
+  ) throws -> (data: Data, validated: Validated) {
     guard !account.isEmpty, !files.isEmpty,
       files.keys.allSatisfy({ !$0.isEmpty && !$0.contains("/") && !$0.contains("..") })
     else { throw Failure.corrupt }
     let manifest = Manifest(
       version: 1, account: account, generation: UUID(), created: now,
       hashes: files.mapValues(digest))
-    return try JSONEncoder().encode(Envelope(manifest: manifest, files: files))
+    let data = try JSONEncoder().encode(Envelope(manifest: manifest, files: files))
+    return (data, Validated(manifest: manifest, files: files))
   }
 
   public static func validate(_ data: Data, account: String) throws -> Validated {
@@ -48,8 +57,9 @@ public enum RecoveryArchive {
     guard envelope.manifest.version == 1 else { throw Failure.unsupportedVersion }
     guard envelope.manifest.account == account else { throw Failure.accountMismatch }
     guard !envelope.files.isEmpty,
-      envelope.manifest.hashes == envelope.files.mapValues(digest),
-      envelope.files.keys.allSatisfy({ !$0.isEmpty && !$0.contains("/") && !$0.contains("..") })
+      envelope.files.count == envelope.manifest.hashes.count,
+      envelope.files.keys.allSatisfy({ !$0.isEmpty && !$0.contains("/") && !$0.contains("..") }),
+      envelope.manifest.hashes == envelope.files.mapValues(digest)
     else { throw Failure.corrupt }
     return Validated(manifest: envelope.manifest, files: envelope.files)
   }
@@ -63,7 +73,7 @@ public enum RecoveryArchive {
     try fm.createDirectory(at: staging, withIntermediateDirectories: true)
     defer { try? fm.removeItem(at: staging) }
     for (name, data) in archive.files {
-      try data.write(to: staging.appendingPathComponent(name), options: .atomic)
+      try data.write(to: staging.appendingPathComponent(name))
     }
     try fm.moveItem(at: staging, to: destination)
   }

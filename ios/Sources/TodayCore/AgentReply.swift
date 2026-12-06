@@ -7,14 +7,18 @@ import Foundation
 /// language of the user's message.
 public enum AgentReply {
   public static func isChinese(_ text: String) -> Bool {
-    text.range(of: #"\p{Han}"#, options: .regularExpression) != nil
+    guard !text.allSatisfy(\.isASCII) else { return false }
+    return RegexCache.containsMatch(#"\p{Han}"#, in: text)
   }
 
-  private static let claims: [String] = [
+  private static let englishClaims: [String] = [
     // English: "I've added", "has been moved", "Done!", "successfully scheduled" …
     #"(?i)\b(i'?ve|i have|i|we'?ve|has been|have been|was|were|is now|are now|successfully|all set,? i)\s+(just\s+)?(added|created|moved|deleted|removed|scheduled|rescheduled|set|updated|changed|completed|cancell?ed|saved|marked)\b"#,
     #"(?i)^\s*(done|all done|all set)\b"#,
     #"(?i)\b(it'?s|they'?re|that'?s)\s+(been\s+)?(added|moved|deleted|removed|scheduled|done|saved|set)\b"#,
+  ]
+
+  private static let chineseClaims: [String] = [
     // Chinese: "已添加", "已经帮你改到", "设置好了", "搞定" …
     #"已(经)?(为你|帮你|给你|替你)?(添加|加上|加好|新建|创建|建好|设置|设好|设定|移动|挪|改|修改|更新|删除|删掉|取消|标记|标为|保存|记下|提醒你)"#,
     #"(添加|设置|设|改|删|建|安排|加)(好|完)了"#,
@@ -24,7 +28,9 @@ public enum AgentReply {
 
   /// Whether the text claims a write happened.
   public static func claimsDone(_ text: String) -> Bool {
-    claims.contains { text.range(of: $0, options: .regularExpression) != nil }
+    if englishClaims.contains(where: { RegexCache.containsMatch($0, in: text) }) { return true }
+    guard !text.allSatisfy(\.isASCII) else { return false }
+    return chineseClaims.contains(where: { RegexCache.containsMatch($0, in: text) })
   }
 
   /// The reply to show: the model's own words unless they claim a write, or there are none.

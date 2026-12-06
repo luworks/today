@@ -39,6 +39,7 @@
     public var isAvailable: Bool { configuration() != nil }
 
     private static let log = Logger(subsystem: "com.luworks.today", category: "Agent")
+    private static let encoder = OSAllocatedUnfairLock(uncheckedState: JSONEncoder())
     private static let session: URLSession = {
       let config = URLSessionConfiguration.ephemeral
       config.urlCache = nil
@@ -81,9 +82,9 @@
             http.setValue("Today-iOS/1.0", forHTTPHeaderField: "User-Agent")
             http.setValue("agent", forHTTPHeaderField: "X-Today-Stage")
             http.setValue("Bearer \(configuration.bearer)", forHTTPHeaderField: "Authorization")
-            http.httpBody = try JSONEncoder().encode(
-              Body(input: request.input, tools_version: request.toolsVersion, run_id: request.runID)
-            )
+            let body = Body(
+              input: request.input, tools_version: request.toolsVersion, run_id: request.runID)
+            http.httpBody = try Self.encoder.withLockUnchecked { try $0.encode(body) }
             guard (http.httpBody?.count ?? 0) <= 250_000 else {
               throw ModelClientError.rejected("request_too_large")
             }
@@ -106,10 +107,10 @@
             var decoder = LunaStreamDecoder()
             for try await line in bytes.lines {
               try Task.checkCancellation()
-              var events = try decoder.feed(line: line)
               // `lines` drops blank separators; every Responses event is one `data:` line.
-              if line.hasPrefix("data:") { events += try decoder.feed(line: "") }
-              for event in events { continuation.yield(event) }
+              guard line.hasPrefix("data:") else { continue }
+              _ = try decoder.feed(line: line)
+              for event in try decoder.feed(line: "") { continuation.yield(event) }
               if decoder.finished { break }
             }
             for event in try decoder.finish() { continuation.yield(event) }

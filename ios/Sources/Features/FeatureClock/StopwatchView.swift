@@ -205,24 +205,73 @@
     // MARK: Laps
 
     private var laps: some View {
-      ScrollView {
+      let stats = LapStats(laps: state.laps)
+      return ScrollView {
         LazyVStack(spacing: 0) {
           if state.hasTime {
             LapSeparator()
             TimelineView(.animation(paused: !state.isRunning)) { context in
-              LapRow(
-                number: state.laps.count + 1,
-                time: state.currentLap(at: model.date(at: context.date)), mark: nil)
+              let currentLap = max(0, state.elapsed(at: model.date(at: context.date)) - stats.sum)
+              LapRow(number: state.laps.count + 1, time: currentLap, mark: nil)
             }
             LapSeparator()
           }
           ForEach(Array(state.laps.indices.reversed()), id: \.self) { i in
-            LapRow(number: i + 1, time: state.laps[i], mark: state.mark(forLap: i))
+            LapRow(number: i + 1, time: state.laps[i], mark: stats.mark(forLap: i))
             LapSeparator()
           }
         }
       }
       .scrollBounceBehavior(.basedOnSize)
+    }
+  }
+
+  /// Single-pass O(L) lap sum and fastest/slowest indices, avoiding per-frame sums and per-row `Set(laps)` allocations.
+  private struct LapStats {
+    let sum: TimeInterval
+    let bestLapIndex: Int?
+    let worstLapIndex: Int?
+
+    init(laps: [TimeInterval]) {
+      var total: TimeInterval = 0
+      guard laps.count >= 2 else {
+        for lap in laps { total += lap }
+        sum = total
+        bestLapIndex = nil
+        worstLapIndex = nil
+        return
+      }
+      var minVal = laps[0]
+      var maxVal = laps[0]
+      var minIdx = 0
+      var maxIdx = 0
+      total = laps[0]
+      for i in 1..<laps.count {
+        let value = laps[i]
+        total += value
+        if value < minVal {
+          minVal = value
+          minIdx = i
+        }
+        if value > maxVal {
+          maxVal = value
+          maxIdx = i
+        }
+      }
+      sum = total
+      if minVal < maxVal {
+        bestLapIndex = minIdx
+        worstLapIndex = maxIdx
+      } else {
+        bestLapIndex = nil
+        worstLapIndex = nil
+      }
+    }
+
+    func mark(forLap index: Int) -> LapMark? {
+      if index == bestLapIndex { return .fastest }
+      if index == worstLapIndex { return .slowest }
+      return nil
     }
   }
 
@@ -432,19 +481,25 @@
       .accessibilityLabel(title)
     }
 
+    private static let startText = adaptive(light: (0.10, 0.60, 0.25), dark: (103, 206, 103))
+    private static let stopText = adaptive(light: (0.86, 0.15, 0.12), dark: (255, 105, 97))
+    private static let neutralFill = adaptive(light: (229, 229, 234), dark: (51, 51, 51))
+    private static let startFill = adaptive(light: (219, 242, 223), dark: (18, 41, 20))
+    private static let stopFill = adaptive(light: (252, 224, 222), dark: (52, 18, 16))
+
     private var text: Color {
       switch kind {
       case .neutral: .primary
-      case .start: Self.adaptive(light: (0.10, 0.60, 0.25), dark: (103, 206, 103))
-      case .stop: Self.adaptive(light: (0.86, 0.15, 0.12), dark: (255, 105, 97))
+      case .start: Self.startText
+      case .stop: Self.stopText
       }
     }
 
     private var fill: Color {
       switch kind {
-      case .neutral: Self.adaptive(light: (229, 229, 234), dark: (51, 51, 51))
-      case .start: Self.adaptive(light: (219, 242, 223), dark: (18, 41, 20))
-      case .stop: Self.adaptive(light: (252, 224, 222), dark: (52, 18, 16))
+      case .neutral: Self.neutralFill
+      case .start: Self.startFill
+      case .stop: Self.stopFill
       }
     }
 

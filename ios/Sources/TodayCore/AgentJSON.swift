@@ -71,9 +71,98 @@ public enum JSONValue: Equatable, Hashable, Sendable, Codable {
     return (try? encoder.encode(self)).flatMap { String(data: $0, encoding: .utf8) } ?? "null"
   }
 
+  /// Zero-allocation UTF-8 byte count matching compact JSON serialization size.
+  public var utf8ByteCount: Int {
+    switch self {
+    case .null: return 4
+    case .bool(let b): return b ? 4 : 5
+    case .number(let n):
+      if n.rounded() == n, abs(n) < 9e15 {
+        return Self.intUTF8ByteCount(Int64(n))
+      }
+      return String(n).utf8.count
+    case .string(let s):
+      return Self.quotedUTF8ByteCount(s)
+    case .array(let a):
+      if a.isEmpty { return 2 }
+      var total = 2 + (a.count - 1)
+      for element in a { total += element.utf8ByteCount }
+      return total
+    case .object(let o):
+      if o.isEmpty { return 2 }
+      var total = 2 + (o.count - 1)
+      for (key, value) in o {
+        total += Self.quotedUTF8ByteCount(key) + 1 + value.utf8ByteCount
+      }
+      return total
+    }
+  }
+
+  private static func intUTF8ByteCount(_ value: Int64) -> Int {
+    if value == 0 { return 1 }
+    var count = value < 0 ? 1 : 0
+    var n = value.magnitude
+    while n > 0 {
+      n /= 10
+      count += 1
+    }
+    return count
+  }
+
+  private static func quotedUTF8ByteCount(_ s: String) -> Int {
+    var total = 2 + s.utf8.count
+    for byte in s.utf8 {
+      switch byte {
+      case 0x22, 0x5C, 0x08, 0x0C, 0x0A, 0x0D, 0x09:
+        total += 1
+      case 0x00..<0x20:
+        total += 5
+      default:
+        break
+      }
+    }
+    return total
+  }
+
+  public static func parse(_ data: Data) -> JSONValue? {
+    guard !data.isEmpty,
+      let raw = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+    else { return nil }
+    return fromFoundation(raw)
+  }
+
   public static func parse(_ text: String) -> JSONValue? {
     guard let data = text.data(using: .utf8) else { return nil }
-    return try? JSONDecoder().decode(JSONValue.self, from: data)
+    return parse(data)
+  }
+
+  static func fromFoundation(_ raw: Any) -> JSONValue? {
+    if raw is NSNull { return .null }
+    if let number = raw as? NSNumber {
+      if CFGetTypeID(number) == CFBooleanGetTypeID() {
+        return .bool(number.boolValue)
+      }
+      return .number(number.doubleValue)
+    }
+    if let string = raw as? String { return .string(string) }
+    if let array = raw as? [Any] {
+      var out: [JSONValue] = []
+      out.reserveCapacity(array.count)
+      for element in array {
+        guard let converted = fromFoundation(element) else { return nil }
+        out.append(converted)
+      }
+      return .array(out)
+    }
+    if let dict = raw as? [String: Any] {
+      var out: [String: JSONValue] = Dictionary(minimumCapacity: dict.count)
+      for (key, value) in dict {
+        guard let converted = fromFoundation(value) else { return nil }
+        out[key] = converted
+      }
+      return .object(out)
+    }
+    return nil
   }
 }
 

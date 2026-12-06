@@ -39,17 +39,21 @@ public enum CaptureLeadIn {
     #"^(?:please\s+|pls\s+)?remind\s+me\s*[:：,，]\s*"#,
   ]
 
+  private static let trimChars = CharacterSet(charactersIn: " \t\n,，。.、:：!！")
+  private static let particlePrefix = #"^\s*(?:吧|呀|啊|啦|哦|哈)[，,：:]\s*"#
+
   /// `title` without its lead-in, or nil when it has none (or nothing would be left).
   public static func strip(_ title: String) -> String? {
     let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
     for pattern in patterns {
-      guard let r = t.range(of: pattern, options: [.regularExpression, .caseInsensitive]),
+      guard let r = RegexCache.firstRange(pattern, in: t, caseInsensitive: true),
         r.lowerBound == t.startIndex, !r.isEmpty
       else { continue }
-      let rest = t[r.upperBound...].replacingOccurrences(
-        of: #"^\s*(?:吧|呀|啊|啦|哦|哈)[，,：:]\s*"#, with: "", options: .regularExpression
-      ).trimmingCharacters(
-        in: CharacterSet(charactersIn: " \t\n,，。.、:：!！"))
+      let suffix = String(t[r.upperBound...])
+      let cleaned =
+        suffix.allSatisfy(\.isASCII)
+        ? suffix : RegexCache.replacingMatches(particlePrefix, in: suffix, with: "")
+      let rest = cleaned.trimmingCharacters(in: trimChars)
       guard !rest.isEmpty else { return nil }
       return rest
     }

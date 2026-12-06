@@ -81,6 +81,8 @@
     }
 
     package var body: some View {
+      let summary = capture.summary(
+        now: presentation.now, calendar: presentation.calendar, locale: presentation.locale)
       VStack(alignment: .leading, spacing: 8) {
         Label(capture.kindLabel, systemImage: "sparkles")
           .font(.caption)
@@ -108,7 +110,7 @@
           }
         ).font(.headline)
         CaptureTimeButton(
-          capture: $capture, status: status, canEdit: canEditTime, onOpen: onOpen
+          capture: $capture, status: status, canEdit: canEditTime, summary: summary, onOpen: onOpen
         ).font(.subheadline)
         if let notes = capture.notes, !notes.isEmpty {
           Text(notes).font(.callout).foregroundStyle(.secondary).accessibilityIdentifier(
@@ -148,15 +150,15 @@
       .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 16))
       .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.secondary.opacity(0.25)))
       .opacity(status == .dropped ? 0.55 : 1)
-      .modifier(DecidedCardLabel(status: status, capture: capture))
+      .modifier(DecidedCardLabel(status: status, title: capture.title, summary: summary))
     }
   }
 
   /// A decided card reads as one thing to VoiceOver ("Added: Call Alex, Tomorrow 15:00 · alerts you") with its buttons inside.
   private struct DecidedCardLabel: ViewModifier {
-    @Environment(PlannerPresentation.self) private var presentation
     let status: CardStatus
-    let capture: Capture
+    let title: String
+    let summary: String
 
     func body(content: Content) -> some View {
       if status == .open {
@@ -164,10 +166,7 @@
       } else {
         content
           .accessibilityElement(children: .contain)
-          .accessibilityLabel(
-            status.accessibilityLabel(
-              for: capture, now: presentation.now, calendar: presentation.calendar,
-              locale: presentation.locale))
+          .accessibilityLabel("\(status.footerTitle): \(title), \(summary)")
       }
     }
   }
@@ -178,21 +177,25 @@
     @State private var editor = false
     private let status: CardStatus
     private let canEdit: Bool
+    private let precomputedSummary: String?
     private let onOpen: () -> Void
 
     package init(
       capture: Binding<Capture>, status: CardStatus, canEdit: Bool = true,
-      onOpen: @escaping () -> Void
+      summary: String? = nil, onOpen: @escaping () -> Void
     ) {
       _capture = capture
       self.status = status
       self.canEdit = canEdit
+      precomputedSummary = summary
       self.onOpen = onOpen
     }
 
     package var body: some View {
-      let summary = capture.summary(
-        now: presentation.now, calendar: presentation.calendar, locale: presentation.locale)
+      let summary =
+        precomputedSummary
+        ?? capture.summary(
+          now: presentation.now, calendar: presentation.calendar, locale: presentation.locale)
       if canEdit && (status == .open || (status == .added && capture.kind == .task)) {
         Button {
           if status == .open { editor = true } else { onOpen() }

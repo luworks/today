@@ -1,22 +1,22 @@
 #if os(iOS)
-  import One
-  import FeatureToday
-  import FeatureCalendar
-  import FeatureReminders
   import FeatureActivity
-  import FeatureSearch
-  import FeatureSettings
   import FeatureAsk
-  import TodayPlannerUI
-  import TodayCore
-  import TodayShared
-  import TodayData
-  import TodayPlatform
-  import TodayDesignSystem
+  import FeatureCalendar
   import FeatureClock
   import FeatureHealth
-  import SwiftUI
+  import FeatureReminders
+  import FeatureSearch
+  import FeatureSettings
+  import FeatureToday
+  import One
   import SwiftData
+  import SwiftUI
+  import TodayCore
+  import TodayData
+  import TodayDesignSystem
+  import TodayPlannerUI
+  import TodayPlatform
+  import TodayShared
 
   enum TodayLens: String, CaseIterable, Identifiable {
     case day, week, month, year, lists
@@ -99,7 +99,9 @@
     @State private var clockSection: ClockSection
     @State private var showsClock = false
     // The lens and the Clock section survive a restart (not in UI tests, which always start the same way).
-    private static let lensKey = "today.last.lens", clockSectionKey = "today.last.clockSection"
+    private static let lensKey = "today.last.lens"
+    private static let clockSectionKey = "today.last.clockSection"
+    private static let lastActivityPruneDayKey = "today.activity.lastPruneDay"
     private static func restored<T: RawRepresentable>(
       _: T.Type, key: String, defaults: UserDefaults, arguments: [String]
     ) -> T? where T.RawValue == String {
@@ -112,10 +114,9 @@
     @State private var todayNowRequest = false
     @State private var todayDay: Date
     @State private var todayReferenceNow: Date
-    /// The full-screen Chat page. A fresh one is built hidden ahead of time (after launch and after each Close), so a
-    /// tap on the bottom field only reveals it; nil until the first one is built.
-    @State private var ask: AskRoute?
-    @State private var askVisible = false
+    /// Isolated overlay state for the full-screen Chat page so opening, closing or prebuilding Chat
+    /// never re-evaluates `HomeView.body` or any underlying lens.
+    @State private var askOverlay = AskOverlayModel()
     @State private var pullWelcomes = 0
     @State private var showsSearch = false
     @State private var newItem: NewItem?
@@ -123,6 +124,11 @@
     @State private var showsActivity = false
     /// The left drawer (conversation history). See `Drawer.swift` for how the drag works.
     @State private var drawer = DrawerModel()
+    /// Preserved across lens switches (Day ↔ Week ↔ Month ↔ Year ↔ Reminders).
+    @State private var yearMarks = YearMarksCache()
+    @State private var monthMarks = MonthMarksCache()
+    /// Deduplicates cold-launch `bootstrap()` against the initial `.inactive -> .active` transition.
+    @State private var didCompleteInitialActivation = false
     /// A list screen is pushed inside Reminders; its back swipe owns the left edge.
     @State private var remindersPushed = false
     @State private var toast = UndoToast()
@@ -144,106 +150,56 @@
         let full = geo.size.width
         let width = full * DrawerLayout.widthFraction
         ZStack(alignment: .leading) {
-          if drawer.isBuilt {
-            Sidebar(
-              drawer: drawer, width: width,
-              onNewChat: { openAsk(nil, fromSidebar: true) },
-              onOpen: { openAsk($0, fromSidebar: true) },
-              onSearch: {
-                PerformanceTrace.shared.beginPage("search")
-                showsSearch = true
-              },
-              onReminders: {
-                select(.lists)
-                drawer.set(open: false)
-              },
-              onClock: { openClock(clockSection) },
-              onSettings: {
-                PerformanceTrace.shared.beginPage("settings")
-                showsSettings = true
-              },
-              onActivity: {
-                PerformanceTrace.shared.beginPage("activity")
-                showsActivity = true
-              },
-              close: { drawer.set(open: false) }
-            )
-            .frame(width: width)
-            .accessibilityHidden(askVisible)
-            .modifier(DrawerSidebarSlide(model: drawer, width: width))
-          }
+          DrawerSidebarHost(
+            drawer: drawer, askOverlay: askOverlay, width: width,
+            onNewChat: { openAsk(nil, fromSidebar: true) },
+            onOpen: { openAsk($0, fromSidebar: true) },
+            onSearch: {
+              PerformanceTrace.shared.beginPage("search")
+              showsSearch = true
+            },
+            onReminders: {
+              select(.lists)
+              drawer.set(open: false)
+            },
+            onClock: { openClock(clockSection) },
+            onSettings: {
+              PerformanceTrace.shared.beginPage("settings")
+              showsSettings = true
+            },
+            onActivity: {
+              PerformanceTrace.shared.beginPage("activity")
+              showsActivity = true
+            }
+          )
 
           main
-            .accessibilityHidden(askVisible)
-            .ignoresSafeArea(.keyboard, edges: askVisible ? .bottom : [])
+            .modifier(AskBackdropBehavior(model: askOverlay))
             .background(Color(.systemBackground))
             .background {
-              DrawerPan(
-                isEnabled: !drawer.isOpen && (askVisible || edgeSwipeEnabled),
-                changed: { translation in
-                  if !askVisible { drawer.dragChanged(translation: translation) }
-                },
-                ended: { translation, projected in
-                  if askVisible {
-                    if translation.width > 60 { openSidebarFromAsk() }
-                  } else {
-                    drawer.dragEnded(width: width, projected: projected)
-                  }
-                },
-                cancelled: { drawer.dragCancelled(width: width) })
+              HomeDrawerPan(
+                drawer: drawer, askOverlay: askOverlay, width: width,
+                edgeSwipeEnabled: edgeSwipeEnabled, openSidebarFromAsk: openSidebarFromAsk)
             }
             .modifier(
               DrawerMainSlide(
                 model: drawer, width: width, size: geo.size, insets: geo.safeAreaInsets))
 
           // The visible strip of the page: a tap or a drag to the left closes the sidebar.
-          if drawer.isOpen {
-            Button {
-              drawer.set(open: false)
-            } label: {
-              Color.clear
-                .frame(width: full - width)
-                .frame(maxHeight: .infinity)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Close sidebar")
-            .modifier(DrawerDrag(model: drawer, width: width))
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .ignoresSafeArea()
-          }
+          DrawerDismissOverlay(drawer: drawer, fullWidth: full, drawerWidth: width)
         }
       }
       .overlay {
-        GeometryReader { geometry in
-          if let route = ask {
-            AskScreen(
-              thread: route.thread, subject: route.subject, kind: route.kind,
-              listName: route.listName, toast: toast, composition: composition,
-              isPresented: askVisible,
-              onClose: closeAsk,
-              onMenu: openSidebarFromAsk,
-              onBack: { _ in },
-              onAdded: { _ in },
-              onOpenDay: { day in
-                closeAsk()
-                drawer.set(open: false, animated: false)
-                lens = .day
-                todayDay = session.runtime.calendar.startOfDay(for: day)
-              }
-            )
-            .id(route.id)
-            .background(Color(.systemBackground).ignoresSafeArea())
-            // A hidden page stays mounted below the screen, out of hit testing; AskView drops its header and editor.
-            .offset(y: askVisible ? 0 : geometry.size.height + 640)
-            .opacity(askVisible ? 1 : 0)
-            .transaction { if !askVisible { $0.disablesAnimations = true } }
-            .allowsHitTesting(askVisible)
-            .accessibilityAddTraits(askVisible ? .isModal : [])
-            .accessibilityHidden(!askVisible)
+        AskOverlayHost(
+          model: askOverlay, toast: toast, composition: composition,
+          onClose: closeAsk, onMenu: openSidebarFromAsk,
+          onOpenDay: { day in
+            closeAsk()
+            drawer.set(open: false, animated: false)
+            lens = .day
+            todayDay = session.runtime.calendar.startOfDay(for: day)
           }
-        }
-        .allowsHitTesting(askVisible)
+        )
       }
       .overlay { PullToAskWelcomeEdge(trigger: pullWelcomes) }
       .sheet(item: $editor) {
@@ -265,7 +221,7 @@
       .environment(
         \.pullToAsk,
         {
-          guard !askVisible, !drawer.isOpen, !keyboardUp else { return }
+          guard !askOverlay.isVisible, !drawer.isOpen, !keyboardUp else { return }
           openAsk(nil)
           pullWelcomes += 1
         }
@@ -323,11 +279,14 @@
       var transaction = Transaction()
       transaction.disablesAnimations = true
       withTransaction(transaction) {
-        if thread != nil || subject != nil || kind != nil || ask == nil || ask?.used == true {
-          ask = AskRoute(thread: thread, subject: subject, kind: kind, listName: listName)
+        if thread != nil || subject != nil || kind != nil || askOverlay.route == nil
+          || askOverlay.route?.used == true
+        {
+          askOverlay.route = AskRoute(
+            thread: thread, subject: subject, kind: kind, listName: listName)
         }
-        ask?.used = true
-        askVisible = true
+        askOverlay.route?.used = true
+        askOverlay.isVisible = true
       }
     }
 
@@ -337,7 +296,7 @@
       if PerformanceTrace.enabled { PerformanceTrace.shared.mark("chat.close_requested") }
       var transaction = Transaction()
       transaction.disablesAnimations = true
-      withTransaction(transaction) { askVisible = false }
+      withTransaction(transaction) { askOverlay.isVisible = false }
       // Once this page is off screen, build the next new chat hidden.
       Task {
         try? await Task.sleep(for: .milliseconds(350))
@@ -347,10 +306,12 @@
 
     /// Builds a new, hidden Chat page unless an unused one is ready or Chat is on screen.
     private func prepareNewAsk() {
-      guard !askVisible, ask == nil || ask?.used == true else { return }
+      guard !askOverlay.isVisible, askOverlay.route == nil || askOverlay.route?.used == true else {
+        return
+      }
       var transaction = Transaction()
       transaction.disablesAnimations = true
-      withTransaction(transaction) { ask = AskRoute(thread: nil) }
+      withTransaction(transaction) { askOverlay.route = AskRoute(thread: nil) }
     }
 
     /// Chat's menu button: past chats are in the sidebar beside the page.
@@ -481,7 +442,8 @@
             MonthCalendar(
               calendar: session.calendar, day: $todayDay, foldKey: "today.today.monthWeekMode",
               startsFolded: true, namesMonth: true,
-              monthAccessory: AnyView(TodayHealthSummary(isToday: showsToday))
+              monthAccessory: AnyView(TodayHealthSummary(isToday: showsToday)),
+              monthMarks: monthMarks
             ) { _ in
               DayAgenda(
                 day: $todayDay, nowRequest: $todayNowRequest,
@@ -490,9 +452,13 @@
                 openTimer: { openClock(.timer) }, actions: session.actions,
                 calendar: session.calendar, timers: session.timers,
                 reminders: session.reminders, ledger: session.ledger, travel: session.travel,
-                presentation: presentation, showsUndoToast: !keyboardUp && !drawer.isOpen,
+                presentation: presentation, showsUndoToast: false,
                 openTidy: { tidying = TidyRoute(overdue: $0) },
-                openAlarms: { openClock(.alarms) })
+                openAlarms: { openClock(.alarms) }
+              )
+              .overlay(alignment: .bottom) {
+                DrawerGatedUndoToast(drawer: drawer, isVisible: !keyboardUp)
+              }
             }
           case .week, .month, .year:
             CalendarView(
@@ -503,7 +469,8 @@
               onOpenDay: { picked in
                 todayDay = picked
                 select(.day)
-              })
+              },
+              yearMarks: yearMarks, monthMarks: monthMarks)
           case .lists:
             RemindersView(
               isPushed: $remindersPushed,
@@ -531,7 +498,7 @@
         NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)
       ) { _ in
         // Chat covers the page and owns its keyboard; the page does not re-lay out under it.
-        if !askVisible, !KeyboardWarmup.isRunning { keyboardUp = true }
+        if !askOverlay.isVisible, !KeyboardWarmup.isRunning { keyboardUp = true }
       }
       .onReceive(
         NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)
@@ -650,9 +617,12 @@
         }
         // Timers follow AlarmKit on every page, so the Today row appears the moment one starts (also from Siri).
         .task { await session.timers.watch() }
-        // Store observation lives in a child so a save doesn't re-run this whole shell (and the sheet over it).
+        // Store observation lives in children so saves and EventKit changes never re-run the shell.
         .background { ReminderSignatureObserver(session: session) }
         .background { FocusHydrationObserver(session: session) }
+        .background {
+          CalendarVersionObserver(session: session, dropDeletedMirrors: dropDeletedMirrors)
+        }
         .onChange(of: QuickAction.shared.pending, initial: true) { _, type in
           guard let type else { return }
           QuickAction.shared.pending = nil
@@ -680,39 +650,44 @@
         .onChange(of: clockSection) { _, s in
           session.defaults.set(s.rawValue, forKey: Self.clockSectionKey)
         }
-        .onChange(of: scenePhase) { _, phase in
+        .onChange(of: scenePhase) { previous, phase in
+          if previous == .active {
+            didCompleteInitialActivation = true
+          }
           if phase == .active {
+            let isInitialActivation = !didCompleteInitialActivation
+            didCompleteInitialActivation = true
             todayDay = session.runtime.refreshedTodayDay(
               todayDay, previousNow: todayReferenceNow, now: session.runtime.now())
             todayReferenceNow = session.runtime.now()
             if PerformanceTrace.enabled, PerformanceTrace.shared.launchComplete {
               // Covered roots cannot prove the visible page resumed. Keep those samples absent.
-              if !askVisible, !showsSettings, !showsActivity, !showsSearch, newItem == nil,
-                !showsClock, !drawer.isOpen, remindersPath.isEmpty
+              if !askOverlay.isVisible, !showsSettings, !showsActivity, !showsSearch,
+                newItem == nil, !showsClock, !drawer.isOpen, remindersPath.isEmpty
               {
                 PerformanceTrace.shared.begin("resume_to_content_layout", destination: traceRoute)
               } else {
                 PerformanceTrace.shared.mark("skip.resume_covered_root")
               }
             }
-            dropDeletedMirrors()
-            importShared()
-            session.activity.importOutbox()
-            session.timers.refresh()
-            updateWidgets()
-            Task { await session.notifications.resync() }
+            if !isInitialActivation {
+              dropDeletedMirrors()
+              importShared()
+              session.timers.refresh()
+              session.widget.scheduleUpdate()
+              Task {
+                await session.activity.importOutboxAsync()
+                await session.notifications.resync()
+              }
+            }
           }
           if phase == .background {
+            didCompleteInitialActivation = true
             session.ledger.flush(context)
             session.activity.flushInBackground()
             updateWidgets()
             session.widget.scheduleBackgroundRefresh()
           }
-        }
-        // An event deleted in Apple Calendar must not linger here: when the system calendar changes, drop the copies it lost.
-        .onChange(of: session.calendar.version) {
-          dropDeletedMirrors()
-          updateWidgets()
         }
         // Widget rows link here (today://today?day=…): open Today on that day.
         .onOpenURL { url in
@@ -724,7 +699,6 @@
     }
 
     private func bootstrap() async {
-
       if PerformanceTrace.enabled { PerformanceTrace.shared.mark("bootstrap_start") }
       if let prepareData {
         guard await prepareData(context) else { return }
@@ -748,30 +722,48 @@
       #endif
       Self.seedUITestReminder(context, arguments: composition.arguments)
       importShared()
-      session.activity.importOutbox()
-      session.ledger.prune(now: session.runtime.now())
       await FirstRun.calendar(
         session.calendar, defaults: session.defaults, arguments: composition.arguments)
       if PerformanceTrace.enabled { PerformanceTrace.shared.finishBootstrap() }
-      // Off the cold-start path, build the Chat page hidden so even the first tap only reveals it.
-      try? await Task.sleep(for: .milliseconds(250))
+      // Off the cold-start path, build the Chat page hidden on the very next turn so even the
+      // first tap only reveals it.
+      await Task.yield()
       prepareNewAsk()
-      // The first keyboard of the process is slow to load; load it now so the first Chat tap is as quick as later ones.
-      if !askVisible, editor == nil, newItem == nil, !showsSearch, !showsSettings, !showsActivity,
-        !showsClock
+      // The first keyboard of the process is slow to load; load it now so the first Chat tap is
+      // as quick as later ones.
+      if !askOverlay.isVisible, editor == nil, newItem == nil, !showsSearch, !showsSettings,
+        !showsActivity, !showsClock
       {
         KeyboardWarmup.run()
       }
+      await session.activity.importOutboxAsync()
+      await pruneActivityIfNeeded()
     }
 
-    /// Rewrites the Lock Screen / Home Screen widget snapshot (skipped when nothing changed).
+    private func pruneActivityIfNeeded() async {
+      let calendar = session.runtime.calendar
+      let today = calendar.startOfDay(for: session.runtime.now())
+      let lastInterval = session.defaults.double(forKey: Self.lastActivityPruneDayKey)
+      if lastInterval > 0 {
+        let lastDay = Date(timeIntervalSince1970: lastInterval)
+        if calendar.isDate(lastDay, inSameDayAs: today) { return }
+      }
+      await session.activity.pruneAsync()
+      guard !Task.isCancelled else { return }
+      session.defaults.set(today.timeIntervalSince1970, forKey: Self.lastActivityPruneDayKey)
+    }
+
+    /// Rewrites the Lock Screen / Home Screen widget snapshot synchronously (used before backgrounding).
     private func updateWidgets() {
-      ReminderSignatureObserver.updateWidgets(session: session, context: context)
+      session.widget.rewriteFromStore()
     }
 
     private func dropDeletedMirrors() {
-      let gone = session.calendar.removedMirrors(
-        (try? context.fetch(FetchDescriptor<OneEvent>())) ?? [])
+      let mirrored =
+        (try? context.fetch(
+          FetchDescriptor<OneEvent>(predicate: #Predicate { $0.externalID != nil }))) ?? []
+      guard !mirrored.isEmpty else { return }
+      let gone = session.calendar.removedMirrors(mirrored)
       guard !gone.isEmpty else { return }
       for event in gone {
         session.ledger.record(
@@ -786,7 +778,7 @@
 
     private var bottomBar: some View {
       VStack(spacing: 8) {
-        if lens != .day, !drawer.isOpen { UndoToastView() }
+        if lens != .day { DrawerGatedUndoToast(drawer: drawer) }
         dock
       }
     }
@@ -866,7 +858,7 @@
     }
 
     private func dismissOverlays() {
-      if askVisible { closeAsk() }
+      if askOverlay.isVisible { closeAsk() }
       editor = nil
       showsSettings = false
       showsActivity = false
@@ -953,6 +945,183 @@
       .accessibilityHint("Choose a reminder, event or alarm, or open Timer.")
     }
 
+  }
+
+  /// Isolated overlay model for the full-screen Chat page, mirroring `DrawerModel`.
+  @MainActor
+  @Observable
+  private final class AskOverlayModel {
+    var route: AskRoute?
+    var isVisible = false
+  }
+
+  /// Hosts the prebuilt/visible Ask overlay so opening, closing or preparing Chat never re-renders
+  /// `HomeView.body` or the underlying planner lenses.
+  private struct AskOverlayHost: View {
+    let model: AskOverlayModel
+    let toast: UndoToast
+    let composition: ShellComposition
+    let onClose: () -> Void
+    let onMenu: () -> Void
+    let onOpenDay: (Date) -> Void
+
+    var body: some View {
+      GeometryReader { geometry in
+        if let route = model.route {
+          AskScreen(
+            thread: route.thread, subject: route.subject, kind: route.kind,
+            listName: route.listName, toast: toast, composition: composition,
+            isPresented: model.isVisible,
+            onClose: onClose,
+            onMenu: onMenu,
+            onBack: { _ in },
+            onAdded: { _ in },
+            onOpenDay: onOpenDay
+          )
+          .id(route.id)
+          .background(Color(.systemBackground).ignoresSafeArea())
+          // A hidden page stays mounted below the screen, out of hit testing; AskView drops its header and editor.
+          .offset(y: model.isVisible ? 0 : geometry.size.height + 640)
+          .opacity(model.isVisible ? 1 : 0)
+          .transaction { if !model.isVisible { $0.disablesAnimations = true } }
+          .allowsHitTesting(model.isVisible)
+          .accessibilityAddTraits(model.isVisible ? .isModal : [])
+          .accessibilityHidden(!model.isVisible)
+        }
+      }
+      .allowsHitTesting(model.isVisible)
+    }
+  }
+
+  private struct AskAccessibilityHidden: ViewModifier {
+    let model: AskOverlayModel
+
+    func body(content: Content) -> some View {
+      content.accessibilityHidden(model.isVisible)
+    }
+  }
+
+  private struct AskBackdropBehavior: ViewModifier {
+    let model: AskOverlayModel
+
+    func body(content: Content) -> some View {
+      content
+        .accessibilityHidden(model.isVisible)
+        .ignoresSafeArea(.keyboard, edges: model.isVisible ? .bottom : [])
+    }
+  }
+
+  private struct HomeDrawerPan: View {
+    let drawer: DrawerModel
+    let askOverlay: AskOverlayModel
+    let width: CGFloat
+    let edgeSwipeEnabled: Bool
+    let openSidebarFromAsk: () -> Void
+
+    var body: some View {
+      DrawerPan(
+        isEnabled: !drawer.isOpen && (askOverlay.isVisible || edgeSwipeEnabled),
+        changed: { translation in
+          if !askOverlay.isVisible { drawer.dragChanged(translation: translation) }
+        },
+        ended: { translation, projected in
+          if askOverlay.isVisible {
+            if translation.width > 60 { openSidebarFromAsk() }
+          } else {
+            drawer.dragEnded(width: width, projected: projected)
+          }
+        },
+        cancelled: { drawer.dragCancelled(width: width) })
+    }
+  }
+
+  private struct DrawerSidebarHost: View {
+    let drawer: DrawerModel
+    let askOverlay: AskOverlayModel
+    let width: CGFloat
+    let onNewChat: () -> Void
+    let onOpen: (ChatThread) -> Void
+    let onSearch: () -> Void
+    let onReminders: () -> Void
+    let onClock: () -> Void
+    let onSettings: () -> Void
+    let onActivity: () -> Void
+
+    var body: some View {
+      if drawer.isBuilt {
+        Sidebar(
+          drawer: drawer, width: width,
+          onNewChat: onNewChat,
+          onOpen: onOpen,
+          onSearch: onSearch,
+          onReminders: onReminders,
+          onClock: onClock,
+          onSettings: onSettings,
+          onActivity: onActivity,
+          close: { drawer.set(open: false) }
+        )
+        .frame(width: width)
+        .modifier(AskAccessibilityHidden(model: askOverlay))
+        .modifier(DrawerSidebarSlide(model: drawer, width: width))
+      }
+    }
+  }
+
+  private struct DrawerDismissOverlay: View {
+    let drawer: DrawerModel
+    let fullWidth: CGFloat
+    let drawerWidth: CGFloat
+
+    var body: some View {
+      if drawer.isOpen {
+        Button {
+          drawer.set(open: false)
+        } label: {
+          Color.clear
+            .frame(width: fullWidth - drawerWidth)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Close sidebar")
+        .modifier(DrawerDrag(model: drawer, width: drawerWidth))
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .ignoresSafeArea()
+      }
+    }
+  }
+
+  private struct DrawerGatedUndoToast: View {
+    let drawer: DrawerModel
+    var isVisible = true
+
+    var body: some View {
+      if isVisible, !drawer.isOpen { UndoToastView() }
+    }
+  }
+
+  /// Watches Apple Calendar changes in an isolated child so `HomeView.body` never observes
+  /// `session.calendar.version`.
+  private struct CalendarVersionObserver: View {
+    let session: PlannerSession
+    let dropDeletedMirrors: @MainActor () -> Void
+    @State private var initialVersion: Int?
+
+    var body: some View {
+      let version = session.calendar.version
+      Color.clear
+        .accessibilityHidden(true)
+        .task(id: version) {
+          if initialVersion == nil {
+            initialVersion = version
+            return
+          }
+          do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+          guard !Task.isCancelled else { return }
+          dropDeletedMirrors()
+          session.widget.scheduleUpdate()
+        }
+    }
   }
 
   /// What the AI screen opens on. A fresh id per conversation, so a new chat always starts clean.

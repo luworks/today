@@ -1,7 +1,7 @@
 #if os(iOS)
+  import SwiftUI
   import TodayCore
   import TodayDesignSystem
-  import SwiftUI
   import UIKit
 
   /// The look of Apple's Timers screen, measured from its screenshots (440 pt wide): a dark-green round play button with a
@@ -79,6 +79,7 @@
   /// The time comes from `RunningTimer` (TimerDial.swift); what the controller does is in TimerController.swift.
   struct RunningTimerCard: View {
     @Environment(PlannerPresentation.self) private var presentation
+    @State private var timelineAnchor = Date()
     let timer: RunningTimer
     let isRinging: Bool
     let onPauseResume: () -> Void
@@ -90,7 +91,7 @@
     var body: some View {
       Group {
         if !isRinging, !timer.isPaused {
-          TimelineView(.periodic(from: presentation.now, by: 1)) { _ in
+          TimelineView(.periodic(from: timelineAnchor, by: 1)) { _ in
             content(now: presentation.now)
           }
         } else {

@@ -191,16 +191,55 @@ public enum MovingAverage {
     calendar: Calendar = .current
   ) -> [HealthPoint] {
     guard window > 0, days.days > 0 else { return [] }
-    return (0..<days.days).compactMap { offset in
+    var finite: [HealthPoint] = []
+    finite.reserveCapacity(points.count)
+    var isSorted = true
+    var prevDate: Date?
+    for point in points where point.value.isFinite {
+      if let prev = prevDate, point.date < prev { isSorted = false }
+      prevDate = point.date
+      finite.append(point)
+    }
+    guard finite.count >= 2 else { return [] }
+    if !isSorted { finite.sort { $0.date < $1.date } }
+
+    var result: [HealthPoint] = []
+    result.reserveCapacity(days.days)
+    let count = finite.count
+    var left = 0
+    var right = 0
+    var runningSum = 0.0
+    for offset in 0..<days.days {
       guard let day = calendar.date(byAdding: .day, value: offset, to: days.start),
         let start = calendar.date(byAdding: .day, value: -(window - 1), to: day),
         let end = calendar.date(byAdding: .day, value: 1, to: day)
-      else { return nil }
-      let samples = points.filter { $0.date >= start && $0.date < end && $0.value.isFinite }
-      guard samples.count >= 2 else { return nil }
-      return HealthPoint(
-        date: day, value: samples.reduce(0) { $0 + $1.value } / Double(samples.count))
+      else { continue }
+      while right < count && finite[right].date < end {
+        runningSum += finite[right].value
+        right += 1
+      }
+      while left < right && finite[left].date < start {
+        runningSum -= finite[left].value
+        left += 1
+      }
+      let sampleCount = right - left
+      if sampleCount == 0 {
+        runningSum = 0
+        continue
+      }
+      guard sampleCount >= 2 else { continue }
+      let sum: Double
+      if sampleCount <= 64 {
+        var exact = 0.0
+        for i in left..<right { exact += finite[i].value }
+        sum = exact
+        runningSum = exact
+      } else {
+        sum = runningSum
+      }
+      result.append(HealthPoint(date: day, value: sum / Double(sampleCount)))
     }
+    return result
   }
 
   /// Separate chart lines at missing averages, so a long gap is never drawn as a measured trend.
@@ -579,11 +618,27 @@ public enum HealthSpark {
   public static func slots(
     _ series: HealthSeries, days: Int = HealthSpark.days, now: Date, calendar: Calendar = .current
   ) -> [Double?] {
-    let daily = series.daily(calendar: calendar)
+    guard days > 0 else { return [] }
     let today = calendar.startOfDay(for: now)
-    return (0..<days).reversed().map { back in
-      calendar.date(byAdding: .day, value: -back, to: today).flatMap { daily[$0] }
+    var slotDates: [Date] = []
+    slotDates.reserveCapacity(days)
+    var indexByDay: [Date: Int] = Dictionary(minimumCapacity: days)
+    for back in (0..<days).reversed() {
+      if let day = calendar.date(byAdding: .day, value: -back, to: today) {
+        indexByDay[day] = slotDates.count
+        slotDates.append(day)
+      }
     }
+    guard let windowStart = slotDates.first else { return [] }
+    var result = [Double?](repeating: nil, count: slotDates.count)
+    for point in series.points.reversed() {
+      if point.date < windowStart { break }
+      let day = calendar.startOfDay(for: point.date)
+      if let idx = indexByDay[day], result[idx] == nil {
+        result[idx] = point.value
+      }
+    }
+    return result
   }
 
   /// Scales slots to 0…1 for drawing. Bars: 0 is the baseline and the largest day is 1. Dots: the middle of the

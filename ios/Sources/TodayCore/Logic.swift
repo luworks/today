@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // Pure logic with no SwiftData/SwiftUI, so it can be unit-tested with `swift test` (see ios/Eval).
 
@@ -118,21 +119,120 @@ public enum RepeatRule: RawRepresentable, CaseIterable, Codable, Hashable, Senda
     case .weekly:
       return calendar.date(byAdding: .day, value: 7, to: date) ?? date
     case .weeklyOn(let days):
-      let selected = Self.canonicalDays(days)
-      // Always add from the original clock time, so a DST adjustment on an intervening day cannot drift it.
-      for offset in 1...7 {
-        if let next = calendar.date(byAdding: .day, value: offset, to: date),
-          next > date, selected.contains(calendar.component(.weekday, from: next))
-        {
-          return next
-        }
-      }
-      return date
+      return Self.nextWeeklyOn(after: date, selected: Self.canonicalDays(days), calendar: calendar)
     case .monthly:
       return calendar.date(byAdding: .month, value: 1, to: date) ?? date
     case .yearly:
       return calendar.date(byAdding: .year, value: 1, to: date) ?? date
     }
+  }
+
+  /// First occurrence starting from `start` whose end (`occurrence + max(length, 0)`) is strictly
+  /// after `threshold`, fast-forwarding in O(1) before entering the exact calendar step loop.
+  public func nextOccurrence(
+    from start: Date, length: TimeInterval = 1, after threshold: Date,
+    calendar: Calendar = .current
+  ) -> Date? {
+    let effectiveLength = max(length, 0)
+    if start.addingTimeInterval(effectiveLength) > threshold { return start }
+    let selectedDays: [Int]?
+    if case .weeklyOn(let days) = self {
+      selectedDays = Self.canonicalDays(days)
+    } else {
+      selectedDays = nil
+    }
+    var d = fastForward(
+      from: start, target: threshold.addingTimeInterval(-effectiveLength), calendar: calendar)
+    while d.addingTimeInterval(effectiveLength) <= threshold {
+      let next = stepNext(after: d, selectedDays: selectedDays, calendar: calendar)
+      guard next > d else { return nil }
+      d = next
+    }
+    return d
+  }
+
+  static func nextWeeklyOn(after date: Date, selected: [Int], calendar: Calendar) -> Date {
+    // Always add from the original clock time, so a DST adjustment on an intervening day cannot drift it.
+    for offset in 1...7 {
+      if let next = calendar.date(byAdding: .day, value: offset, to: date),
+        next > date, selected.contains(calendar.component(.weekday, from: next))
+      {
+        return next
+      }
+    }
+    return date
+  }
+
+  func stepNext(after date: Date, selectedDays: [Int]?, calendar: Calendar) -> Date {
+    if let selectedDays {
+      return Self.nextWeeklyOn(after: date, selected: selectedDays, calendar: calendar)
+    }
+    return next(after: date, calendar: calendar)
+  }
+
+  func canonicalWeeklyDays() -> [Int]? {
+    if case .weeklyOn(let days) = self { return Self.canonicalDays(days) }
+    return nil
+  }
+
+  /// Jumps from `start` to an exact earlier occurrence 1-2 periods before `target` (never past
+  /// `target`) so the caller's exact `next(after:)` loop preserves calendar and DST semantics.
+  func fastForward(from start: Date, target: Date, calendar: Calendar) -> Date {
+    guard start < target else { return start }
+    var d = start
+    switch self {
+    case .daily:
+      let days = calendar.dateComponents([.day], from: d, to: target).day ?? 0
+      if days > 2,
+        let jumped = calendar.date(byAdding: .day, value: days - 2, to: d),
+        jumped > d, jumped <= target
+      {
+        d = jumped
+      }
+    case .weekly, .weekdays, .weeklyOn:
+      let days = calendar.dateComponents([.day], from: d, to: target).day ?? 0
+      let weeks = days / 7
+      if weeks > 2,
+        let jumped = calendar.date(byAdding: .day, value: (weeks - 2) * 7, to: d),
+        jumped > d, jumped <= target
+      {
+        d = jumped
+      }
+    case .monthly:
+      var steps = 0
+      while d < target && calendar.component(.day, from: d) > 28 && steps < 60 {
+        let next = next(after: d, calendar: calendar)
+        guard next > d else { break }
+        d = next
+        steps += 1
+      }
+      if d < target && calendar.component(.day, from: d) <= 28 {
+        let months = calendar.dateComponents([.month], from: d, to: target).month ?? 0
+        if months > 2,
+          let jumped = calendar.date(byAdding: .month, value: months - 2, to: d),
+          jumped > d, jumped <= target
+        {
+          d = jumped
+        }
+      }
+    case .yearly:
+      let parts = calendar.dateComponents([.month, .day], from: d)
+      if parts.month == 2 && parts.day == 29 {
+        let next = next(after: d, calendar: calendar)
+        if next > d && next <= target { d = next }
+      }
+      let nextParts = calendar.dateComponents([.month, .day], from: d)
+      if d < target && !(nextParts.month == 2 && nextParts.day == 29) {
+        let years = calendar.dateComponents([.year], from: d, to: target).year ?? 0
+        if years > 2,
+          let jumped = calendar.date(byAdding: .year, value: years - 2, to: d),
+          jumped > d, jumped <= target
+        {
+          d = jumped
+        }
+      }
+    }
+    return d
   }
 }
 
@@ -160,17 +260,33 @@ public enum Recurrence {
       d < interval.end && d.addingTimeInterval(length) > interval.start
     }
     guard let rule else { return overlaps(start) ? [start] : [] }
+    guard start < interval.end, limit > 0 else { return [] }
+    let selectedDays = rule.canonicalWeeklyDays()
     var result: [Date] = []
-    var d = start
+    var d =
+      start.addingTimeInterval(length) < interval.start
+      ? rule.fastForward(
+        from: start, target: interval.start.addingTimeInterval(-length), calendar: calendar)
+      : start
     // Limit query results, not the age of the series. Historical occurrences must not exhaust the budget.
     // Advance with the repeat rule to preserve its calendar and DST semantics.
     while d < interval.end && result.count < limit {
       if overlaps(d) { result.append(d) }
-      let next = rule.next(after: d, calendar: calendar)
+      let next = rule.stepNext(after: d, selectedDays: selectedDays, calendar: calendar)
       guard next > d else { break }
       d = next
     }
     return result
+  }
+
+  /// First occurrence overlapping or after `threshold` without expanding a full date window.
+  public static func nextOccurrence(
+    start: Date, duration: TimeInterval, rule: RepeatRule?, after threshold: Date,
+    calendar: Calendar = .current
+  ) -> Date? {
+    let length = max(duration, 0)
+    guard let rule else { return start.addingTimeInterval(length) > threshold ? start : nil }
+    return rule.nextOccurrence(from: start, length: length, after: threshold, calendar: calendar)
   }
 }
 
@@ -504,21 +620,44 @@ public enum CalendarLayout {
 }
 
 public enum ListName {
+  private static func prefixBounds(in name: String) -> (
+    digitsEnd: String.Index, restStart: String.Index
+  )? {
+    var i = name.startIndex
+    var digitCount = 0
+    while i < name.endIndex, digitCount < 3, let scalar = name[i].unicodeScalars.first,
+      name[i].unicodeScalars.count == 1, scalar.value >= 0x30 && scalar.value <= 0x39
+    {
+      digitCount += 1
+      i = name.index(after: i)
+    }
+    guard digitCount > 0, i < name.endIndex else { return nil }
+    let digitsEnd = i
+    var sepCount = 0
+    while i < name.endIndex {
+      let ch = name[i]
+      if ch == "." || ch == "_" || ch == "-" || ch.isWhitespace {
+        sepCount += 1
+        i = name.index(after: i)
+      } else {
+        break
+      }
+    }
+    guard sepCount > 0 else { return nil }
+    return (digitsEnd, i)
+  }
+
   /// "01 工作" → "工作". Numbered names keep their order for sorting; the number is noise when shown.
   public static func display(_ name: String) -> String {
-    guard let r = name.range(of: #"^\d{1,3}[\s._-]+"#, options: .regularExpression) else {
-      return name
-    }
-    let rest = name[r.upperBound...]
+    guard let bounds = prefixBounds(in: name) else { return name }
+    let rest = name[bounds.restStart...]
     return rest.isEmpty ? name : String(rest)
   }
 
   /// 1 for "01 工作", nil for names without a number prefix.
   public static func number(_ name: String) -> Int? {
-    guard let r = name.range(of: #"^\d{1,3}(?=[\s._-])"#, options: .regularExpression) else {
-      return nil
-    }
-    return Int(name[r])
+    guard let bounds = prefixBounds(in: name) else { return nil }
+    return Int(name[..<bounds.digitsEnd])
   }
 }
 
@@ -627,18 +766,60 @@ public enum AlarmPlan {
       ? head : head + ", " + repeatValue(weekdays: weekdays, calendar: calendar)
   }
 
+  private struct TimePartsFormatKey: Hashable, Sendable {
+    let localeID: String
+    let hourCycle: Locale.HourCycle
+    let calendarID: Calendar.Identifier
+  }
+
+  private struct TimePartsFormat: Sendable {
+    let uses12Hour: Bool
+    let amSymbol: String
+    let pmSymbol: String
+  }
+
+  private static let timePartsCache = OSAllocatedUnfairLock(
+    initialState: [TimePartsFormatKey: TimePartsFormat]())
+
   /// The time the way the user's clock shows it, split so the AM/PM can be set small:
   /// ("7:05", "AM") on a 12-hour clock, ("07:05", nil) on a 24-hour one.
   public static func timeParts(hour: Int, minute: Int, locale: Locale = .current) -> (
     time: String, suffix: String?
   ) {
-    let pattern = DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: locale) ?? "h a"
-    let mm = String(format: "%02d", minute)
-    guard pattern.contains("a") else { return (String(format: "%02d:", hour) + mm, nil) }
-    let f = DateFormatter()
-    f.locale = locale
+    let key = TimePartsFormatKey(
+      localeID: locale.identifier, hourCycle: locale.hourCycle,
+      calendarID: locale.calendar.identifier)
+    let format: TimePartsFormat
+    if let cached = timePartsCache.withLock({ $0[key] }) {
+      format = cached
+    } else {
+      let pattern = DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: locale) ?? "h a"
+      let uses12Hour = pattern.contains("a")
+      let amSymbol: String
+      let pmSymbol: String
+      if uses12Hour {
+        let f = DateFormatter()
+        f.locale = locale
+        amSymbol = f.amSymbol
+        pmSymbol = f.pmSymbol
+      } else {
+        amSymbol = ""
+        pmSymbol = ""
+      }
+      let created = TimePartsFormat(uses12Hour: uses12Hour, amSymbol: amSymbol, pmSymbol: pmSymbol)
+      timePartsCache.withLock { cache in
+        if cache.count >= 32 { cache.removeAll(keepingCapacity: true) }
+        cache[key] = created
+      }
+      format = created
+    }
+    let mm = minute >= 0 && minute < 10 ? "0\(minute)" : "\(minute)"
+    guard format.uses12Hour else {
+      let hh = hour >= 0 && hour < 10 ? "0\(hour)" : "\(hour)"
+      return ("\(hh):\(mm)", nil)
+    }
     let h = hour % 12 == 0 ? 12 : hour % 12
-    return ("\(h):" + mm, hour < 12 ? f.amSymbol : f.pmSymbol)
+    return ("\(h):\(mm)", hour < 12 ? format.amSymbol : format.pmSymbol)
   }
 
   /// When an alarm will next ring, or nil when it won't: a repeating alarm at its next weekday, a
@@ -750,8 +931,11 @@ public enum AlarmPlan {
 
 /// Search matching: every word of the query must appear in one of the fields; case, accents and width are ignored.
 public enum SearchMatch {
-  public static func matches(_ query: String, in fields: [String]) -> Bool {
-    let words = query.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+  public static func words(for query: String) -> [String] {
+    query.split(whereSeparator: \.isWhitespace).map(String.init)
+  }
+
+  public static func matches(words: [String], in fields: [String]) -> Bool {
     guard !words.isEmpty else { return false }
     return words.allSatisfy { word in
       fields.contains {
@@ -759,5 +943,9 @@ public enum SearchMatch {
           != nil
       }
     }
+  }
+
+  public static func matches(_ query: String, in fields: [String]) -> Bool {
+    matches(words: words(for: query), in: fields)
   }
 }

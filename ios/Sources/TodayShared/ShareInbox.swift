@@ -1,7 +1,7 @@
 import Foundation
 
 /// A reminder added from the Share sheet, waiting for the app to pick it up.
-public struct SharedReminder: Codable, Equatable, Identifiable {
+public struct SharedReminder: Codable, Equatable, Identifiable, Sendable {
   public var id = UUID()
   public var title: String
   public var note: String = ""
@@ -121,6 +121,7 @@ public enum ShareInbox {
   /// Reads a snapshot without consuming it. A corrupt or unreadable file throws and remains untouched.
   public static func read(at url: URL? = fileURL) throws -> [SharedReminder] {
     guard let url else { return [] }
+    guard FileManager.default.fileExists(atPath: url.path) else { return [] }
     var result: Result<[SharedReminder], Error> = .success([])
     try coordinateChecked(url) { url in
       result = Result {
@@ -138,6 +139,7 @@ public enum ShareInbox {
   @discardableResult
   public static func acknowledge(_ ids: Set<UUID>, at url: URL? = fileURL) -> Bool {
     guard let url else { return false }
+    guard !ids.isEmpty, FileManager.default.fileExists(atPath: url.path) else { return true }
     do {
       var result: Result<Void, Error> = .success(())
       try coordinateChecked(url) { url in

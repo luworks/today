@@ -30,12 +30,15 @@ public enum ActivityOutbox {
     guard let folder else { return false }
     let fm = FileManager.default
     do {
-      try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-      #if os(iOS)
-        try? fm.setAttributes(
-          [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
-          ofItemAtPath: folder.path)
-      #endif
+      var isDirectory: ObjCBool = false
+      if !fm.fileExists(atPath: folder.path, isDirectory: &isDirectory) || !isDirectory.boolValue {
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        #if os(iOS)
+          try? fm.setAttributes(
+            [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+            ofItemAtPath: folder.path)
+        #endif
+      }
       if (try? fm.contentsOfDirectory(atPath: folder.path).count) ?? 0 >= maxFiles { return false }
       let ms = Int64((date.timeIntervalSince1970 * 1000).rounded())
       let cal = Calendar.current

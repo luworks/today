@@ -250,27 +250,38 @@
   @MainActor
   package enum DrawerSwipeExclusions {
     static var frames: [UUID: CGRect] = [:]
+    private static var lastFrames: [UUID: CGRect] = [:]
     static func contains(_ point: CGPoint) -> Bool { frames.values.contains { $0.contains(point) } }
+
+    static func update(id: UUID, frame: CGRect, isOn: Bool) {
+      lastFrames[id] = frame
+      frames[id] = isOn ? frame : nil
+    }
+
+    static func setEnabled(id: UUID, isOn: Bool) {
+      frames[id] = isOn ? lastFrames[id] : nil
+    }
+
+    static func remove(id: UUID) {
+      frames[id] = nil
+      lastFrames[id] = nil
+    }
   }
 
   private struct DrawerSwipeExcluded: ViewModifier {
     let isOn: Bool
     @State private var id = UUID()
-    @State private var frame = CGRect.zero
 
     func body(content: Content) -> some View {
       content
         .onGeometryChange(for: CGRect.self) {
           $0.frame(in: .global)
         } action: {
-          frame = $0
-          update()
+          DrawerSwipeExclusions.update(id: id, frame: $0, isOn: isOn)
         }
-        .onChange(of: isOn) { update() }
-        .onDisappear { DrawerSwipeExclusions.frames[id] = nil }
+        .onChange(of: isOn) { DrawerSwipeExclusions.setEnabled(id: id, isOn: isOn) }
+        .onDisappear { DrawerSwipeExclusions.remove(id: id) }
     }
-
-    private func update() { DrawerSwipeExclusions.frames[id] = isOn ? frame : nil }
   }
 
   extension View {
@@ -285,6 +296,25 @@
   package enum DrawerLayout {
     package static let widthFraction: CGFloat = 0.78
     package static let edgeSwipeWidth: CGFloat = 44
+  }
+
+  private struct DrawerScreenClip: Shape {
+    var cornerRadius: CGFloat
+    var size: CGSize
+    var insets: EdgeInsets
+
+    var animatableData: CGFloat {
+      get { cornerRadius }
+      set { cornerRadius = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+      let width = size.width > 0 ? size.width : rect.width
+      let height = (size.height > 0 ? size.height : rect.height) + insets.top + insets.bottom
+      let bounds = CGRect(x: 0, y: -insets.top, width: width, height: height)
+      if cornerRadius <= 0 { return Path(bounds) }
+      return Path(roundedRect: bounds, cornerRadius: cornerRadius, style: .continuous)
+    }
   }
 
   /// The page: slides right by the sidebar's width, with rounded corners and a dim layer that fade in as it moves.
@@ -307,16 +337,18 @@
       let p = model.progress(width: width)
       content
         .overlay {
-          Color.black.opacity(0.22 * p)
-            .ignoresSafeArea()
-            .allowsHitTesting(false)
+          if p > 0 {
+            Color.black.opacity(0.22 * p)
+              .ignoresSafeArea()
+              .allowsHitTesting(false)
+          }
         }
-        // The mask covers the whole screen (also under the safe areas), so the corners are the screen's own.
-        .mask {
-          RoundedRectangle(cornerRadius: 44 * min(1, p * 5), style: .continuous)
-            .frame(width: size.width, height: size.height + insets.top + insets.bottom)
-            .offset(y: (insets.bottom - insets.top) / 2)
-        }
+        // Clip the full screen (also under safe areas) without an offscreen alpha `.mask` pass or
+        // a conditional wrapper that would reset `content` identity and tear down `DrawerPan`.
+        .clipShape(
+          DrawerScreenClip(
+            cornerRadius: p > 0 ? 44 * min(1, p * 5) : 0, size: size, insets: insets)
+        )
         .offset(x: p * width)
         .accessibilityHidden(model.isOpen)
         .allowsHitTesting(!model.isOpen)

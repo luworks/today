@@ -23,6 +23,10 @@
     private var observedID: String?
     private var endedByApp: Set<String> = []
     private var checkedVanished = false
+    private var lastRows: [UpNextRow]?
+    private var lastAllowed: Bool?
+    private var lastForeground: Bool?
+    private var lastCheckedAt: Date?
 
     package init(defaults: UserDefaults, activity: ActivityCenter, runtime: PlannerRuntime) {
       self.defaults = defaults
@@ -32,12 +36,53 @@
 
     package func dispose() {
       pendingRows = nil
+      clearShortCircuitCache()
       pump?.cancel()
       observer?.cancel()
     }
 
+    private func clearShortCircuitCache() {
+      lastRows = nil
+      lastAllowed = nil
+      lastForeground = nil
+      lastCheckedAt = nil
+    }
+
+    private func currentAllowed(now: Date) -> Bool {
+      Preferences.upNextLiveActivityEnabled(defaults)
+        && !UpNextLifecycle.isSuppressed(
+          dismissedAt: defaults.object(forKey: Self.dismissedAtKey) as? Date, now: now,
+          calendar: runtime.calendar)
+    }
+
+    private func canShortCircuit(rows: [UpNextRow], now: Date, allowed: Bool, isForeground: Bool)
+      -> Bool
+    {
+      guard checkedVanished, lastRows == rows, lastAllowed == allowed,
+        lastForeground == isForeground, let lastCheckedAt
+      else { return false }
+      let sinceLastCheck = now.timeIntervalSince(lastCheckedAt)
+      guard sinceLastCheck >= 0, sinceLastCheck < 60 else { return false }
+      if let requestedAt = defaults.object(forKey: Self.requestedAtKey) as? Date,
+        now.timeIntervalSince(requestedAt) >= 6.5 * 3600
+      {
+        return false
+      }
+      return true
+    }
+
     package func refresh(items: [WidgetItem], now: Date) {
-      pendingRows = UpNextLive.rows(from: items, now: now, options: options)
+      let rows = UpNextLive.rows(from: items, now: now, options: options)
+      if pump == nil {
+        let checkNow = runtime.now()
+        let allowed = currentAllowed(now: checkNow)
+        let isForeground = UIApplication.shared.applicationState != .background
+        if canShortCircuit(rows: rows, now: checkNow, allowed: allowed, isForeground: isForeground)
+        {
+          return
+        }
+      }
+      pendingRows = rows
       guard pump == nil else { return }
       // One at a time: an update or end suspends, and a second pass in between could request a second card.
       pump = Task { [weak self] in
@@ -65,27 +110,26 @@
     }
 
     private func apply(_ rows: [UpNextRow]) async {
-      guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
       let now = runtime.now()
+      let allowed = currentAllowed(now: now)
+      let isForeground = UIApplication.shared.applicationState != .background
+      if canShortCircuit(rows: rows, now: now, allowed: allowed, isForeground: isForeground) {
+        return
+      }
+      guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
       let existing = Activity<UpNextAttributes>.activities.filter { $0.activityState != .dismissed }
       noticeVanished(existing: existing, now: now)
       for extra in existing.dropFirst() { await end(extra) }
       let current = existing.first
       if let current { observe(current) }
 
-      let allowed =
-        Preferences.upNextLiveActivityEnabled(defaults)
-        && !UpNextLifecycle.isSuppressed(
-          dismissedAt: defaults.object(forKey: Self.dismissedAtKey) as? Date, now: now,
-          calendar: runtime.calendar)
       let live = current.map {
         UpNextLifecycle.Live(
           rows: $0.content.state.rows, requestedAt: $0.attributes.requestedAt,
           isEnded: $0.activityState == .ended)
       }
       let action = UpNextLifecycle.action(
-        rows: rows, live: live, allowed: allowed,
-        isForeground: UIApplication.shared.applicationState != .background, now: now)
+        rows: rows, live: live, allowed: allowed, isForeground: isForeground, now: now)
       let content = ActivityKit.ActivityContent(
         state: UpNextAttributes.ContentState(rows: rows), staleDate: nil)
       switch action {
@@ -101,6 +145,10 @@
         if let current { await end(current) }
         request(content, now: now)
       }
+      lastRows = rows
+      lastAllowed = allowed
+      lastForeground = isForeground
+      lastCheckedAt = now
     }
 
     private func request(
@@ -160,6 +208,7 @@
       guard !endedByApp.contains(id), ActivityAuthorizationInfo().areActivitiesEnabled else {
         return
       }
+      clearShortCircuitCache()
       defaults.removeObject(forKey: Self.requestedAtKey)
       recordDismissal(now: runtime.now())
     }

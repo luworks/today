@@ -1,11 +1,11 @@
 #if os(iOS)
-  import TodayCore
-  import TodayShared
-  import TodayData
-  import TodayPlatform
   import BackgroundTasks
   import Foundation
   import SwiftData
+  import TodayCore
+  import TodayData
+  import TodayPlatform
+  import TodayShared
   import WidgetKit
 
   /// Feeds the TodayWidgets extension: writes the next few days' items (events, reminders with a time, alarms)
@@ -13,24 +13,34 @@
   /// it reads Apple Calendar itself when it can (see `NextItems.merge`), so the snapshot matters most for Today's own items.
   @MainActor
   package final class WidgetFeed {
+    private struct ButlerDayCacheKey: Equatable {
+      let dayStart: Date
+      let calendarVersion: Int
+      let focusRevision: Int
+      let currentMinute: Int
+    }
+
     private let calendarService: any CalendarService
     private let reminders: any ReminderService
     private let runtime: PlannerRuntime
     private let travel: (String, Date, Bool, TravelPlace?, Date) -> (minutes: Int, leaveBy: Date)?
-    private let save: (WidgetSnapshot) -> Bool
-    private let reload: () -> Void
+    private let save: @Sendable (WidgetSnapshot) -> Bool
+    private let reload: @Sendable () -> Void
+    private let saveQueue = DispatchQueue(label: "com.luworks.today.widget.save", qos: .utility)
     private let enabled: Bool
     private let upNext: UpNextActivity?
     private let focus: TodayFocus?
     private var disposed = false
     private var scheduleWork: Task<Void, Never>?
     private var refreshWork: Task<Void, Never>?
+    private var coalesceWork: Task<Void, Never>?
+    private var butlerDayCache: (key: ButlerDayCacheKey, day: ButlerGreeting.Day)?
 
     package init(
       container: ModelContainer, calendar: any CalendarService, reminders: any ReminderService,
       runtime: PlannerRuntime, enabled: Bool,
       travel: @escaping (String, Date, Bool, TravelPlace?, Date) -> (minutes: Int, leaveBy: Date)?,
-      save: @escaping (WidgetSnapshot) -> Bool, reload: @escaping () -> Void,
+      save: @escaping @Sendable (WidgetSnapshot) -> Bool, reload: @escaping @Sendable () -> Void,
       upNext: UpNextActivity? = nil, focus: TodayFocus? = nil
     ) {
       self.container = container
@@ -50,6 +60,9 @@
       scheduleWork = nil
       refreshWork?.cancel()
       refreshWork = nil
+      coalesceWork?.cancel()
+      coalesceWork = nil
+      butlerDayCache = nil
       upNext?.dispose()
       container = nil
     }
@@ -60,9 +73,25 @@
     /// Background refresh: rewrites the snapshot while the app isn't open (at midnight, and whenever iOS allows).
     package nonisolated static let refreshTaskID = "com.luworks.today.widgetRefresh"
 
+    /// Coalesces rapid follow-up triggers (travel estimate updates, focus changes) into one rewrite.
+    package func scheduleUpdate(delay: Duration = .milliseconds(250)) {
+      butlerDayCache = nil
+      guard enabled, !disposed else { return }
+      coalesceWork?.cancel()
+      coalesceWork = Task { @MainActor [weak self] in
+        do { try await Task.sleep(for: delay) } catch { return }
+        guard let self, !self.disposed, !Task.isCancelled else { return }
+        self.coalesceWork = nil
+        self.rewriteFromStore()
+      }
+    }
+
     package func update(
       tasks: [OneTask], events: [OneEvent], alarms: [OneAlarm], now: Date, calendar: Calendar
     ) {
+      butlerDayCache = nil
+      coalesceWork?.cancel()
+      coalesceWork = nil
       // UI tests run on a throwaway store; keep them from replacing what the widget shows.
       guard enabled, !disposed else { return }
       // Right after launch EventKit is still warming up and system events read as none; writing now would blank them
@@ -82,9 +111,24 @@
       }
       let snapshot = WidgetSnapshot(
         generatedAt: now, items: items, calendar: settings, settledEvents: settledEvents)
-      guard save(snapshot) else { return }
       lastWritten = snapshot
-      reload()
+      let save = self.save
+      let reload = self.reload
+      saveQueue.async { [weak self] in
+        if save(snapshot) {
+          reload()
+        } else {
+          Task { @MainActor [weak self] in
+            if self?.lastWritten == snapshot { self?.lastWritten = nil }
+          }
+        }
+      }
+    }
+
+    private func drainPendingSaves() async {
+      await withCheckedContinuation { continuation in
+        saveQueue.async { continuation.resume() }
+      }
     }
 
     /// What Siri reads: the same list as the card and the widgets.
@@ -107,30 +151,40 @@
     package func itemsAndSettled(
       tasks: [OneTask], events: [OneEvent], alarms: [OneAlarm], now: Date, calendar: Calendar
     ) -> (items: [WidgetItem], settledIDs: Set<String>) {
+      buildItemsAndSettled(
+        tasks: tasks, events: events, alarms: alarms, now: now, calendar: calendar,
+        dayCount: WidgetSnapshot.days, includeTravel: true)
+    }
+
+    private func buildItemsAndSettled(
+      tasks: [OneTask], events: [OneEvent], alarms: [OneAlarm], now: Date, calendar: Calendar,
+      dayCount: Int, includeTravel: Bool
+    ) -> (items: [WidgetItem], settledIDs: Set<String>) {
       let today = calendar.startOfDay(for: now)
-      let days = (0..<WidgetSnapshot.days).compactMap {
+      let days = (0..<dayCount).compactMap {
         calendar.date(byAdding: .day, value: $0, to: today)
       }
-      guard let end = calendar.date(byAdding: .day, value: WidgetSnapshot.days, to: today) else {
+      guard let end = calendar.date(byAdding: .day, value: dayCount, to: today) else {
         return ([], [])
       }
       var result: [WidgetItem] = []
       var settledIDs = Set<String>()
-      let focus = focus.flatMap { $0.records.isEmpty ? nil : $0 }
+      let settledIdentities = focus?.activeSettledIdentities(on: now, calendar: calendar) ?? []
+      let focus = settledIdentities.isEmpty ? nil : focus
       // The same read as Today's timeline. It does not depend on Show Settle, which only hides the action and the section.
       func noteSettled(_ rows: [WidgetItem], _ identity: (TodayFocus) -> FocusIdentity?) {
         guard let focus else { return }
         let onToday = rows.filter {
           SettleGate.applies(to: $0.start, now: now, calendar: calendar)
         }
-        guard !onToday.isEmpty, focus.state(for: identity(focus), now: now, on: now) == .settled
+        guard !onToday.isEmpty, let id = identity(focus), settledIdentities.contains(id)
         else { return }
         settledIDs.formUnion(onToday.map(\.id))
       }
 
-      // Apple Calendar events, Today's own events and planned tasks, the way the Calendar tab merges them.
+      // Apple Calendar events and Today's own events; reminders and alarms are added directly below.
       let entries = CalendarEntries.make(
-        in: DateInterval(start: today, end: end), events: events, tasks: tasks,
+        in: DateInterval(start: today, end: end), events: events, tasks: [],
         calendarService: calendarService, now: now, calendar: calendar)
       for entry in entries {
         switch entry.source {
@@ -143,19 +197,27 @@
               ofSystemEvent: id, start: entry.start, repeats: entry.repeats,
               calendar: calendarService)
           }
-          result += withTravel(
-            rows, externalID: id, start: entry.start, isAllDay: entry.isAllDay,
-            fallbackAddress: entry.location, now: now)
+          if includeTravel {
+            result += withTravel(
+              rows, externalID: id, start: entry.start, isAllDay: entry.isAllDay,
+              fallbackAddress: entry.location, now: now)
+          } else {
+            result += rows
+          }
         case .local(let e):
           let rows = WidgetItem.eventRows(
             id: entry.id, title: entry.title, start: entry.start, end: entry.end,
             isAllDay: entry.isAllDay, externalID: e.externalID, days: days, calendar: calendar)
           noteSettled(rows) { $0.identity(of: e, start: entry.start, calendar: calendarService) }
-          result += withTravel(
-            rows, externalID: e.externalID, start: entry.start, isAllDay: entry.isAllDay,
-            fallbackAddress: e.location ?? "", now: now)
+          if includeTravel {
+            result += withTravel(
+              rows, externalID: e.externalID, start: entry.start, isAllDay: entry.isAllDay,
+              fallbackAddress: e.location ?? "", now: now)
+          } else {
+            result += rows
+          }
         case .task, .alarm:
-          break  // both are added below, one row each; `make` is not given any alarms
+          break  // both are added below, one row each; `make` is not given any tasks or alarms
         }
       }
 
@@ -278,6 +340,7 @@
         }
         calendarService.prepareStore()
         rewriteFromStore()
+        await drainPendingSaves()
         await upNext?.settle()
         completion.finish(true)
       }
@@ -290,6 +353,10 @@
 
     /// Rewrites the snapshot from the data store (no views needed).
     package func rewriteFromStore() {
+      butlerDayCache = nil
+      coalesceWork?.cancel()
+      coalesceWork = nil
+      guard enabled, !disposed, calendarService.isReady else { return }
       guard let contents = storeContents() else { return }
       let (tasks, events, alarms) = contents
       update(
@@ -300,27 +367,45 @@
     package func butlerDay() -> ButlerGreeting.Day {
       let now = runtime.now()
       let calendar = runtime.calendar
-      guard calendarService.isReady, let contents = storeContents() else {
+      guard calendarService.isReady, let context = container?.mainContext else {
         return ButlerGreeting.Day(isComplete: false)
       }
-      let (tasks, events, alarms) = contents
-      let items = visibleItems(
-        tasks: tasks, events: events, alarms: alarms, now: now, calendar: calendar
-      ).items
-      let tomorrow = calendar.date(byAdding: .day, value: 1, to: now) ?? now
       let today = calendar.startOfDay(for: now)
-      let focus = focus.flatMap { $0.records.isEmpty ? nil : $0 }
+      let cacheKey = ButlerDayCacheKey(
+        dayStart: today, calendarVersion: calendarService.version,
+        focusRevision: focus?.revision ?? 0,
+        currentMinute: Int(floor(now.timeIntervalSince1970 / 60)))
+      if let cached = butlerDayCache, cached.key == cacheKey {
+        return cached.day
+      }
+      guard let tomorrow = calendar.date(byAdding: .day, value: 1, to: today),
+        let dayAfterTomorrow = calendar.date(byAdding: .day, value: 2, to: today)
+      else {
+        return ButlerGreeting.Day(isComplete: false)
+      }
+      let tasks =
+        (try? context.fetch(FetchDescriptor<OneTask>(predicate: #Predicate { !$0.isDone }))) ?? []
+      let events =
+        (try? context.fetch(
+          FetchDescriptor<OneEvent>(predicate: #Predicate { $0.start < dayAfterTomorrow }))) ?? []
+      let alarms =
+        (try? context.fetch(FetchDescriptor<OneAlarm>(predicate: #Predicate { $0.isOn }))) ?? []
+      let (all, settledIDs) = buildItemsAndSettled(
+        tasks: tasks, events: events, alarms: alarms, now: now, calendar: calendar,
+        dayCount: 2, includeTravel: false)
+      let items = NextItems.removingSettled(all, settledIDs: settledIDs).items
+      let settledIdentities = focus?.activeSettledIdentities(on: now, calendar: calendar) ?? []
       let open = tasks.filter { task in
-        guard let focus else { return true }
-        return focus.state(for: focus.identity(of: task, reminders: reminders), now: now, on: now)
-          != .settled
+        guard let focus, !settledIdentities.isEmpty else { return true }
+        guard let id = focus.identity(of: task, reminders: reminders) else { return true }
+        return !settledIdentities.contains(id)
       }
       func greetingItem(_ item: WidgetItem) -> ButlerGreeting.Item {
         ButlerGreeting.Item(
           title: item.title, start: item.start,
           isAllDay: item.isAllDay || item.startedEarlier == true)
       }
-      return ButlerGreeting.Day(
+      let day = ButlerGreeting.Day(
         today: items.filter {
           calendar.isDate($0.start, inSameDayAs: now)
             && NextItems.isLeft($0, now: now, calendar: calendar)
@@ -333,6 +418,8 @@
         overdue: open.filter { $0.due.map { $0 < today } == true }.count,
         tomorrow: items.filter { calendar.isDate($0.start, inSameDayAs: tomorrow) }.map(
           greetingItem))
+      butlerDayCache = (cacheKey, day)
+      return day
     }
 
     private func storeContents() -> ([OneTask], [OneEvent], [OneAlarm])? {

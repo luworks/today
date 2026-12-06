@@ -2,10 +2,13 @@
   import SwiftUI
 
   extension Color {
+    private static let lightTraits = UITraitCollection(userInterfaceStyle: .light)
+    private static let darkTraits = UITraitCollection(userInterfaceStyle: .dark)
+
     /// Choose the higher-contrast text color for an opaque colored fill.
     package func contrastForeground(for scheme: ColorScheme) -> Color {
-      let style: UIUserInterfaceStyle = scheme == .dark ? .dark : .light
-      let fill = UIColor(self).resolvedColor(with: UITraitCollection(userInterfaceStyle: style))
+      let traits = scheme == .dark ? Self.darkTraits : Self.lightTraits
+      let fill = UIColor(self).resolvedColor(with: traits)
       var red: CGFloat = 0
       var green: CGFloat = 0
       var blue: CGFloat = 0

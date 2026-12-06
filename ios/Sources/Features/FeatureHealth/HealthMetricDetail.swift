@@ -1,6 +1,6 @@
 #if os(iOS)
-  import SwiftUI
   import Charts
+  import SwiftUI
   import TodayCore
   import TodayDesignSystem
   import TodayPlatform
@@ -31,23 +31,71 @@
       self.locale = locale
     }
 
-    private var latest: HealthPoint? { series.latest }
-    private var points: [HealthPoint] {
-      HealthStats.points(series, days: days, now: now, calendar: calendar)
-    }
-    private var stats: HealthRangeStats? {
-      HealthStats.range(series, days: days, now: now, calendar: calendar)
+    private struct DetailSnapshot {
+      let averageDays: Int
+      let window: HealthWindow
+      let points: [HealthPoint]
+      let stats: HealthRangeStats?
+      let averages: [HealthPoint]
+      let segments: [[HealthPoint]]
+      let yDomain: ClosedRange<Double>
+      let axisTicks: [Date]
+
+      init(
+        metric: HealthMetric, series: HealthSeries, days: Int, now: Date, units: HealthUnits,
+        calendar: Calendar
+      ) {
+        let window = HealthWindow(days: days, now: now, calendar: calendar)
+        let averageDays = MovingAverage.window(for: days)
+        let points = HealthStats.points(series, days: days, now: now, calendar: calendar)
+        let stats = HealthStats.range(series, days: days, now: now, calendar: calendar)
+        let averages: [HealthPoint] =
+          metric.isCumulative
+          ? []
+          : MovingAverage.series(
+            points: series.points, window: averageDays, days: window, calendar: calendar)
+        let segments =
+          averages.isEmpty ? [] : MovingAverage.segments(averages, calendar: calendar)
+        let axisTicks = HealthStats.axisTicks(days: days, now: now, calendar: calendar)
+
+        var lo = Double.infinity
+        var hi = -Double.infinity
+        for p in points {
+          let v = HealthFormat.displayValue(metric, p.value, units: units)
+          if v < lo { lo = v }
+          if v > hi { hi = v }
+        }
+        for p in averages {
+          let v = HealthFormat.displayValue(metric, p.value, units: units)
+          if v < lo { lo = v }
+          if v > hi { hi = v }
+        }
+        let domain: ClosedRange<Double>
+        if lo == .infinity {
+          domain = 0...1
+        } else if metric.shape == .bars {
+          domain = 0...max(hi * 1.1, 0.001)
+        } else {
+          let pad = max((hi - lo) * 0.25, abs(hi) * 0.01, 0.001)
+          domain = (lo - pad)...(hi + pad)
+        }
+
+        self.averageDays = averageDays
+        self.window = window
+        self.points = points
+        self.stats = stats
+        self.averages = averages
+        self.segments = segments
+        self.yDomain = domain
+        self.axisTicks = axisTicks
+      }
     }
 
-    private var averageDays: Int { MovingAverage.window(for: days) }
-    private var averages: [HealthPoint] {
-      guard !metric.isCumulative else { return [] }
-      return MovingAverage.series(
-        points: series.points, window: averageDays,
-        days: HealthWindow(days: days, now: now, calendar: calendar), calendar: calendar)
-    }
+    private var latest: HealthPoint? { series.latest }
 
     public var body: some View {
+      let snapshot = DetailSnapshot(
+        metric: metric, series: series, days: days, now: now, units: units, calendar: calendar)
       NavigationStack {
         ScrollView {
           VStack(alignment: .leading, spacing: 20) {
@@ -60,9 +108,9 @@
             PillSwitcher(
               items: [7, 30, 90], selection: $days,
               title: { "\($0) Days" }, identifier: { "health.range.\($0)" })
-            if !metric.isCumulative { legend }
-            chart
-            facts
+            if !metric.isCumulative { legend(averageDays: snapshot.averageDays) }
+            chart(snapshot)
+            facts(snapshot)
             OpenHealthButton()
           }
           .padding(.horizontal, 20)
@@ -88,17 +136,23 @@
     // MARK: Header
 
     private var header: some View {
-      HStack(alignment: .firstTextBaseline, spacing: 6) {
-        if let latest {
-          let value = HealthFormat.value(metric, latest.value, units: units, locale: locale)
-          ForEach(Array(value.parts.enumerated()), id: \.offset) { index, part in
+      let formatted = latest.map { point in
+        (
+          value: HealthFormat.value(metric, point.value, units: units, locale: locale),
+          dateLabel: HealthFormat.dateLabel(
+            point.date, now: now, calendar: calendar, locale: locale)
+        )
+      }
+      return HStack(alignment: .firstTextBaseline, spacing: 6) {
+        if let formatted {
+          ForEach(Array(formatted.value.parts.enumerated()), id: \.offset) { index, part in
             Text(part.number)
               .font(.system(size: 44, weight: .semibold, design: .rounded))
               .monospacedDigit()
               .padding(.leading, index > 0 ? 4 : 0)
             Text(part.unit).font(.title3).foregroundStyle(.secondary)
           }
-          Text(HealthFormat.dateLabel(latest.date, now: now, calendar: calendar, locale: locale))
+          Text(formatted.dateLabel)
             .font(.subheadline)
             .foregroundStyle(.secondary)
             .padding(.leading, 4)
@@ -112,9 +166,7 @@
       .minimumScaleFactor(0.6)
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(
-        latest.map {
-          "\(HealthFormat.value(metric, $0.value, units: units, locale: locale).text), \(HealthFormat.dateLabel($0.date, now: now, calendar: calendar, locale: locale))"
-        } ?? "No data"
+        formatted.map { "\($0.value.text), \($0.dateLabel)" } ?? "No data"
       )
       .accessibilityIdentifier("health.detail.value")
     }
@@ -125,22 +177,13 @@
       HealthFormat.displayValue(metric, p.value, units: units)
     }
 
-    private var yDomain: ClosedRange<Double> {
-      let values = (points + averages).map(shown)
-      guard let lo = values.min(), let hi = values.max() else { return 0...1 }
-      if metric.shape == .bars { return 0...max(hi * 1.1, 0.001) }
-      let pad = max((hi - lo) * 0.25, abs(hi) * 0.01, 0.001)
-      return (lo - pad)...(hi + pad)
-    }
-
     /// Sleep and daylight are drawn in hours, so their axis says so.
     private var axisUnit: String { metric == .sleep || metric == .daylight ? " h" : "" }
 
-    private var chart: some View {
-      let window = HealthWindow(days: days, now: now, calendar: calendar)
+    private func chart(_ snapshot: DetailSnapshot) -> some View {
       let dotted = StrokeStyle(lineWidth: 0.5, dash: [1, 3])
       return Group {
-        if points.isEmpty && averages.isEmpty {
+        if snapshot.points.isEmpty && snapshot.averages.isEmpty {
           Text("No data in the last \(days) days.")
             .font(.subheadline)
             .foregroundStyle(.secondary)
@@ -148,23 +191,21 @@
             .accessibilityIdentifier("health.detail.empty")
         } else {
           Chart {
-            ForEach(points, id: \.date) { p in
+            ForEach(snapshot.points, id: \.date) { p in
               if metric.shape == .bars {
                 BarMark(
                   x: .value("Day", p.date, unit: .day), y: .value(metric.title, shown(p)),
                   width: .ratio(0.7)
                 )
                 .foregroundStyle(HealthStyle.accent)
-                .clipShape(RoundedRectangle(cornerRadius: 2))
+                .cornerRadius(2)
               } else {
                 PointMark(x: .value("Date", p.date), y: .value(metric.title, shown(p)))
                   .symbolSize(days == 7 ? 18 : 10)
                   .foregroundStyle(HealthStyle.accent.opacity(0.35))
               }
             }
-            ForEach(
-              Array(MovingAverage.segments(averages, calendar: calendar).enumerated()), id: \.offset
-            ) { index, segment in
+            ForEach(Array(snapshot.segments.enumerated()), id: \.offset) { index, segment in
               ForEach(segment, id: \.date) { p in
                 LineMark(
                   x: .value("Date", p.date), y: .value("Average", shown(p)),
@@ -182,13 +223,12 @@
             }
           }
           .chartXScale(
-            domain: window.start...window.end,
+            domain: snapshot.window.start...snapshot.window.end,
             range: .plotDimension(startPadding: 4, endPadding: 28)
           )
-          .chartYScale(domain: yDomain)
+          .chartYScale(domain: snapshot.yDomain)
           .chartXAxis {
-            AxisMarks(values: HealthStats.axisTicks(days: days, now: now, calendar: calendar)) {
-              _ in
+            AxisMarks(values: snapshot.axisTicks) { _ in
               AxisGridLine(stroke: dotted)
               AxisValueLabel(
                 format: Date.FormatStyle(
@@ -212,7 +252,7 @@
       }
     }
 
-    private var legend: some View {
+    private func legend(averageDays: Int) -> some View {
       HStack(spacing: 16) {
         Label {
           Text("Readings")
@@ -239,15 +279,15 @@
         : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
     }
 
-    private var facts: some View {
+    private func facts(_ snapshot: DetailSnapshot) -> some View {
       VStack(alignment: .leading, spacing: 14) {
         factsLayout {
-          fact("Average", stats?.average)
-          fact("Low", stats?.low)
-          fact("High", stats?.high)
+          fact("Average", snapshot.stats?.average)
+          fact("Low", snapshot.stats?.low)
+          fact("High", snapshot.stats?.high)
         }
-        if !metric.isCumulative { trend }
-        if let change = stats?.change {
+        if !metric.isCumulative { trend(snapshot) }
+        if let change = snapshot.stats?.change {
           Text(
             "Average \(HealthFormat.change(metric, change, units: units, locale: locale)) vs previous \(days) days"
           )
@@ -258,17 +298,17 @@
       }
     }
 
-    private var trend: some View {
+    private func trend(_ snapshot: DetailSnapshot) -> some View {
       VStack(alignment: .leading, spacing: 2) {
         Text("Trend").font(.footnote).foregroundStyle(.secondary)
-        if let latest = averages.last {
+        if let latest = snapshot.averages.last {
           Text(HealthFormat.value(metric, latest.value, units: units, locale: locale).text)
             .font(.headline).monospacedDigit()
           Text(
-            "\(averageDays)-day average · \(HealthFormat.dateLabel(latest.date, now: now, calendar: calendar, locale: locale))"
+            "\(snapshot.averageDays)-day average · \(HealthFormat.dateLabel(latest.date, now: now, calendar: calendar, locale: locale))"
           )
           .font(.footnote).foregroundStyle(.secondary)
-          if let first = averages.first, first.date != latest.date {
+          if let first = snapshot.averages.first, first.date != latest.date {
             Text(
               "\(HealthFormat.change(metric, latest.value - first.value, units: units, locale: locale)) over \(days) days"
             )
@@ -278,7 +318,7 @@
               .font(.footnote).foregroundStyle(.secondary)
           }
         } else {
-          Text("At least two readings in a \(averageDays)-day window are needed.")
+          Text("At least two readings in a \(snapshot.averageDays)-day window are needed.")
             .font(.footnote).foregroundStyle(.secondary)
         }
       }

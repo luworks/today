@@ -1,12 +1,34 @@
 #if os(iOS)
-  import TodayCore
-  import TodayShared
-  import TodayData
-  import TodayPlatform
   import EventKit
   import SwiftData
   import SwiftUI
+  import TodayCore
+  import TodayData
+  import TodayPlatform
+  import TodayShared
   import os
+
+  /// Off-main EventKit lookup for linked reminders missing from the recent 30-day fetch window.
+  private actor ReminderItemProbe {
+    private var store: EKEventStore?
+
+    func lookup(ids: [String], calendar: Calendar) -> [String: RemindersSync.Remote] {
+      guard !ids.isEmpty, !Task.isCancelled,
+        EKEventStore.authorizationStatus(for: .reminder) == .fullAccess
+      else { return [:] }
+      let store = self.store ?? EKEventStore()
+      self.store = store
+      var found: [String: RemindersSync.Remote] = [:]
+      found.reserveCapacity(ids.count)
+      for id in ids {
+        guard !Task.isCancelled else { return [:] }
+        if let reminder = store.calendarItem(withIdentifier: id) as? EKReminder {
+          found[id] = RemindersSync.Remote(reminder, calendar: calendar)
+        }
+      }
+      return found
+    }
+  }
 
   /// Two-way sync between the app's reminders and lists (SwiftData) and Apple Reminders (EventKit).
   ///
@@ -45,10 +67,7 @@
           forName: .EKEventStoreChanged, object: s, queue: .main
         ) { [weak self] _ in
           Task { @MainActor in
-            guard let self, !self.disposed else { return }
-            self.focusIdentities.removeAll()
-            self.version += 1
-            self.scheduleReconcile()
+            self?.handleStoreChange()
           }
         })
       return s
@@ -58,11 +77,42 @@
     @ObservationIgnored private weak var ledger: Ledger?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var debounce: Task<Void, Never>?
+    @ObservationIgnored private var storeChangeDebounce: Task<Void, Never>?
     @ObservationIgnored private var running = false
     @ObservationIgnored private var again = false
+    @ObservationIgnored private var isSavingInsidePass = false
+    @ObservationIgnored private var isWritingStoreInPass = false
+    @ObservationIgnored private var lastSelfStoreWriteAt: Date?
     @ObservationIgnored private var completionFence = ReminderCompletionFence()
     // Display-only scalar identities from the accepted import. A miss is not a deletion.
     @ObservationIgnored private var focusIdentities: [String: FocusIdentity] = [:]
+    @ObservationIgnored private var cachedFP: [String: String]?
+    @ObservationIgnored private var cachedBase: Set<String>?
+    @ObservationIgnored private var cachedListBase: Set<String>?
+    @ObservationIgnored private var verifiedCompletedIDs: Set<String> = []
+    @ObservationIgnored private let itemProbe = ReminderItemProbe()
+
+    private func markSelfStoreWrite() {
+      lastSelfStoreWriteAt = Date.now
+    }
+
+    private func handleStoreChange() {
+      guard !disposed else { return }
+      if isWritingStoreInPass { return }
+      if let last = lastSelfStoreWriteAt, Date.now.timeIntervalSince(last) < 0.35 {
+        return
+      }
+      storeChangeDebounce?.cancel()
+      storeChangeDebounce = Task { @MainActor [weak self] in
+        do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+        guard let self, !self.disposed, !Task.isCancelled else { return }
+        self.storeChangeDebounce = nil
+        self.verifiedCompletedIDs.removeAll()
+        self.focusIdentities.removeAll()
+        self.version += 1
+        self.scheduleReconcile()
+      }
+    }
 
     /// Session-only Undo payload; no app model or persistence schema is extended.
     private struct DeletedReminderPayload {
@@ -180,12 +230,42 @@
       disposed = true
       generation += 1
       focusIdentities.removeAll()
+      cachedFP = nil
+      cachedBase = nil
+      cachedListBase = nil
+      verifiedCompletedIDs.removeAll()
       observers.forEach(NotificationCenter.default.removeObserver)
       observers.removeAll()
       debounce?.cancel()
       debounce = nil
+      storeChangeDebounce?.cancel()
+      storeChangeDebounce = nil
       container = nil
       deletedReminderPayloads.removeAll()
+    }
+
+    nonisolated private static func shouldReconcile(for notification: Notification) -> Bool {
+      guard let userInfo = notification.userInfo else { return true }
+      let keys: [ModelContext.NotificationKey] = [
+        .insertedIdentifiers, .updatedIdentifiers, .deletedIdentifiers,
+      ]
+      var sawAnyKey = false
+      for key in keys {
+        guard let raw = userInfo[key] ?? userInfo[key.rawValue] else { continue }
+        sawAnyKey = true
+        let ids: [PersistentIdentifier]
+        if let array = raw as? [PersistentIdentifier] {
+          ids = array
+        } else if let set = raw as? Set<PersistentIdentifier> {
+          ids = Array(set)
+        } else {
+          return true
+        }
+        if ids.contains(where: { $0.entityName == "OneTask" || $0.entityName == "OneList" }) {
+          return true
+        }
+      }
+      return !sawAnyKey
     }
 
     /// Titles are personal: they are only logged in debug builds.
@@ -205,14 +285,25 @@
       self.ledger = ledger
       observers.append(
         NotificationCenter.default.addObserver(
-          forName: ModelContext.didSave, object: container.mainContext, queue: .main
-        ) { [weak self] _ in
-          Task { @MainActor in
-            guard let self, !self.disposed else { return }
-            #if DEBUG
-              self.debugWriteConcurrentNoteIfNeeded(container.mainContext)
-            #endif
-            self.scheduleReconcile()
+          forName: ModelContext.didSave, object: container.mainContext, queue: nil
+        ) { [weak self] notification in
+          guard Self.shouldReconcile(for: notification) else { return }
+          if Thread.isMainThread {
+            MainActor.assumeIsolated {
+              guard let self, !self.disposed, !self.isSavingInsidePass else { return }
+              #if DEBUG
+                self.debugWriteConcurrentNoteIfNeeded(container.mainContext)
+              #endif
+              self.scheduleReconcile()
+            }
+          } else {
+            Task { @MainActor in
+              guard let self, !self.disposed, !self.isSavingInsidePass else { return }
+              #if DEBUG
+                self.debugWriteConcurrentNoteIfNeeded(container.mainContext)
+              #endif
+              self.scheduleReconcile()
+            }
           }
         })
       #if DEBUG
@@ -281,8 +372,14 @@
     package func forgetLink() {
       generation += 1
       focusIdentities.removeAll()
+      cachedFP = nil
+      cachedBase = nil
+      cachedListBase = nil
+      verifiedCompletedIDs.removeAll()
       debounce?.cancel()
       debounce = nil
+      storeChangeDebounce?.cancel()
+      storeChangeDebounce = nil
       again = false
       for k in [
         Self.baseKey, Self.listBaseKey, Self.fpKey, Self.uploadFromKey, Self.pendingKey,
@@ -466,7 +563,9 @@
         var fp = storedFP
         fp[accepted.id] = accepted.fingerprint
         storedFP = fp
-        saveSet(loadSet(Self.baseKey).union([accepted.id]), Self.baseKey)
+        var base = loadBase()
+        base.insert(accepted.id)
+        saveBase(base)
       }
       scheduleReconcile(after: .milliseconds(50))
     }
@@ -1060,6 +1159,16 @@
       }
     }
 
+    private static let paletteRGB: [(r: CGFloat, g: CGFloat, b: CGFloat)] =
+      ReminderPalette.colors.map { color in
+        var r: CGFloat = 0
+        var g: CGFloat = 0
+        var b: CGFloat = 0
+        var a: CGFloat = 0
+        UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a)
+        return (r, g, b)
+      }
+
     /// The palette color nearest to a calendar color.
     package static func colorIndex(for cg: CGColor) -> Int {
       let ui = UIColor(cgColor: cg)
@@ -1070,13 +1179,8 @@
       ui.getRed(&r, green: &g, blue: &b, alpha: &a)
       var best = 6
       var bestD = CGFloat.greatestFiniteMagnitude
-      for (i, c) in ReminderPalette.colors.enumerated() {
-        var cr: CGFloat = 0
-        var cg2: CGFloat = 0
-        var cb: CGFloat = 0
-        var ca: CGFloat = 0
-        UIColor(c).getRed(&cr, green: &cg2, blue: &cb, alpha: &ca)
-        let d = (r - cr) * (r - cr) + (g - cg2) * (g - cg2) + (b - cb) * (b - cb)
+      for (i, rgb) in paletteRGB.enumerated() {
+        let d = (r - rgb.r) * (r - rgb.r) + (g - rgb.g) * (g - rgb.g) + (b - rgb.b) * (b - rgb.b)
         if d < bestD {
           bestD = d
           best = i
@@ -1131,9 +1235,40 @@
       Set(defaults.stringArray(forKey: key) ?? [])
     }
     private func saveSet(_ s: Set<String>, _ key: String) { defaults.set(Array(s), forKey: key) }
+    private func loadBase() -> Set<String> {
+      if let cachedBase { return cachedBase }
+      let loaded = loadSet(Self.baseKey)
+      cachedBase = loaded
+      return loaded
+    }
+    private func saveBase(_ s: Set<String>) {
+      guard s != cachedBase else { return }
+      cachedBase = s
+      defaults.set(Array(s), forKey: Self.baseKey)
+    }
+    private func loadListBase() -> Set<String> {
+      if let cachedListBase { return cachedListBase }
+      let loaded = loadSet(Self.listBaseKey)
+      cachedListBase = loaded
+      return loaded
+    }
+    private func saveListBase(_ s: Set<String>) {
+      guard s != cachedListBase else { return }
+      cachedListBase = s
+      defaults.set(Array(s), forKey: Self.listBaseKey)
+    }
     private var storedFP: [String: String] {
-      get { (defaults.dictionary(forKey: Self.fpKey) as? [String: String]) ?? [:] }
-      set { defaults.set(newValue, forKey: Self.fpKey) }
+      get {
+        if let cachedFP { return cachedFP }
+        let loaded = (defaults.dictionary(forKey: Self.fpKey) as? [String: String]) ?? [:]
+        cachedFP = loaded
+        return loaded
+      }
+      set {
+        guard newValue != cachedFP else { return }
+        cachedFP = newValue
+        defaults.set(newValue, forKey: Self.fpKey)
+      }
     }
 
     private func fetchRemote() async -> [Remote] {
@@ -1144,8 +1279,8 @@
       let since = runtime.calendar.date(byAdding: .day, value: -30, to: runtime.now())
       let done = store.predicateForCompletedReminders(
         withCompletionDateStarting: since, ending: nil, calendars: cals)
-      let incomplete = await Self.fetch(store, open, calendar: runtime.calendar)
-      let completed = await Self.fetch(store, done, calendar: runtime.calendar)
+      let calendar = runtime.calendar
+      let fetched = await Self.fetchBoth(store, open, done, calendar: calendar)
       #if DEBUG
         if debugOpsDone, arguments.contains("-uiTestingDelayReminderFetchAfterFirst") {
           // Retain an actual old EventKit snapshot while the UI submits a newer explicit edit.
@@ -1154,18 +1289,40 @@
           try? await Task.sleep(for: .seconds(8))
         }
       #endif
-      return incomplete + completed
+      return fetched
     }
 
-    /// The store and predicates stay on their owning actor. The callback copies EventKit rows
-    /// immediately into Sendable values before resuming the actor's continuation.
-    /// Explicit Sendable callbacks avoid inheriting MainActor for EventKit's background delivery.
-    private static func fetch(_ store: EKEventStore, _ predicate: NSPredicate, calendar: Calendar)
-      async -> [Remote]
-    {
-      await withCheckedContinuation { c in
-        store.fetchReminders(matching: predicate) { @Sendable reminders in
-          c.resume(returning: (reminders ?? []).map { Remote($0, calendar: calendar) })
+    /// The store and predicates stay on `@MainActor`. Both `fetchReminders` calls run concurrently
+    /// on EventKit's background queue, copying rows into `Sendable` values before resuming once.
+    private static func fetchBoth(
+      _ store: EKEventStore, _ first: NSPredicate, _ second: NSPredicate, calendar: Calendar
+    ) async -> [Remote] {
+      struct State: Sendable {
+        var first: [Remote]?
+        var second: [Remote]?
+      }
+      return await withCheckedContinuation { continuation in
+        let state = OSAllocatedUnfairLock(initialState: State())
+        let finish: @Sendable () -> Void = {
+          let pair: ([Remote], [Remote])? = state.withLock { current in
+            guard let firstRows = current.first, let secondRows = current.second else { return nil }
+            current.first = nil
+            current.second = nil
+            return (firstRows, secondRows)
+          }
+          if let (firstRows, secondRows) = pair {
+            continuation.resume(returning: firstRows + secondRows)
+          }
+        }
+        store.fetchReminders(matching: first) { @Sendable reminders in
+          let rows = (reminders ?? []).map { Remote($0, calendar: calendar) }
+          state.withLock { $0.first = rows }
+          finish()
+        }
+        store.fetchReminders(matching: second) { @Sendable reminders in
+          let rows = (reminders ?? []).map { Remote($0, calendar: calendar) }
+          state.withLock { $0.second = rows }
+          finish()
         }
       }
     }
@@ -1184,10 +1341,13 @@
       let allCalendars = store.calendars(for: .reminder)
       let calByID = Dictionary(
         uniqueKeysWithValues: allCalendars.map { ($0.calendarIdentifier, $0) })
+      let defaultCal = store.defaultCalendarForNewReminders()
+      let defaultCalID = defaultCal?.calendarIdentifier
       var lists = try context.fetch(FetchDescriptor<OneList>())
-      var listBase = loadSet(Self.listBaseKey)
+      var listBase = loadListBase()
       var remoteDeletes = 0
-      var pendingLists = loadSet(Self.pendingListsKey)
+      let initialPendingLists = loadSet(Self.pendingListsKey)
+      var pendingLists = initialPendingLists
       // A delete Apple refused (or one over this pass's cap) stays pending and is tried again next time. Forgetting it
       // would make the next pass see the list in Apple as new and bring it back ("deleted, then it came back").
       var listsToRetry = Set<String>()
@@ -1197,6 +1357,11 @@
           var removed = false
           if remoteDeletes <= Self.maxRemoteDeletes {
             do {
+              isWritingStoreInPass = true
+              defer {
+                isWritingStoreInPass = false
+                markSelfStoreWrite()
+              }
               try store.removeCalendar(cal, commit: true)
               removed = true
             } catch {
@@ -1214,44 +1379,85 @@
       // not brought back this pass, even when the delete is retried later
       let deletedLists = pendingLists
       pendingLists = listsToRetry
-      saveSet(pendingLists, Self.pendingListsKey)
+      if pendingLists != initialPendingLists {
+        saveSet(pendingLists, Self.pendingListsKey)
+      }
       let calendars = allCalendars.filter { !deletedLists.contains($0.calendarIdentifier) }
+
+      var listByExternalID: [String: OneList] = [:]
+      listByExternalID.reserveCapacity(lists.count)
+      var unlinkedListByName: [String: [OneList]] = [:]
+      var minOrder = Int.max
+      var maxOrder = Int.min
+      for l in lists {
+        if let id = l.externalID, listByExternalID[id] == nil {
+          listByExternalID[id] = l
+        } else if l.externalID == nil {
+          unlinkedListByName[l.name, default: []].append(l)
+        }
+        if l.order < minOrder { minOrder = l.order }
+        if l.order > maxOrder { maxOrder = l.order }
+      }
+      if lists.isEmpty {
+        minOrder = 0
+        maxOrder = -1
+      }
 
       for cal in calendars {
         let id = cal.calendarIdentifier
-        let remoteFP = "\(cal.title)\u{1F}\(Self.colorIndex(for: cal.cgColor))"
-        if let local = lists.first(where: { $0.externalID == id })
-          ?? lists.first(where: { $0.externalID == nil && $0.name == cal.title })
-        {
-          if local.externalID != id { local.externalID = id }
+        let colorIdx = Self.colorIndex(for: cal.cgColor)
+        let remoteFP = "\(cal.title)\u{1F}\(colorIdx)"
+        let local: OneList?
+        if let linked = listByExternalID[id] {
+          local = linked
+        } else if let matched = unlinkedListByName[cal.title]?.first(where: {
+          $0.externalID == nil
+        }) {
+          local = matched
+        } else {
+          local = nil
+        }
+        if let local {
+          if local.externalID != id {
+            local.externalID = id
+            listByExternalID[id] = local
+          }
           let localFP = Self.fingerprint(of: local)
           let agreed = fp["list:" + id]
           if agreed == nil || (remoteFP != agreed) {
             // Apple changed (or first link): take Apple's name and color.
             if local.name != cal.title { renameTasks(from: local.name, to: cal.title, in: context) }
             if local.name != cal.title { local.name = cal.title }
-            let ci = Self.colorIndex(for: cal.cgColor)
-            if local.colorIndex != ci { local.colorIndex = ci }
+            if local.colorIndex != colorIdx { local.colorIndex = colorIdx }
           } else if localFP != agreed, cal.allowsContentModifications {
             // Only the app changed: write it to Apple.
             cal.title = local.name
             cal.cgColor = UIColor(ReminderPalette.color(local.colorIndex)).cgColor
+            isWritingStoreInPass = true
             try? store.saveCalendar(cal, commit: true)
+            isWritingStoreInPass = false
+            markSelfStoreWrite()
           }
           fp["list:" + id] = Self.fingerprint(of: local)
           listBase.insert(id)
         } else {
           // Apple's default list goes first, like in Apple Reminders.
-          let isDefault =
-            cal.calendarIdentifier == store.defaultCalendarForNewReminders()?.calendarIdentifier
+          let isDefault = id == defaultCalID
+          let order: Int
+          if isDefault {
+            order = minOrder - 1
+            minOrder = order
+          } else {
+            order = maxOrder + 1
+            maxOrder = order
+          }
           let o = OneList(
-            name: cal.title, colorIndex: Self.colorIndex(for: cal.cgColor), symbol: "list.bullet",
-            order: isDefault
-              ? (lists.map(\.order).min() ?? 0) - 1 : (lists.map(\.order).max() ?? -1) + 1)
+            name: cal.title, colorIndex: colorIdx, symbol: "list.bullet", order: order)
           o.createdAt = runtime.now()
           o.externalID = id
           context.insert(o)
           lists.append(o)
+          listByExternalID[id] = o
           fp["list:" + id] = Self.fingerprint(of: o)
           listBase.insert(id)
         }
@@ -1266,19 +1472,27 @@
       }
       // New local lists (created after connecting) go to Apple.
       for l in lists where l.externalID == nil && l.createdAt >= uploadFrom {
-        guard let source = store.defaultCalendarForNewReminders()?.source else { break }
+        guard let source = defaultCal?.source else { break }
         let cal = EKCalendar(for: .reminder, eventStore: store)
         cal.title = l.name
         cal.cgColor = UIColor(ReminderPalette.color(l.colorIndex)).cgColor
         cal.source = source
-        if (try? store.saveCalendar(cal, commit: true)) != nil {
+        isWritingStoreInPass = true
+        let saved = (try? store.saveCalendar(cal, commit: true)) != nil
+        isWritingStoreInPass = false
+        markSelfStoreWrite()
+        if saved {
           l.externalID = cal.calendarIdentifier
           listBase.insert(cal.calendarIdentifier)
           fp["list:" + cal.calendarIdentifier] = Self.fingerprint(of: l)
         }
       }
-      saveSet(listBase, Self.listBaseKey)
-      if context.hasChanges { try context.save() }
+      saveListBase(listBase)
+      if context.hasChanges {
+        isSavingInsidePass = true
+        defer { isSavingInsidePass = false }
+        try context.save()
+      }
 
       // ---- Reminders ----
       let completionRevision = completionFence.revision
@@ -1296,25 +1510,33 @@
       acceptFocusSnapshot(remote)
       let remoteByID = Dictionary(remote.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
       var tasks = try context.fetch(FetchDescriptor<OneTask>())
-      var base = loadSet(Self.baseKey)
+      var base = loadBase()
       let pending = loadSet(Self.pendingKey)
       var remindersToRetry = Set<String>()
       let calendarByTitle = Dictionary(
         calendars.map { ($0.title, $0) }, uniquingKeysWith: { a, _ in a })
-      let defaultCal = store.defaultCalendarForNewReminders()
 
       // Link unlinked local tasks to an Apple reminder with the same title and list (never duplicate).
+      struct UnlinkedKey: Hashable {
+        let title: String
+        let listTitle: String?
+      }
       var taskByExternalID: [String: OneTask] = [:]
+      taskByExternalID.reserveCapacity(tasks.count)
+      var unlinkedByKey: [UnlinkedKey: [OneTask]] = [:]
       for t in tasks {
-        if let id = t.externalID, taskByExternalID[id] == nil { taskByExternalID[id] = t }
+        if let id = t.externalID {
+          if taskByExternalID[id] == nil { taskByExternalID[id] = t }
+        } else {
+          let key = UnlinkedKey(
+            title: t.title, listTitle: t.listName.isEmpty ? defaultCal?.title : t.listName)
+          unlinkedByKey[key, default: []].append(t)
+        }
       }
       var claimed = Set(taskByExternalID.keys)
       for r in remote where !claimed.contains(r.id) {
-        // A task with no list lives in Apple's default list.
-        if let t = tasks.first(where: {
-          $0.externalID == nil && $0.title == r.title
-            && ($0.listName.isEmpty ? defaultCal?.title : $0.listName) == r.listTitle
-        }) {
+        let key = UnlinkedKey(title: r.title, listTitle: r.listTitle)
+        if let t = unlinkedByKey[key]?.first(where: { $0.externalID == nil }) {
           t.externalID = r.id
           taskByExternalID[r.id] = t
           claimed.insert(r.id)
@@ -1366,7 +1588,12 @@
             }
             // One reminder Apple refuses must not stop the rest of the pass (or its uploads).
             do {
-              try push(t, remote: r)
+              isWritingStoreInPass = true
+              defer {
+                isWritingStoreInPass = false
+                markSelfStoreWrite()
+              }
+              try push(t, remote: r, calendarByTitle: calendarByTitle)
               fp[r.id] = Self.fingerprint(of: t)
             } catch {
               skipped(error, ledger: ledger)
@@ -1381,6 +1608,11 @@
             let ek = store.calendarItem(withIdentifier: r.id) as? EKReminder
           {
             do {
+              isWritingStoreInPass = true
+              defer {
+                isWritingStoreInPass = false
+                markSelfStoreWrite()
+              }
               try store.remove(ek, commit: true)
               removed = true
             } catch {
@@ -1409,36 +1641,57 @@
         }
       }
 
-      // Linked tasks Apple no longer lists as open: completed there (still exists) or deleted there.
+      // Linked tasks Apple no longer lists in the 30-day window: probe off-main to avoid N+1 MainActor XPC.
+      var missingToCheck: [(task: OneTask, id: String)] = []
       for t in tasks {
         guard let id = t.externalID, remoteByID[id] == nil else { continue }
-        if let ek = store.calendarItem(withIdentifier: id) as? EKReminder {
-          if t.isDone == false, ek.isCompleted {
-            t.isDone = true
-            t.doneAt = ek.completionDate ?? runtime.now()
-            recordCompletedInApple(t, due: t.due, ledger: ledger, context: context)
-            fp[id] = Self.fingerprint(of: t)
-          } else if !t.isDone, !ek.isCompleted {
-            let r = Remote(ek, calendar: runtime.calendar)
-            apply(r, to: t)
-            fp[id] = r.fingerprint
+        if t.isDone && base.contains(id) && verifiedCompletedIDs.contains(id) { continue }
+        missingToCheck.append((t, id))
+      }
+      if !missingToCheck.isEmpty {
+        let probed = await itemProbe.lookup(
+          ids: missingToCheck.map(\.id), calendar: runtime.calendar)
+        guard !disposed, !Task.isCancelled, passGeneration == generation else { return }
+        guard completionFence.accepts(snapshot: completionRevision) else {
+          #if DEBUG
+            debugRejectedFetches += 1
+          #endif
+          again = true
+          return
+        }
+        for (t, id) in missingToCheck {
+          guard !t.isDeleted, t.externalID == id else { continue }
+          if let remoteItem = probed[id] {
+            if !t.isDone, remoteItem.isDone {
+              t.isDone = true
+              t.doneAt = remoteItem.doneAt ?? runtime.now()
+              recordCompletedInApple(t, due: t.due, ledger: ledger, context: context)
+              fp[id] = Self.fingerprint(of: t)
+              verifiedCompletedIDs.insert(id)
+            } else if !t.isDone, !remoteItem.isDone {
+              apply(remoteItem, to: t)
+              fp[id] = remoteItem.fingerprint
+            } else if t.isDone, remoteItem.isDone {
+              verifiedCompletedIDs.insert(id)
+            }
+          } else if base.contains(id) {
+            ledger.record(
+              .deleted, title: t.title, actor: .agent("Apple Reminders"), channel: .sync,
+              approval: .observed,
+              context: context)
+            context.delete(t)
+            base.remove(id)
+            fp[id] = nil
+            verifiedCompletedIDs.remove(id)
+          } else {
+            // the link was stale (e.g. a restored backup); treat it as a new local task
+            t.externalID = nil
           }
-        } else if base.contains(id) {
-          ledger.record(
-            .deleted, title: t.title, actor: .agent("Apple Reminders"), channel: .sync,
-            approval: .observed,
-            context: context)
-          context.delete(t)
-          base.remove(id)
-          fp[id] = nil
-        } else {
-          // the link was stale (e.g. a restored backup); treat it as a new local task
-          t.externalID = nil
         }
       }
 
       // app -> Apple: tasks created after connecting
-      for t in tasks where t.externalID == nil && t.createdAt >= uploadFrom {
+      for t in tasks where !t.isDeleted && t.externalID == nil && t.createdAt >= uploadFrom {
         let cal = (t.listName.isEmpty ? nil : calendarByTitle[t.listName]) ?? defaultCal
         guard let cal else { continue }
         // Apple needs a date on a repeating reminder (code 18); like Apple's own app, it gets today.
@@ -1459,6 +1712,11 @@
         let ek = EKReminder(eventStore: store)
         ek.calendar = cal
         do {
+          isWritingStoreInPass = true
+          defer {
+            isWritingStoreInPass = false
+            markSelfStoreWrite()
+          }
           try write(t, to: ek)
         } catch {
           // Left unlinked: the next pass tries again.
@@ -1473,9 +1731,15 @@
 
       // Publish an agreed baseline only after its local side is durable. A failed local save
       // must not make an old disk copy look like a new request to reopen an accepted completion.
-      if context.hasChanges { try context.save() }
-      saveSet(base, Self.baseKey)
-      saveSet(remindersToRetry, Self.pendingKey)
+      if context.hasChanges {
+        isSavingInsidePass = true
+        defer { isSavingInsidePass = false }
+        try context.save()
+      }
+      saveBase(base)
+      if remindersToRetry != pending {
+        saveSet(remindersToRetry, Self.pendingKey)
+      }
       storedFP = fp
       log.info(
         "sync ok: \(tasks.count) local, \(remote.count) in Apple Reminders, \(calendars.count) lists, \(remoteDeletes) Apple deletes"
@@ -1526,12 +1790,14 @@
     }
 
     /// App -> Apple for an existing reminder.
-    private func push(_ t: OneTask, remote r: Remote) throws {
+    private func push(_ t: OneTask, remote r: Remote, calendarByTitle: [String: EKCalendar]) throws
+    {
       guard let ek = store.calendarItem(withIdentifier: r.id) as? EKReminder else {
         throw CompletionError.missing
       }
       if t.listName != r.listTitle,
-        let cal = store.calendars(for: .reminder).first(where: { $0.title == t.listName })
+        let cal = calendarByTitle[t.listName]
+          ?? store.calendars(for: .reminder).first(where: { $0.title == t.listName })
       {
         ek.calendar = cal
       }

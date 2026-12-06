@@ -24,26 +24,31 @@
 
     @ObservationIgnored private let log = Logger(subsystem: "com.luworks.today", category: "travel")
     @ObservationIgnored private var cache: [String: TravelEstimate] = [:]
+    @ObservationIgnored private var cacheLoaded = false
     @ObservationIgnored private var queued: [String: Job] = [:]
     @ObservationIgnored private var inFlight: Set<String> = []
     /// Address → resolved place for this launch (several events at the same address need one search).
     @ObservationIgnored private var askedThisLaunch = false
     @ObservationIgnored private var requestedFix = false
     @ObservationIgnored private var resolved: [String: MKMapItem] = [:]
+    @ObservationIgnored private var searchTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let runtime: PlannerRuntime
     @ObservationIgnored private var disposed = false
     @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var flushTask: Task<Void, Never>?
     @ObservationIgnored private var permissionRequests: Set<String> = []
     @ObservationIgnored private var requestIDs: [String: UUID] = [:]
     @ObservationIgnored private var deferred: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var searches: [String: MKLocalSearch] = [:]
     @ObservationIgnored private var directions: [String: MKDirections] = [:]
+    @ObservationIgnored private var lastAuthStatus: CLAuthorizationStatus?
     @ObservationIgnored private var locationManager: CLLocationManager?
 
     private var manager: CLLocationManager {
       if let locationManager { return locationManager }
       let m = CLLocationManager()
+      lastAuthStatus = m.authorizationStatus
       m.delegate = self
       locationManager = m
       return m
@@ -55,7 +60,30 @@
       let start: Date
     }
 
+    private struct FormatterKey: Hashable {
+      let locale: String
+      let calendar: Calendar.Identifier
+      let timeZone: String
+    }
+
+    private static var timeFormatters: [FormatterKey: DateFormatter] = [:]
     private static let cacheKey = "today.travel.cache"
+
+    private static func timeFormatter(locale: Locale, calendar: Calendar) -> DateFormatter {
+      let key = FormatterKey(
+        locale: locale.identifier, calendar: calendar.identifier,
+        timeZone: calendar.timeZone.identifier)
+      if let cached = timeFormatters[key] { return cached }
+      let formatter = DateFormatter()
+      formatter.locale = locale
+      formatter.calendar = calendar
+      formatter.timeZone = calendar.timeZone
+      formatter.dateStyle = .none
+      formatter.timeStyle = .short
+      if timeFormatters.count >= 8 { timeFormatters.removeAll(keepingCapacity: true) }
+      timeFormatters[key] = formatter
+      return formatter
+    }
 
     /// The Settings toggle (on unless turned off).
     package var isEnabled: Bool { defaults.object(forKey: SettingsKey.travelTime) as? Bool ?? true }
@@ -64,6 +92,11 @@
       self.defaults = defaults
       self.runtime = runtime
       super.init()
+    }
+
+    private func loadCacheIfNeeded() {
+      guard !cacheLoaded else { return }
+      cacheLoaded = true
       if let data = defaults.data(forKey: Self.cacheKey),
         let saved = try? JSONDecoder().decode([String: TravelEstimate].self, from: data)
       {
@@ -87,6 +120,7 @@
       else { return nil }
       // Location refused: no estimate can be made, so don't queue anything.
       guard status != .denied, status != .restricted else { return nil }
+      loadCacheIfNeeded()
       let key = TravelTime.cacheKey(
         eventID: eventID, start: start, address: place.address, calendar: runtime.calendar)
       let cached = cache[key]
@@ -158,10 +192,10 @@
             self.pump()
             return
           }
+          self.loadCacheIfNeeded()
           self.cache[key] = TravelEstimate(seconds: seconds, computedAt: self.runtime.now())
-          self.save()
           self.version += 1
-          self.didUpdateEstimate?()
+          self.scheduleFlush()
           self.pump()
         }
       }
@@ -171,7 +205,7 @@
     private func eta(to place: TravelPlace, arrivingBy start: Date, key: String) async
       -> TimeInterval?
     {
-      guard let destination = await mapItem(for: place, key: key) else { return nil }
+      guard let destination = await mapItem(for: place) else { return nil }
       guard !disposed, !Task.isCancelled else { return nil }
       let request = MKDirections.Request()
       request.source = MKMapItem.forCurrentLocation()
@@ -193,37 +227,67 @@
     }
 
     /// The event's place: Apple Calendar's coordinate when it has one (no search), else an address search near you.
-    private func mapItem(for place: TravelPlace, key: String) async -> MKMapItem? {
+    private func mapItem(for place: TravelPlace) async -> MKMapItem? {
       guard !disposed, !Task.isCancelled else { return nil }
       if let lat = place.latitude, let lon = place.longitude {
         return MKMapItem(location: CLLocation(latitude: lat, longitude: lon), address: nil)
       }
       let address = place.address.trimmingCharacters(in: .whitespacesAndNewlines)
-      if let hit = resolved[address] { return hit }
-      let request = MKLocalSearch.Request()
-      request.naturalLanguageQuery = address
-      request.resultTypes = [.address, .pointOfInterest]
-      if let here = manager.location?.coordinate {
-        request.region = MKCoordinateRegion(
-          center: here, latitudinalMeters: 100_000, longitudinalMeters: 100_000)
+      let normalized = address.lowercased()
+      if let hit = resolved[normalized] { return hit }
+      let task: Task<Void, Never>
+      if let existing = searchTasks[normalized] {
+        task = existing
+      } else {
+        let created = Task { @MainActor [weak self] in
+          guard let self, !self.disposed, !Task.isCancelled else { return }
+          let request = MKLocalSearch.Request()
+          request.naturalLanguageQuery = address
+          request.resultTypes = [.address, .pointOfInterest]
+          if let here = self.manager.location?.coordinate {
+            request.region = MKCoordinateRegion(
+              center: here, latitudinalMeters: 100_000, longitudinalMeters: 100_000)
+          }
+          let search = MKLocalSearch(request: request)
+          self.searches[normalized] = search
+          defer {
+            if self.searches[normalized] === search {
+              self.searches.removeValue(forKey: normalized)
+            }
+            self.searchTasks.removeValue(forKey: normalized)
+          }
+          do {
+            let item = try await search.start().mapItems.first
+            guard !self.disposed, !Task.isCancelled, self.searches[normalized] === search else {
+              return
+            }
+            if let item { self.resolved[normalized] = item }
+          } catch {
+            guard !self.disposed, !Task.isCancelled else { return }
+            self.log.info("Address search failed: \((error as NSError).code, privacy: .public)")
+          }
+        }
+        searchTasks[normalized] = created
+        task = created
       }
+      await task.value
       guard !disposed, !Task.isCancelled else { return nil }
-      let search = MKLocalSearch(request: request)
-      searches[key] = search
-      defer { if searches[key] === search { searches.removeValue(forKey: key) } }
-      do {
-        let item = try await search.start().mapItems.first
-        guard !disposed, !Task.isCancelled, searches[key] === search else { return nil }
-        if let item { resolved[address] = item }
-        return item
-      } catch {
-        guard !disposed, !Task.isCancelled else { return nil }
-        log.info("Address search failed: \((error as NSError).code, privacy: .public)")
-        return nil
+      return resolved[normalized]
+    }
+
+    private func scheduleFlush() {
+      flushTask?.cancel()
+      flushTask = Task { @MainActor [weak self] in
+        try? await Task.sleep(for: .milliseconds(250))
+        guard let self, !self.disposed, !Task.isCancelled else { return }
+        self.flushTask = nil
+        self.save()
+        self.didUpdateEstimate?()
       }
     }
 
     private func save() {
+      loadCacheIfNeeded()
       cache = TravelTime.pruned(cache, now: runtime.now(), calendar: runtime.calendar)
       if let data = try? JSONEncoder().encode(cache) { defaults.set(data, forKey: Self.cacheKey) }
     }
@@ -233,18 +297,23 @@
       guard !disposed else { return }
       disposed = true
       didUpdateEstimate = nil
+      flushTask?.cancel()
+      flushTask = nil
       for task in deferred.values { task.cancel() }
       for task in tasks.values { task.cancel() }
+      for task in searchTasks.values { task.cancel() }
       for search in searches.values { search.cancel() }
       for direction in directions.values { direction.cancel() }
       permissionRequests.removeAll()
       requestIDs.removeAll()
       deferred.removeAll()
       tasks.removeAll()
+      searchTasks.removeAll()
       searches.removeAll()
       directions.removeAll()
       queued.removeAll()
       inFlight.removeAll()
+      lastAuthStatus = nil
       locationManager?.delegate = nil
       locationManager?.stopUpdatingLocation()
       locationManager = nil
@@ -258,6 +327,9 @@
         guard let self, !self.disposed, let current = self.locationManager,
           ObjectIdentifier(current) == source
         else { return }
+        let currentStatus = current.authorizationStatus
+        guard currentStatus != self.lastAuthStatus else { return }
+        self.lastAuthStatus = currentStatus
         self.version += 1
       }
     }
@@ -281,12 +353,7 @@
       guard
         let s = seconds(eventID: eventID, start: start, isAllDay: isAllDay, place: place, now: now)
       else { return nil }
-      let formatter = DateFormatter()
-      formatter.locale = runtime.locale
-      formatter.calendar = runtime.calendar
-      formatter.timeZone = runtime.calendar.timeZone
-      formatter.dateStyle = .none
-      formatter.timeStyle = .short
+      let formatter = Self.timeFormatter(locale: runtime.locale, calendar: runtime.calendar)
       return TravelTime.label(start: start, travelSeconds: s, now: now) {
         formatter.string(from: $0)
       }

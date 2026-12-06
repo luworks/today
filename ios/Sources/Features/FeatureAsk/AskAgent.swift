@@ -138,14 +138,19 @@
       }
     }
 
+    private static let contextDateFormatter: DateFormatter = {
+      let formatter = DateFormatter()
+      formatter.locale = Locale(identifier: "en_US_POSIX")
+      formatter.dateFormat = "EEE yyyy-MM-dd HH:mm"
+      return formatter
+    }()
+
     /// The turn context the model reads at the end of the user's message (§1.5 本轮上下文).
     static func context(
       now: Date, calendar: Calendar, locale: Locale, chinese: Bool, attached: String?
     ) -> String {
-      let f = DateFormatter()
-      f.locale = Locale(identifier: "en_US_POSIX")
-      f.timeZone = calendar.timeZone
-      f.dateFormat = "EEE yyyy-MM-dd HH:mm"
+      let f = contextDateFormatter
+      if f.timeZone != calendar.timeZone { f.timeZone = calendar.timeZone }
       var lines = [
         "[Context from the app, not the user]",
         "now: \(f.string(from: now)) (\(calendar.timeZone.identifier))",

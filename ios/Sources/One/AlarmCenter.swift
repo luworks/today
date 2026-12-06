@@ -1,17 +1,17 @@
 #if os(iOS)
-  import TodayCore
-  import TodayShared
-  import TodayData
-  import TodayPlatform
   import Foundation
   import SwiftData
   import SwiftUI
+  import TodayCore
+  import TodayData
+  import TodayPlatform
+  import TodayShared
   #if canImport(AlarmKit)
     import AlarmKit
   #endif
 
   /// What AlarmKit says an alarm is doing right now.
-  package enum AlarmLiveState: Equatable {
+  package enum AlarmLiveState: Equatable, Sendable {
     /// Waiting for its time.
     case scheduled
     /// Rang and the user tapped Snooze; it rings again when the countdown ends.
@@ -29,26 +29,27 @@
   @MainActor
   @Observable
   package final class AlarmCenter: AlarmService {
-    private let driver: Ringer
+    @ObservationIgnored private let driver: Ringer
+    @ObservationIgnored private var refreshTask: Task<Void, Never>?
     package init(driver: Ringer) {
       self.driver = driver
     }
     package var isAvailable: Bool { driver.isAvailable }
     package func sync(_ context: ModelContext) async {
       await driver.sync(context)
-      refreshStates()
+      await refreshStatesAsync()
     }
     package func commit(_ alarm: OneAlarm, context: ModelContext) async throws {
       try await driver.commit(alarm, context: context)
-      refreshStates()
+      await refreshStatesAsync()
     }
     package func cancel(_ alarm: OneAlarm) throws {
       try driver.cancel(alarm)
-      refreshStates()
+      scheduleRefreshStates()
     }
     package func stop(_ id: UUID) {
       driver.stop(id)
-      refreshStates()
+      scheduleRefreshStates()
     }
 
     package var authorization: AlarmAuthorization { driver.authorization }
@@ -79,7 +80,7 @@
         func watchAlarms(center: AlarmCenter) async {
           for await _ in driver.manager.alarmUpdates {
             guard !Task.isCancelled else { return }
-            center.refreshStates()
+            await center.refreshStatesAsync()
             await synchronize()
           }
         }
@@ -88,7 +89,7 @@
             guard !Task.isCancelled else { return }
             driver.receiveAuthorization(Ringer.authorization(state))
             await synchronize()
-            center.refreshStates()
+            await center.refreshStatesAsync()
           }
         }
       #endif
@@ -98,7 +99,7 @@
     /// Every update also runs a sync, so a one-time alarm that rang is switched off in the list.
     package func watch(context: ModelContext) async {
       #if canImport(AlarmKit)
-        refreshStates()
+        await refreshStatesAsync()
         let session = WatchSession(context: context, driver: driver)
         await withTaskGroup(of: Void.self) { group in
           group.addTask { await session.watchAlarms(center: self) }
@@ -107,22 +108,21 @@
       #endif
     }
 
-    private func refreshStates() {
+    private func scheduleRefreshStates() {
+      refreshTask?.cancel()
+      refreshTask = Task { @MainActor [weak self] in
+        await self?.refreshStatesAsync()
+      }
+    }
+
+    private func refreshStatesAsync() async {
       #if canImport(AlarmKit)
         guard authorization == .authorized else {
-          states = [:]
+          if !states.isEmpty { states = [:] }
           return
         }
-        var next: [UUID: AlarmLiveState] = [:]
-        for alarm in (try? driver.manager.alarms) ?? [] {
-          switch alarm.state {
-          case .scheduled: next[alarm.id] = .scheduled
-          case .countdown: next[alarm.id] = .snoozing
-          case .paused: next[alarm.id] = .paused
-          case .alerting: next[alarm.id] = .ringing
-          @unknown default: next[alarm.id] = .scheduled
-          }
-        }
+        let next = await driver.fetchLiveAlarms()
+        guard !Task.isCancelled else { return }
         if next != states { states = next }
       #endif
     }

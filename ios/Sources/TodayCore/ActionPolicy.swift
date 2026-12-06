@@ -229,20 +229,17 @@ public enum ActionPolicy {
     if ChatRouting.intent(t) != .conversation, !OneOffReminderRequest.isQuestion(t) { return true }
     // A polite request is phrased as a question; read what it asks for.
     guard
-      t.range(
-        of: #"^(?:can|could|would|will) you (?:explain|tell me|show me|see|read|remember)\b"#,
-        options: [.regularExpression, .caseInsensitive]) == nil,
-      let lead = t.range(
-        of:
-          #"^(?:(?:please\s+)?(?:can|could|would|will) you(?: please)?\s+|(?:请问)?(?:能不能|可不可以|能否|你能|你可以|您能|您可以|可以|能)(?:你|您)?(?:帮我|给我)?)"#,
-        options: [.regularExpression, .caseInsensitive])
+      !RegexCache.containsMatch(
+        #"^(?:can|could|would|will) you (?:explain|tell me|show me|see|read|remember)\b"#,
+        in: t, caseInsensitive: true),
+      let lead = RegexCache.firstRange(
+        #"^(?:(?:please\s+)?(?:can|could|would|will) you(?: please)?\s+|(?:请问)?(?:能不能|可不可以|能否|你能|你可以|您能|您可以|可以|能)(?:你|您)?(?:帮我|给我)?)"#,
+        in: t, caseInsensitive: true)
     else { return false }
-    let body = String(t[lead.upperBound...])
-      .replacingOccurrences(
-        of: #"(?:[,，]?\s*(?:吗|好吗|可以吗|行吗|好不好|可不可以|please))?\s*[?？.。!！]*$"#, with: "",
-        options: [.regularExpression, .caseInsensitive]
-      )
-      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let body = RegexCache.replacingMatches(
+      #"(?:[,，]?\s*(?:吗|好吗|可以吗|行吗|好不好|可不可以|please))?\s*[?？.。!！]*$"#,
+      in: String(t[lead.upperBound...]), with: "", caseInsensitive: true
+    ).trimmingCharacters(in: .whitespacesAndNewlines)
     return !body.isEmpty && ChatRouting.intent(body) != .conversation
       && !OneOffReminderRequest.isQuestion(body)
   }

@@ -254,11 +254,13 @@
     }
 
     private var decidedRow: some View {
-      VStack(alignment: .leading, spacing: 6) {
+      let summary = capture.summary(
+        now: presentation.now, calendar: presentation.calendar, locale: presentation.locale)
+      return VStack(alignment: .leading, spacing: 6) {
         VStack(alignment: .leading, spacing: 2) {
           CaptureTitleButton(title: capture.title, editable: status == .added, onSave: onRename)
             .font(.subheadline.weight(.semibold))
-          CaptureTimeButton(capture: $capture, status: status, onOpen: onShow)
+          CaptureTimeButton(capture: $capture, status: status, summary: summary, onOpen: onShow)
             .font(.caption)
           if capture.kind == .task, !capture.ringsAsAlarm {
             Label(capture.listLabel, systemImage: "list.bullet").font(.caption).foregroundStyle(
@@ -273,10 +275,7 @@
       .frame(maxWidth: .infinity, alignment: .leading)
       .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
       .accessibilityElement(children: .contain)
-      .accessibilityLabel(
-        status.accessibilityLabel(
-          for: capture, now: presentation.now, calendar: presentation.calendar,
-          locale: presentation.locale))
+      .accessibilityLabel("\(status.footerTitle): \(capture.title), \(summary)")
     }
   }
 

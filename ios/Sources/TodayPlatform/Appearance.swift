@@ -36,8 +36,12 @@
       let system = UIApplication.shared.preferredContentSizeCategory
       let size = UIContentSizeCategory(
         rawValue: Appearance.compactTextSize(system: system.rawValue))
-      // The override has no readable value until the first write, so always write it.
-      for window in windows { window.traitOverrides.preferredContentSizeCategory = size }
+      for window in windows {
+        let hasOverride = window.traitOverrides.contains(UITraitPreferredContentSizeCategory.self)
+        if !hasOverride || window.traitOverrides.preferredContentSizeCategory != size {
+          window.traitOverrides.preferredContentSizeCategory = size
+        }
+      }
     }
   }
 

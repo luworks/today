@@ -15,7 +15,7 @@ public protocol ActivityStoring: AnyObject {
   @discardableResult func insert(_ events: [ActivityEvent]) throws -> Int
 }
 
-public struct ActivityQuery: Equatable {
+public struct ActivityQuery: Equatable, Sendable {
   public init(
     tiers: [ActivityTier] = [], actors: Actors = .all, sinceMs: Int64? = nil, search: String? = nil,
     subjectRef: String? = nil, kinds: [String] = []
@@ -28,7 +28,7 @@ public struct ActivityQuery: Equatable {
     self.kinds = kinds
   }
   /// The Activity filter chips: All / You / AI / Agents (everything that is neither you nor Today AI).
-  public enum Actors: Equatable { case all, you, ai, others }
+  public enum Actors: Equatable, Sendable { case all, you, ai, others }
 
   /// Empty = every tier.
   public var tiers: [ActivityTier] = []
@@ -42,7 +42,7 @@ public struct ActivityQuery: Equatable {
 }
 
 /// Where the next page starts: after the last row of the previous one, in (ts, id) order, so rows arriving meanwhile do not shift pages.
-public struct ActivityCursor: Equatable {
+public struct ActivityCursor: Equatable, Sendable {
   public var ts: Int64
   public var id: Int64
 
@@ -64,11 +64,14 @@ public enum ActivityStoreError: Error, Equatable {
   case newerSchema(Int)
 }
 
-public struct ActivityPruneResult: Equatable {
-  public var changes = 0, ai = 0, usageAndSystem = 0, snapshots = 0
+public struct ActivityPruneResult: Equatable, Sendable {
+  public var changes = 0
+  public var ai = 0
+  public var usageAndSystem = 0
+  public var snapshots = 0
 }
 
-public struct ActivityDiagnostics: Equatable {
+public struct ActivityDiagnostics: Equatable, Sendable {
   public var sqliteVersion: String
   public var fts5: Bool
   public var json: Bool
@@ -76,17 +79,20 @@ public struct ActivityDiagnostics: Equatable {
 }
 
 public final class ActivityStore: ActivityStoring, @unchecked Sendable {
-  public enum Location: Equatable {
+  public enum Location: Equatable, Sendable {
     case memory
     case file(URL)
   }
 
   public static let schemaVersion = 1
+  private static let maxCachedStatements = 32
 
   public let location: Location
   private var db: OpaquePointer?
   /// One connection, one lock: the recorder (main), the Activity screen (main) and an export (background) never overlap statements.
   private let lock = NSRecursiveLock()
+  private var statementCache: [String: OpaquePointer] = [:]
+  private var statementOrder: [String] = []
   /// Random id of this install, created at first open.
   private(set) var deviceID = ""
 
@@ -120,6 +126,7 @@ public final class ActivityStore: ActivityStoring, @unchecked Sendable {
       try migrate()
       deviceID = try ensureDeviceID()
     } catch {
+      clearStatementCache()
       sqlite3_close(handle)
       db = nil
       throw error
@@ -127,6 +134,7 @@ public final class ActivityStore: ActivityStoring, @unchecked Sendable {
   }
 
   deinit {
+    clearStatementCache()
     if let db { sqlite3_close(db) }
   }
 
@@ -172,6 +180,11 @@ public final class ActivityStore: ActivityStoring, @unchecked Sendable {
     _ = try? rows("PRAGMA journal_mode = WAL") { $0.text(0) }
     try exec("PRAGMA synchronous = NORMAL")
     try exec("PRAGMA foreign_keys = ON")
+    try exec("PRAGMA temp_store = MEMORY")
+    try exec("PRAGMA cache_size = -8000")
+    if case .file = location {
+      _ = try? rows("PRAGMA mmap_size = 33554432") { $0.int(0) }
+    }
   }
 
   // MARK: Schema
@@ -236,6 +249,12 @@ public final class ActivityStore: ActivityStoring, @unchecked Sendable {
     """
     CREATE INDEX event_kind_before ON event(kind, before_ts) WHERE before_ts IS NOT NULL;
     """,
+    // 3: composite indexes covering Activity filters, DayHistory, and subject-scoped queries.
+    """
+    CREATE INDEX IF NOT EXISTS event_tier_actor_ts ON event(tier, actor, ts DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS event_kind_day_ts ON event(kind, day, ts DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS event_subject_kind_ts ON event(subject_ref, kind, ts DESC, id DESC) WHERE subject_ref IS NOT NULL;
+    """,
   ]
 
   private func migrate() throws {
@@ -259,35 +278,96 @@ public final class ActivityStore: ActivityStoring, @unchecked Sendable {
 
   // MARK: Writing
 
+  private static let insertEventSQL = """
+    INSERT OR IGNORE INTO event (uid, device, ts, tz, day, tier, kind, actor, channel, session, thread, subject_kind,
+      subject_ref, approval, undo_of, title, before_txt, after_txt, before_ts, after_ts, props, v, sync)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    """
+  private static let insertSnapshotSQL =
+    "INSERT OR IGNORE INTO snapshot (event_uid, data) VALUES (?,?)"
+  private static let insertContentSQL =
+    "INSERT OR REPLACE INTO content (event_uid, field, before_txt, after_txt) VALUES (?,?,?,?)"
+
   @discardableResult
   public func insert(_ events: [ActivityEvent]) throws -> Int {
     guard !events.isEmpty else { return 0 }
     return try transaction {
+      guard let db else { throw ActivityStoreError.open("closed") }
       var inserted = 0
-      let insertEvent = try Statement(
-        db!,
-        """
-        INSERT OR IGNORE INTO event (uid, device, ts, tz, day, tier, kind, actor, channel, session, thread, subject_kind,
-          subject_ref, approval, undo_of, title, before_txt, after_txt, before_ts, after_ts, props, v, sync)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-        """)
-      let insertSnapshot = try Statement(
-        db!, "INSERT OR IGNORE INTO snapshot (event_uid, data) VALUES (?,?)")
-      let insertContent = try Statement(
-        db!,
-        "INSERT OR REPLACE INTO content (event_uid, field, before_txt, after_txt) VALUES (?,?,?,?)")
+      let insertEvent = try checkoutStatement(Self.insertEventSQL, on: db)
+      var eventOK = false
+      defer {
+        if eventOK {
+          returnStatement(insertEvent, for: Self.insertEventSQL)
+        } else {
+          sqlite3_finalize(insertEvent)
+        }
+      }
+      var insertSnapshot: OpaquePointer?
+      var snapshotOK = true
+      defer {
+        if let insertSnapshot {
+          if snapshotOK {
+            returnStatement(insertSnapshot, for: Self.insertSnapshotSQL)
+          } else {
+            sqlite3_finalize(insertSnapshot)
+          }
+        }
+      }
+      var insertContent: OpaquePointer?
+      var contentOK = true
+      defer {
+        if let insertContent {
+          if contentOK {
+            returnStatement(insertContent, for: Self.insertContentSQL)
+          } else {
+            sqlite3_finalize(insertContent)
+          }
+        }
+      }
       for e in events {
         let device = e.device.isEmpty ? deviceID : e.device
-        try insertEvent.run([
-          e.uid, device, e.ts, e.tz, e.day, e.tier, e.kind, e.actor, e.channel, e.session, e.thread,
-          e.subjectKind, e.subjectRef, e.approval, e.undoOf, e.title, e.beforeText, e.afterText,
-          e.beforeTs, e.afterTs, e.props, e.v, e.sync,
-        ])
+        try Self.run(
+          insertEvent,
+          [
+            e.uid, device, e.ts, e.tz, e.day, e.tier, e.kind, e.actor, e.channel, e.session,
+            e.thread, e.subjectKind, e.subjectRef, e.approval, e.undoOf, e.title, e.beforeText,
+            e.afterText, e.beforeTs, e.afterTs, e.props, e.v, e.sync,
+          ])
         guard sqlite3_changes(db) > 0 else { continue }
         inserted += 1
-        if let snapshot = e.snapshot { try insertSnapshot.run([e.uid, snapshot]) }
-        for c in e.content { try insertContent.run([e.uid, c.field, c.before, c.after]) }
+        if let snapshot = e.snapshot {
+          let stmt: OpaquePointer
+          if let existing = insertSnapshot {
+            stmt = existing
+          } else {
+            stmt = try checkoutStatement(Self.insertSnapshotSQL, on: db)
+            insertSnapshot = stmt
+          }
+          do {
+            try Self.run(stmt, [e.uid, snapshot])
+          } catch {
+            snapshotOK = false
+            throw error
+          }
+        }
+        if !e.content.isEmpty {
+          let stmt: OpaquePointer
+          if let existing = insertContent {
+            stmt = existing
+          } else {
+            stmt = try checkoutStatement(Self.insertContentSQL, on: db)
+            insertContent = stmt
+          }
+          do {
+            for c in e.content { try Self.run(stmt, [e.uid, c.field, c.before, c.after]) }
+          } catch {
+            contentOK = false
+            throw error
+          }
+        }
       }
+      eventOK = true
       return inserted
     }
   }
@@ -351,6 +431,9 @@ public final class ActivityStore: ActivityStoring, @unchecked Sendable {
       }
     }
     if tiers == nil || tiers?.count == ActivityTier.allCases.count {
+      lock.lock()
+      clearStatementCache()
+      lock.unlock()
       _ = try? exec("PRAGMA wal_checkpoint(TRUNCATE)")
       _ = try? exec("VACUUM")
     }
@@ -359,28 +442,33 @@ public final class ActivityStore: ActivityStoring, @unchecked Sendable {
   // MARK: Reading
 
   /// A page of events, newest first. Pass the cursor of the last row of the previous page to continue.
-  public func page(_ query: ActivityQuery, after cursor: ActivityCursor? = nil, limit: Int = 150)
-    throws -> [ActivityEvent]
-  {
+  public func page(
+    _ query: ActivityQuery, after cursor: ActivityCursor? = nil, limit: Int = 150,
+    includeSnapshot: Bool = true
+  ) throws -> [ActivityEvent] {
     var (conds, args) = Self.conditions(query)
     if let cursor {
       conds.append("(e.ts < ? OR (e.ts = ? AND e.id < ?))")
       args += [cursor.ts, cursor.ts, cursor.id]
     }
+    let cols = Self.selectColumns(includeSnapshot: includeSnapshot)
     let sql =
-      "SELECT \(Self.columns) FROM event e" + Self.whereClause(conds)
+      "SELECT \(cols) FROM event e" + Self.whereClause(conds)
       + " ORDER BY e.ts DESC, e.id DESC LIMIT ?"
-    return try rows(sql, args + [max(1, limit)]) { Self.event($0) }
+    return try rows(sql, args + [max(1, limit)], cached: query.kinds.count <= 8) { Self.event($0) }
   }
 
   /// One local day's events of these kinds (`day` is the yyyymmdd stamped when written), newest first, a page at a time.
-  /// Uses `event_kind_day`.
+  /// Uses `event_kind_day_ts`.
   public func dayPage(
-    kinds: [String], day: Int, after cursor: ActivityCursor? = nil, limit: Int = 200
+    kinds: [String], day: Int, after cursor: ActivityCursor? = nil, limit: Int = 200,
+    includeSnapshot: Bool = true
   ) throws -> [ActivityEvent] {
     let (sql, args) = Self.daySQL(kinds: kinds, day: day, cursor: cursor)
+    let cols = Self.selectColumns(includeSnapshot: includeSnapshot)
     return try rows(
-      "SELECT \(Self.columns) FROM event e" + sql + " LIMIT ?", args + [max(1, limit)]
+      "SELECT \(cols) FROM event e" + sql + " LIMIT ?", args + [max(1, limit)],
+      cached: kinds.count <= 16
     ) { Self.event($0) }
   }
 
@@ -388,12 +476,64 @@ public final class ActivityStore: ActivityStoring, @unchecked Sendable {
   /// event carries its start there, so a past day finds the events it had whenever they were deleted. Uses `event_kind_before`.
   public func beforePage(
     kind: String, startMs: Int64, endMs: Int64, after cursor: ActivityCursor? = nil,
-    limit: Int = 200
+    limit: Int = 200, includeSnapshot: Bool = true
   ) throws -> [ActivityEvent] {
     let (sql, args) = Self.beforeSQL(kind: kind, startMs: startMs, endMs: endMs, cursor: cursor)
+    let cols = Self.selectColumns(includeSnapshot: includeSnapshot)
     return try rows(
-      "SELECT \(Self.columns) FROM event e" + sql + " LIMIT ?", args + [max(1, limit)]
+      "SELECT \(cols) FROM event e" + sql + " LIMIT ?", args + [max(1, limit)], cached: true
     ) { Self.event($0) }
+  }
+
+  /// Batched subject-scoped lookup: returns up to `limitPerRef` newest events per `subject_ref`
+  /// across chunked `IN` queries, preserving exact parity with per-ref `page` calls.
+  public func events(
+    forSubjectRefs refs: [String], kinds: [String]? = nil, limitPerRef: Int = 200,
+    includeSnapshot: Bool = false
+  ) throws -> [ActivityEvent] {
+    var seen = Set<String>()
+    seen.reserveCapacity(refs.count)
+    let uniqueRefs = refs.filter { seen.insert($0).inserted }
+    guard !uniqueRefs.isEmpty else { return [] }
+    let cols = Self.selectColumns(includeSnapshot: includeSnapshot)
+    let activeKinds = (kinds ?? []).isEmpty ? nil : kinds
+    let kindClause: String
+    let kindArgs: [Any?]
+    if let activeKinds {
+      let marks = Array(repeating: "?", count: activeKinds.count).joined(separator: ",")
+      kindClause = " AND e.kind IN (\(marks))"
+      kindArgs = activeKinds
+    } else {
+      kindClause = ""
+      kindArgs = []
+    }
+    let perRefLimit = max(1, limitPerRef)
+    let chunkSize = 400
+    var out: [ActivityEvent] = []
+    var chunks = 0
+    for start in stride(from: 0, to: uniqueRefs.count, by: chunkSize) {
+      let chunk = Array(uniqueRefs[start..<min(start + chunkSize, uniqueRefs.count)])
+      let marks = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+      let sql = """
+        SELECT \(cols) FROM (
+          SELECT e.*,
+            ROW_NUMBER() OVER (PARTITION BY e.subject_ref ORDER BY e.ts DESC, e.id DESC) AS rn
+          FROM event e
+          WHERE e.subject_ref IN (\(marks))\(kindClause)
+        ) e
+        WHERE e.rn <= ?
+        ORDER BY e.ts DESC, e.id DESC
+        """
+      var args: [Any?] = chunk
+      args.append(contentsOf: kindArgs)
+      args.append(perRefLimit)
+      out += try rows(sql, args, cached: false) { Self.event($0) }
+      chunks += 1
+    }
+    if chunks > 1 {
+      out.sort { ($0.ts, $0.rowID ?? 0) > ($1.ts, $1.rowID ?? 0) }
+    }
+    return out
   }
 
   /// Query plans of `dayPage` and `beforePage` (tests check both use their index).
@@ -438,13 +578,15 @@ public final class ActivityStore: ActivityStoring, @unchecked Sendable {
   public func count(_ query: ActivityQuery = ActivityQuery()) throws -> Int {
     let (conds, args) = Self.conditions(query)
     return Int(
-      try rows("SELECT COUNT(*) FROM event e" + Self.whereClause(conds), args) { $0.int(0) ?? 0 }
-        .first ?? 0)
+      try rows(
+        "SELECT COUNT(*) FROM event e" + Self.whereClause(conds), args,
+        cached: query.kinds.count <= 8
+      ) { $0.int(0) ?? 0 }.first ?? 0)
   }
 
   public func countByTier() throws -> [ActivityTier: Int] {
     var out: [ActivityTier: Int] = [:]
-    let counts = try rows("SELECT tier, COUNT(*) FROM event GROUP BY tier", []) {
+    let counts = try rows("SELECT tier, COUNT(*) FROM event GROUP BY tier", [], cached: true) {
       ($0.int(0) ?? 0, $0.int(1) ?? 0)
     }
     for (tier, n) in counts {
@@ -454,18 +596,20 @@ public final class ActivityStore: ActivityStoring, @unchecked Sendable {
   }
 
   public func event(uid: String) throws -> ActivityEvent? {
-    try rows("SELECT \(Self.columns) FROM event e WHERE e.uid = ?", [uid]) { Self.event($0) }.first
+    try rows("SELECT \(Self.columns) FROM event e WHERE e.uid = ?", [uid], cached: true) {
+      Self.event($0)
+    }.first
   }
 
   public func snapshot(uid: String) throws -> Data? {
-    try rows("SELECT data FROM snapshot WHERE event_uid = ?", [uid]) { $0.blob(0) }.first.flatMap {
-      $0
-    }
+    try rows("SELECT data FROM snapshot WHERE event_uid = ?", [uid], cached: true) { $0.blob(0) }
+      .first.flatMap { $0 }
   }
 
   public func content(uid: String) throws -> [ActivityContent] {
     try rows(
-      "SELECT field, before_txt, after_txt FROM content WHERE event_uid = ? ORDER BY field", [uid]
+      "SELECT field, before_txt, after_txt FROM content WHERE event_uid = ? ORDER BY field", [uid],
+      cached: true
     ) {
       ActivityContent(field: $0.text(0) ?? "", before: $0.text(1), after: $0.text(2))
     }
@@ -505,21 +649,21 @@ public final class ActivityStore: ActivityStoring, @unchecked Sendable {
     var lastID: Int64 = 0
     while true {
       var batch = try rows(
-        "SELECT \(Self.columns) FROM event e WHERE e.id > ? ORDER BY e.id LIMIT ?",
-        [lastID, batchSize]
+        "SELECT \(Self.columnsWithoutSnapshot) FROM event e WHERE e.id > ? ORDER BY e.id LIMIT ?",
+        [lastID, batchSize], cached: true
       ) { Self.event($0) }
       guard let first = batch.first?.rowID, let last = batch.last?.rowID else { return }
       let lo = first
       let hi = last
       let snapshots = try rows(
         "SELECT event_uid, data FROM snapshot WHERE event_uid IN (SELECT uid FROM event WHERE id BETWEEN ? AND ?)",
-        [lo, hi]
+        [lo, hi], cached: true
       ) { ($0.text(0) ?? "", $0.blob(1)) }
       let snapshotByUID = Dictionary(
         snapshots.map { ($0.0, $0.1) }, uniquingKeysWith: { a, _ in a })
       let contents = try rows(
         "SELECT event_uid, field, before_txt, after_txt FROM content WHERE event_uid IN (SELECT uid FROM event WHERE id BETWEEN ? AND ?)",
-        [lo, hi]
+        [lo, hi], cached: true
       ) {
         (
           $0.text(0) ?? "",
@@ -528,7 +672,9 @@ public final class ActivityStore: ActivityStoring, @unchecked Sendable {
       }
       let contentByUID = Dictionary(grouping: contents, by: \.0).mapValues { $0.map(\.1) }
       for i in batch.indices {
-        batch[i].snapshot = snapshotByUID[batch[i].uid] ?? nil
+        let entry = snapshotByUID[batch[i].uid]
+        batch[i].snapshot = entry ?? nil
+        batch[i].hasSnapshot = entry != nil
         batch[i].content = contentByUID[batch[i].uid] ?? []
       }
       try body(batch)
@@ -538,17 +684,63 @@ public final class ActivityStore: ActivityStoring, @unchecked Sendable {
   }
 
   public func meta(_ key: String) throws -> String? {
-    try rows("SELECT value FROM meta WHERE key = ?", [key]) { $0.text(0) }.first.flatMap { $0 }
+    try rows("SELECT value FROM meta WHERE key = ?", [key], cached: true) { $0.text(0) }.first
+      .flatMap { $0 }
   }
 
   public func setMeta(_ key: String, _ value: String?) throws {
     if let value {
       try exec(
         "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-        [key, value])
+        [key, value], cached: true)
     } else {
-      try exec("DELETE FROM meta WHERE key = ?", [key])
+      try exec("DELETE FROM meta WHERE key = ?", [key], cached: true)
     }
+  }
+
+  // MARK: Async reading & maintenance
+
+  public func pageAsync(
+    _ query: ActivityQuery, after cursor: ActivityCursor? = nil, limit: Int = 150,
+    includeSnapshot: Bool = true
+  ) async throws -> [ActivityEvent] {
+    try await Task.detached(priority: .userInitiated) {
+      try self.page(query, after: cursor, limit: limit, includeSnapshot: includeSnapshot)
+    }.value
+  }
+
+  public func eventsAsync(
+    forSubjectRefs refs: [String], kinds: [String]? = nil, limitPerRef: Int = 200,
+    includeSnapshot: Bool = false
+  ) async throws -> [ActivityEvent] {
+    try await Task.detached(priority: .userInitiated) {
+      try self.events(
+        forSubjectRefs: refs, kinds: kinds, limitPerRef: limitPerRef,
+        includeSnapshot: includeSnapshot)
+    }.value
+  }
+
+  public func undoneAsync(among uids: [String]) async throws -> Set<String> {
+    try await Task.detached(priority: .userInitiated) {
+      try self.undone(among: uids)
+    }.value
+  }
+
+  public func countByTierAndSizeAsync() async throws -> (
+    perTier: [ActivityTier: Int], fileBytes: Int64
+  ) {
+    try await Task.detached(priority: .userInitiated) {
+      (try self.countByTier(), self.fileSize())
+    }.value
+  }
+
+  @discardableResult
+  public func pruneAsync(
+    retention: ActivityRetention, now: Date = .now, calendar: Calendar = .current
+  ) async throws -> ActivityPruneResult {
+    try await Task.detached(priority: .utility) {
+      try self.prune(retention: retention, now: now, calendar: calendar)
+    }.value
   }
 
   /// The size of the database file on disk (0 for memory).
@@ -593,6 +785,16 @@ public final class ActivityStore: ActivityStoring, @unchecked Sendable {
     e.subject_ref, e.approval, e.undo_of, e.title, e.before_txt, e.after_txt, e.before_ts, e.after_ts, e.props, e.v, e.sync, \
     EXISTS (SELECT 1 FROM snapshot s WHERE s.event_uid = e.uid)
     """
+
+  private static let columnsWithoutSnapshot = """
+    e.id, e.uid, e.device, e.ts, e.tz, e.day, e.tier, e.kind, e.actor, e.channel, e.session, e.thread, e.subject_kind, \
+    e.subject_ref, e.approval, e.undo_of, e.title, e.before_txt, e.after_txt, e.before_ts, e.after_ts, e.props, e.v, e.sync, \
+    0
+    """
+
+  private static func selectColumns(includeSnapshot: Bool) -> String {
+    includeSnapshot ? columns : columnsWithoutSnapshot
+  }
 
   private static func whereClause(_ conds: [String]) -> String {
     conds.isEmpty ? "" : " WHERE " + conds.joined(separator: " AND ")
@@ -665,48 +867,83 @@ public final class ActivityStore: ActivityStoring, @unchecked Sendable {
 
   // MARK: SQLite plumbing
 
-  /// A prepared statement. Binds `String`, `Int`, `Int64`, `Data`, `Double` and `nil` (NULL).
-  private final class Statement {
-    let handle: OpaquePointer
-
-    init(_ db: OpaquePointer, _ sql: String) throws {
-      var h: OpaquePointer?
-      guard sqlite3_prepare_v2(db, sql, -1, &h, nil) == SQLITE_OK, let h else {
-        throw ActivityStoreError.sql(String(cString: sqlite3_errmsg(db)) + " in: " + sql.prefix(80))
-      }
-      handle = h
+  private func prepareStatement(_ sql: String, on db: OpaquePointer) throws -> OpaquePointer {
+    var handle: OpaquePointer?
+    guard sqlite3_prepare_v2(db, sql, -1, &handle, nil) == SQLITE_OK, let handle else {
+      throw ActivityStoreError.sql(String(cString: sqlite3_errmsg(db)) + " in: " + sql.prefix(80))
     }
+    return handle
+  }
 
-    deinit { sqlite3_finalize(handle) }
+  /// Caller must hold `lock`.
+  private func checkoutStatement(_ sql: String, on db: OpaquePointer) throws -> OpaquePointer {
+    if let cached = statementCache.removeValue(forKey: sql) {
+      sqlite3_reset(cached)
+      sqlite3_clear_bindings(cached)
+      return cached
+    }
+    return try prepareStatement(sql, on: db)
+  }
 
-    func bind(_ args: [Any?]) {
-      sqlite3_reset(handle)
-      sqlite3_clear_bindings(handle)
-      for (i, arg) in args.enumerated() {
-        let n = Int32(i + 1)
-        switch arg {
-        case nil: sqlite3_bind_null(handle, n)
-        case let v as String: sqlite3_bind_text(handle, n, v, -1, ActivityStore.transient)
-        case let v as Int: sqlite3_bind_int64(handle, n, Int64(v))
-        case let v as Int64: sqlite3_bind_int64(handle, n, v)
-        case let v as Double: sqlite3_bind_double(handle, n, v)
-        case let v as Data:
-          v.withUnsafeBytes { raw in
-            _ = sqlite3_bind_blob(
-              handle, n, raw.baseAddress, Int32(v.count), ActivityStore.transient)
-          }
-        default: sqlite3_bind_null(handle, n)
+  /// Caller must hold `lock`.
+  private func returnStatement(_ stmt: OpaquePointer, for sql: String) {
+    sqlite3_reset(stmt)
+    sqlite3_clear_bindings(stmt)
+    if statementCache[sql] != nil {
+      sqlite3_finalize(stmt)
+      return
+    }
+    if statementCache.count >= Self.maxCachedStatements {
+      if let evictedKey = statementOrder.first(where: { statementCache[$0] != nil }),
+        let evicted = statementCache.removeValue(forKey: evictedKey)
+      {
+        sqlite3_finalize(evicted)
+        statementOrder.removeAll { $0 == evictedKey }
+      } else if let (evictedKey, evicted) = statementCache.first {
+        statementCache.removeValue(forKey: evictedKey)
+        sqlite3_finalize(evicted)
+      }
+    }
+    statementCache[sql] = stmt
+    statementOrder.removeAll { $0 == sql }
+    statementOrder.append(sql)
+  }
+
+  private func clearStatementCache() {
+    for stmt in statementCache.values {
+      sqlite3_finalize(stmt)
+    }
+    statementCache.removeAll()
+    statementOrder.removeAll()
+  }
+
+  private static func bind(_ handle: OpaquePointer, _ args: [Any?]) {
+    sqlite3_reset(handle)
+    sqlite3_clear_bindings(handle)
+    for (i, arg) in args.enumerated() {
+      let n = Int32(i + 1)
+      switch arg {
+      case nil: sqlite3_bind_null(handle, n)
+      case let v as String: sqlite3_bind_text(handle, n, v, -1, ActivityStore.transient)
+      case let v as Int: sqlite3_bind_int64(handle, n, Int64(v))
+      case let v as Int64: sqlite3_bind_int64(handle, n, v)
+      case let v as Double: sqlite3_bind_double(handle, n, v)
+      case let v as Data:
+        v.withUnsafeBytes { raw in
+          _ = sqlite3_bind_blob(
+            handle, n, raw.baseAddress, Int32(v.count), ActivityStore.transient)
         }
+      default: sqlite3_bind_null(handle, n)
       }
     }
+  }
 
-    /// Runs a statement that returns no rows.
-    func run(_ args: [Any?]) throws {
-      bind(args)
-      let rc = sqlite3_step(handle)
-      guard rc == SQLITE_DONE || rc == SQLITE_ROW else {
-        throw ActivityStoreError.sql(String(cString: sqlite3_errmsg(sqlite3_db_handle(handle))))
-      }
+  /// Runs a statement that returns no rows.
+  private static func run(_ handle: OpaquePointer, _ args: [Any?]) throws {
+    bind(handle, args)
+    let rc = sqlite3_step(handle)
+    guard rc == SQLITE_DONE || rc == SQLITE_ROW else {
+      throw ActivityStoreError.sql(String(cString: sqlite3_errmsg(sqlite3_db_handle(handle))))
     }
   }
 
@@ -733,11 +970,11 @@ public final class ActivityStore: ActivityStoring, @unchecked Sendable {
     }
   }
 
-  private func exec(_ sql: String, _ args: [Any?] = []) throws {
+  private func exec(_ sql: String, _ args: [Any?] = [], cached: Bool = false) throws {
     lock.lock()
     defer { lock.unlock() }
     guard let db else { throw ActivityStoreError.open("closed") }
-    if args.isEmpty {
+    if args.isEmpty && !cached {
       var err: UnsafeMutablePointer<CChar>?
       guard sqlite3_exec(db, sql, nil, nil, &err) == SQLITE_OK else {
         let message = err.map { String(cString: $0) } ?? "sqlite error"
@@ -745,7 +982,17 @@ public final class ActivityStore: ActivityStoring, @unchecked Sendable {
         throw ActivityStoreError.sql(message)
       }
     } else {
-      try Statement(db, sql).run(args)
+      let stmt = cached ? try checkoutStatement(sql, on: db) : try prepareStatement(sql, on: db)
+      var ok = false
+      defer {
+        if cached && ok {
+          returnStatement(stmt, for: sql)
+        } else {
+          sqlite3_finalize(stmt)
+        }
+      }
+      try Self.run(stmt, args)
+      ok = true
     }
   }
 
@@ -757,18 +1004,29 @@ public final class ActivityStore: ActivityStoring, @unchecked Sendable {
     return Int(sqlite3_changes(db))
   }
 
-  private func rows<T>(_ sql: String, _ args: [Any?] = [], _ read: (Row) -> T) throws -> [T] {
+  private func rows<T>(
+    _ sql: String, _ args: [Any?] = [], cached: Bool = false, _ read: (Row) -> T
+  ) throws -> [T] {
     lock.lock()
     defer { lock.unlock() }
     guard let db else { throw ActivityStoreError.open("closed") }
-    let s = try Statement(db, sql)
-    s.bind(args)
+    let stmt = cached ? try checkoutStatement(sql, on: db) : try prepareStatement(sql, on: db)
+    var ok = false
+    defer {
+      if cached && ok {
+        returnStatement(stmt, for: sql)
+      } else {
+        sqlite3_finalize(stmt)
+      }
+    }
+    Self.bind(stmt, args)
     var out: [T] = []
     while true {
-      let rc = sqlite3_step(s.handle)
+      let rc = sqlite3_step(stmt)
       if rc == SQLITE_ROW {
-        out.append(read(Row(stmt: s.handle)))
+        out.append(read(Row(stmt: stmt)))
       } else if rc == SQLITE_DONE {
+        ok = true
         return out
       } else {
         throw ActivityStoreError.sql(String(cString: sqlite3_errmsg(db)))

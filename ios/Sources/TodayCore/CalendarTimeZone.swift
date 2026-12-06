@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// A second display zone never changes the planner's local dates or saved event instants.
 public enum CalendarTimeZone {
@@ -6,11 +7,33 @@ public enum CalendarTimeZone {
   public static let cityKey = "today.setting.calendarSecondZoneCity"
   public static let worldCitiesKey = "today.worldClock.cities"
 
+  private static let cityCache = OSAllocatedUnfairLock(initialState: [String: CityRecord?]())
+
+  private static let utcGregorian: Calendar = {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
+    return calendar
+  }()
+
   public static func city(stored: String) -> CityRecord? {
-    guard let data = stored.data(using: .utf8),
-      let city = try? JSONDecoder().decode(CityRecord.self, from: data), city.timeZone != nil
-    else { return nil }
-    return city
+    guard !stored.isEmpty else { return nil }
+    if let hit = cityCache.withLock({ $0[stored] }) {
+      return hit
+    }
+    let decoded: CityRecord? =
+      if let data = stored.data(using: .utf8),
+        let city = try? JSONDecoder().decode(CityRecord.self, from: data),
+        city.timeZone != nil
+      {
+        city
+      } else {
+        nil
+      }
+    cityCache.withLock { cache in
+      if cache.count >= 16 { cache.removeAll(keepingCapacity: true) }
+      cache[stored] = decoded
+    }
+    return decoded
   }
 
   public static func selected(_ defaults: UserDefaults) -> CityRecord? {
@@ -35,8 +58,7 @@ public enum CalendarTimeZone {
     remote.timeZone = zone
     let c = remote.dateComponents([.hour, .minute, .era, .year, .month, .day], from: instant)
     let localDate = local.dateComponents([.era, .year, .month, .day], from: instant)
-    var neutral = Calendar(identifier: .gregorian)
-    neutral.timeZone = TimeZone(secondsFromGMT: 0)!
+    let neutral = utcGregorian
     let remoteDate = DateComponents(era: c.era, year: c.year, month: c.month, day: c.day)
     let delta =
       neutral.date(from: localDate).flatMap { start in
@@ -44,8 +66,11 @@ public enum CalendarTimeZone {
           neutral.dateComponents([.day], from: start, to: $0).day ?? 0
         }
       } ?? 0
-    let time = String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
-    return time + (delta == 0 ? "" : (delta > 0 ? " +\(delta)" : " −\(-delta)"))
+    let hour = c.hour ?? 0
+    let minute = c.minute ?? 0
+    let hh = hour >= 0 && hour < 10 ? "0\(hour)" : "\(hour)"
+    let mm = minute >= 0 && minute < 10 ? "0\(minute)" : "\(minute)"
+    return "\(hh):\(mm)" + (delta == 0 ? "" : (delta > 0 ? " +\(delta)" : " −\(-delta)"))
   }
 
   /// The secondary label is visible only during the selected city's local working hours.

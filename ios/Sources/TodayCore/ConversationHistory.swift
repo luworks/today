@@ -48,7 +48,10 @@ public enum ConversationBucket: Int, CaseIterable, Comparable {
   /// Calendar days decide, not hours: 00:05 today is "Today" and 23:55 yesterday is "Yesterday".
   /// "Previous 7 Days" covers the days from 2 to 7 days ago.
   public static func of(_ date: Date, now: Date, calendar: Calendar = .current) -> Self {
-    let today = calendar.startOfDay(for: now)
+    of(date, today: calendar.startOfDay(for: now), calendar: calendar)
+  }
+
+  static func of(_ date: Date, today: Date, calendar: Calendar) -> Self {
     let day = calendar.startOfDay(for: date)
     let days = calendar.dateComponents([.day], from: day, to: today).day ?? 0
     switch days {
@@ -67,16 +70,21 @@ public enum ConversationHistory {
   )
     -> [(bucket: ConversationBucket, items: [T])]
   {
-    let sorted = items.enumerated().sorted { a, b in
-      let (da, db) = (date(a.element), date(b.element))
-      return da == db ? a.offset < b.offset : da > db
-    }.map(\.element)
+    guard !items.isEmpty else { return [] }
+    let today = calendar.startOfDay(for: now)
+    var buckets: [[(offset: Int, date: Date, item: T)]] = Array(
+      repeating: [], count: ConversationBucket.allCases.count)
+    for (offset, item) in items.enumerated() {
+      let itemDate = date(item)
+      let bucket = ConversationBucket.of(itemDate, today: today, calendar: calendar)
+      buckets[bucket.rawValue].append((offset, itemDate, item))
+    }
     var out: [(bucket: ConversationBucket, items: [T])] = []
     for bucket in ConversationBucket.allCases {
-      let inBucket = sorted.filter {
-        ConversationBucket.of(date($0), now: now, calendar: calendar) == bucket
-      }
-      if !inBucket.isEmpty { out.append((bucket, inBucket)) }
+      var entries = buckets[bucket.rawValue]
+      guard !entries.isEmpty else { continue }
+      entries.sort { a, b in a.date == b.date ? a.offset < b.offset : a.date > b.date }
+      out.append((bucket, entries.map(\.item)))
     }
     return out
   }
@@ -133,7 +141,13 @@ public struct ConversationContext: Sendable {
   }
 
   public init(turns lines: [Turn]) {
-    userTurns = lines.filter(\.isUser)
+    var recentUsers: [Turn] = []
+    recentUsers.reserveCapacity(12)
+    for line in lines.reversed() where line.isUser {
+      recentUsers.append(line)
+      if recentUsers.count == 12 { break }
+    }
+    userTurns = recentUsers.reversed()
     var budget = 1600
     var kept: [Turn] = []
     for line in lines.suffix(8).reversed() {

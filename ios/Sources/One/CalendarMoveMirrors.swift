@@ -62,7 +62,11 @@
     package init(expected: CalendarMoveSnapshot, context: ModelContext) throws {
       self.context = context
       occurrence = expected.start
-      rows = try context.fetch(FetchDescriptor<OneEvent>()).filter {
+      let targetExternalID: String? = expected.externalID
+      let candidates = try context.fetch(
+        FetchDescriptor<OneEvent>(
+          predicate: #Predicate { $0.externalID == targetExternalID || $0.repeatRule != nil }))
+      rows = candidates.filter {
         $0.externalID == expected.externalID
           || $0.occurrenceOverrides.contains(where: { $0.externalID == expected.externalID })
       }.map { ($0, State($0)) }
@@ -108,13 +112,16 @@
 
     private func validate(_ expected: [State]) throws {
       guard !rows.isEmpty else { return }
-      let saved = try ModelContext(context.container).fetch(FetchDescriptor<OneEvent>())
+      let reader = ModelContext(context.container)
       for (index, row) in rows.enumerated() {
+        let targetID = row.event.persistentModelID
+        var descriptor = FetchDescriptor<OneEvent>(
+          predicate: #Predicate { $0.persistentModelID == targetID })
+        descriptor.fetchLimit = 1
         guard !row.event.isDeleted, row.event.modelContext === context,
           State(row.event) == expected[index],
-          let persisted = saved.first(where: {
-            $0.persistentModelID == row.event.persistentModelID
-          }), State(persisted) == expected[index]
+          let persisted = try reader.fetch(descriptor).first,
+          State(persisted) == expected[index]
         else { throw CalendarMoveError.stale }
       }
     }

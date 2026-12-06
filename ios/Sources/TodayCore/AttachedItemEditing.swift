@@ -17,10 +17,36 @@ public struct AttachedItemEdit: Equatable {
 /// Conservative grammar for an explicit reference to the item attached to this conversation.
 /// No title-based lookup is used: an attachment must be supplied by stable item ID.
 public enum AttachedItemEditing {
+  private static let end = #"\s*[.!。！]*\s*$"#
+  private static let prefix = #"^(?:(?:please|could you|can you)\s+|(?:请|帮我|请帮我)\s*)?"#
+  private static let ref =
+    #"(?:it|this|that|this (?:item|reminder|event)|that (?:item|reminder|event)|它|这个|那个|这条|那条|这个提醒|那个提醒|这件事|那件事)"#
+
+  private static let renameENPattern =
+    prefix + #"(?:rename|call)\s+"# + ref + #"\s+(?:to|as)\s+(.+?)"# + end
+  private static let renameZH1Pattern =
+    prefix + #"(?:把|将)\s*"# + ref + #"\s*(?:重命名|改名|改名称)(?:为|成|叫)\s*(.+?)"# + end
+  private static let renameZH2Pattern =
+    prefix + #"(?:重命名|改名)\s*"# + ref + #"\s*(?:为|成|叫)\s*(.+?)"# + end
+  private static let deleteENPattern = prefix + #"(?:delete|remove|cancel)\s+"# + ref + end
+  private static let deleteZH1Pattern =
+    prefix + #"(?:把|将)\s*"# + ref + #"\s*(?:删掉|删除|取消)"# + end
+  private static let deleteZH2Pattern = prefix + #"(?:删除|删掉|取消)\s*"# + ref + end
+  private static let doneENPattern =
+    prefix + #"(?:mark\s+"# + ref + #"\s+(?:as\s+)?(?:done|complete|completed)|complete\s+"# + ref
+    + #")"# + end
+  private static let doneZH1Pattern =
+    prefix + #"(?:把|将)\s*"# + ref + #"\s*(?:标记为|标为|设为)(?:已完成|完成)"# + end
+  private static let doneZH2Pattern = prefix + #"(?:完成|标记完成)\s*"# + ref + end
+  private static let moveENPattern =
+    prefix + #"(?:move|reschedule|postpone)\s+"# + ref + #"\s+(?:to|until|by)\s+[^;；\n]+"# + end
+  private static let moveZHPattern =
+    prefix + #"(?:把|将)\s*"# + ref + #"\s*(?:移到|挪到|改到|改成|推到|推迟到|延到)\s*[^;；\n]+"# + end
+
   private static func captures(_ text: String, _ pattern: String) -> [String]? {
-    guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
-      let match = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))
-    else { return nil }
+    guard let match = RegexCache.firstMatch(pattern, in: text, caseInsensitive: true) else {
+      return nil
+    }
     return (1..<match.numberOfRanges).map { index in
       Range(match.range(at: index), in: text).map { String(text[$0]) } ?? ""
     }
@@ -31,41 +57,29 @@ public enum AttachedItemEditing {
     _ raw: String, attachedItemID: String?, items: [EditItem], now: Date, calendar: Calendar
   ) -> AttachedItemEdit? {
     let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    let end = #"\s*[.!。！]*\s*$"#
-    let prefix = #"^(?:(?:please|could you|can you)\s+|(?:请|帮我|请帮我)\s*)?"#
-    let ref =
-      #"(?:it|this|that|this (?:item|reminder|event)|that (?:item|reminder|event)|它|这个|那个|这条|那条|这个提醒|那个提醒|这件事|那件事)"#
-    let renameEN = captures(
-      text, prefix + #"(?:rename|call)\s+"# + ref + #"\s+(?:to|as)\s+(.+?)"# + end)
+    let isASCII = text.allSatisfy(\.isASCII)
+    let renameEN = captures(text, renameENPattern)
     let renameZH =
-      captures(text, prefix + #"(?:把|将)\s*"# + ref + #"\s*(?:重命名|改名|改名称)(?:为|成|叫)\s*(.+?)"# + end)
-      ?? captures(text, prefix + #"(?:重命名|改名)\s*"# + ref + #"\s*(?:为|成|叫)\s*(.+?)"# + end)
+      isASCII ? nil : (captures(text, renameZH1Pattern) ?? captures(text, renameZH2Pattern))
     let delete =
-      captures(text, prefix + #"(?:delete|remove|cancel)\s+"# + ref + end) != nil
-      || captures(text, prefix + #"(?:把|将)\s*"# + ref + #"\s*(?:删掉|删除|取消)"# + end) != nil
-      || captures(text, prefix + #"(?:删除|删掉|取消)\s*"# + ref + end) != nil
+      RegexCache.containsMatch(deleteENPattern, in: text, caseInsensitive: true)
+      || (!isASCII
+        && (RegexCache.containsMatch(deleteZH1Pattern, in: text, caseInsensitive: true)
+          || RegexCache.containsMatch(deleteZH2Pattern, in: text, caseInsensitive: true)))
     let done =
-      captures(
-        text,
-        prefix + #"(?:mark\s+"# + ref + #"\s+(?:as\s+)?(?:done|complete|completed)|complete\s+"#
-          + ref + #")"# + end) != nil
-      || captures(text, prefix + #"(?:把|将)\s*"# + ref + #"\s*(?:标记为|标为|设为)(?:已完成|完成)"# + end) != nil
-      || captures(text, prefix + #"(?:完成|标记完成)\s*"# + ref + end) != nil
+      RegexCache.containsMatch(doneENPattern, in: text, caseInsensitive: true)
+      || (!isASCII
+        && (RegexCache.containsMatch(doneZH1Pattern, in: text, caseInsensitive: true)
+          || RegexCache.containsMatch(doneZH2Pattern, in: text, caseInsensitive: true)))
     let move =
-      captures(
-        text,
-        prefix + #"(?:move|reschedule|postpone)\s+"# + ref + #"\s+(?:to|until|by)\s+[^;；\n]+"# + end
-      ) != nil
-      || captures(
-        text, prefix + #"(?:把|将)\s*"# + ref + #"\s*(?:移到|挪到|改到|改成|推到|推迟到|延到)\s*[^;；\n]+"# + end)
-        != nil
+      RegexCache.containsMatch(moveENPattern, in: text, caseInsensitive: true)
+      || (!isASCII && RegexCache.containsMatch(moveZHPattern, in: text, caseInsensitive: true))
     guard renameEN != nil || renameZH != nil || delete || done || move else { return nil }
     // Multiple actions and corrections are never collapsed into a single attached-item operation.
     if ChatRouting.hasMultipleActions(text) || ChatRouting.hasMaterialCorrection(text)
       || text.contains("然后")
-      || text.range(
-        of: #"\band\s+(?:delete|remove|move|rename|complete|mark)\b"#,
-        options: [.regularExpression, .caseInsensitive]) != nil
+      || RegexCache.containsMatch(
+        #"\band\s+(?:delete|remove|move|rename|complete|mark)\b"#, in: text, caseInsensitive: true)
     {
       return AttachedItemEdit(target: nil, operation: nil, reason: "multiple actions")
     }

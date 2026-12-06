@@ -30,7 +30,8 @@
 
     @State private var opened: EventPresentation?
     /// Outlives Year itself, so Month ↔ Year reuses the computed marks.
-    @State private var yearMarks = YearMarksCache()
+    @State private var yearMarks: YearMarksCache
+    @State private var monthMarks: MonthMarksCache
     private enum EventPresentation: Identifiable {
       case local(OneEvent)
       case new(start: Date, end: Date)
@@ -54,7 +55,9 @@
       actions: PlannerActions, ledger: Ledger, alarms: any AlarmService,
       onOpenTask: @escaping @MainActor (OneTask) -> Void,
       onOpenAlarm: @escaping @MainActor (OneAlarm) -> Void,
-      onOpenDay: @escaping @MainActor (Date) -> Void
+      onOpenDay: @escaping @MainActor (Date) -> Void,
+      yearMarks: YearMarksCache? = nil,
+      monthMarks: MonthMarksCache? = nil
     ) {
       _day = day
       _mode = mode
@@ -65,9 +68,12 @@
       self.onOpenTask = onOpenTask
       self.onOpenAlarm = onOpenAlarm
       self.onOpenDay = onOpenDay
+      _yearMarks = State(initialValue: yearMarks ?? YearMarksCache())
+      _monthMarks = State(initialValue: monthMarks ?? MonthMarksCache())
     }
 
     package var body: some View {
+      let currentCal = cal
       VStack(spacing: 0) {
         Group {
           switch mode {
@@ -78,7 +84,7 @@
           case .month:
             MonthCalendar(
               calendar: calendar, day: $day, foldKey: "today.calendar.monthWeekMode",
-              startsFolded: false, namesMonth: true, openDay: openDay
+              startsFolded: false, namesMonth: true, openDay: openDay, monthMarks: monthMarks
             ) { items in
               MonthAgendaList(
                 calendar: calendar, day: $day, events: items.events, tasks: items.tasks,
@@ -87,10 +93,10 @@
           case .year:
             YearView(
               day: $day, calendar: calendar, marks: yearMarks,
-              initialYear: cal.component(.year, from: day), openDay: showMonth
+              initialYear: currentCal.component(.year, from: day), openDay: showMonth
             ) { month in
               day = CalendarMath.landingDay(
-                inMonthOf: month, today: presentation.now, calendar: cal)
+                inMonthOf: month, today: presentation.now, calendar: currentCal)
               mode = .month
             }
           }
@@ -227,15 +233,38 @@
     let tint: Int
   }
 
-  @MainActor @Observable
-  private final class MonthMarksCache {
+  @MainActor
+  package final class MonthMarksCache {
     struct Page {
       let signature: Int
       let days: [Date: MonthDaySummary]
       let tints: [Color]
     }
-    var pages: [Date: Page] = [:]
-    @ObservationIgnored var loading: [Date: Int] = [:]
+
+    @MainActor @Observable
+    final class MonthSlot {
+      var page: Page?
+    }
+
+    private var slots: [Date: MonthSlot] = [:]
+    var loading: [Date: Int] = [:]
+
+    package init() {}
+
+    func slot(for monthStart: Date) -> MonthSlot {
+      if let existing = slots[monthStart] { return existing }
+      let created = MonthSlot()
+      slots[monthStart] = created
+      return created
+    }
+
+    func page(for monthStart: Date) -> Page? {
+      slots[monthStart]?.page
+    }
+
+    func set(_ page: Page, for monthStart: Date) {
+      slot(for: monthStart).page = page
+    }
   }
 
   private struct FoldClip: Shape {
@@ -271,7 +300,7 @@
     let row: Int
     let rowHeight: CGFloat
     let monthHeight: CGFloat
-    let pager: Pager
+    let pager: () -> Pager
     let strip: Strip
     let agenda: Agenda
     @SceneStorage private var collapsed: Bool
@@ -279,7 +308,7 @@
 
     init(
       row: Int, rowHeight: CGFloat, monthHeight: CGFloat, foldKey: String, startsFolded: Bool,
-      pager: Pager, strip: Strip, agenda: Agenda
+      @ViewBuilder pager: @escaping () -> Pager, strip: Strip, agenda: Agenda
     ) {
       self.row = row
       self.rowHeight = rowHeight
@@ -296,11 +325,13 @@
       VStack(spacing: 0) {
         ZStack(alignment: .top) {
           let lift = -CGFloat(row) * rowHeight * p
-          pager
-            .visualEffect { content, _ in content.offset(y: lift) }
-            .frame(height: rowHeight, alignment: .top)
-            .clipShape(FoldClip(height: monthHeight - (monthHeight - rowHeight) * p))
-            .modifier(FoldLayer(isShown: !showsStrip))
+          if !showsStrip {
+            pager()
+              .visualEffect { content, _ in content.offset(y: lift) }
+              .frame(height: rowHeight, alignment: .top)
+              .clipShape(FoldClip(height: monthHeight - (monthHeight - rowHeight) * p))
+              .modifier(FoldLayer(isShown: !showsStrip))
+          }
           strip
             .modifier(FoldLayer(isShown: showsStrip))
         }
@@ -350,7 +381,18 @@
     }
 
     private func settle(_ toCollapsed: Bool) {
+      let needsMount = collapsed && !toCollapsed && progress == nil
       if progress == nil { progress = collapsed ? 1 : 0 }
+      if needsMount {
+        Task { @MainActor in
+          runSettleAnimation(toCollapsed)
+        }
+      } else {
+        runSettleAnimation(toCollapsed)
+      }
+    }
+
+    private func runSettleAnimation(_ toCollapsed: Bool) {
       withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) {
         progress = toCollapsed ? 1 : 0
       } completion: {
@@ -377,11 +419,14 @@
     let monthAccessory: AnyView?
     var openDay: ((Date) -> Void)?
     let agenda: (MonthItems) -> Agenda
+    @State private var marks: MonthMarksCache
 
+    @MainActor
     package init(
       calendar: any CalendarService, day: Binding<Date>, foldKey: String, startsFolded: Bool,
       namesMonth: Bool = false, monthAccessory: AnyView? = nil,
-      openDay: ((Date) -> Void)? = nil, @ViewBuilder agenda: @escaping (MonthItems) -> Agenda
+      openDay: ((Date) -> Void)? = nil, monthMarks: MonthMarksCache? = nil,
+      @ViewBuilder agenda: @escaping (MonthItems) -> Agenda
     ) {
       self.calendar = calendar
       _day = day
@@ -391,10 +436,11 @@
       self.monthAccessory = monthAccessory
       self.openDay = openDay
       self.agenda = agenda
+      _marks = State(initialValue: monthMarks ?? MonthMarksCache())
     }
 
     @Query(sort: \OneEvent.start) private var events: [OneEvent]
-    @Query private var tasks: [OneTask]
+    @Query(filter: #Predicate<OneTask> { !$0.isDone }) private var tasks: [OneTask]
     @Query private var allAlarms: [OneAlarm]
     @AppStorage(SettingsKey.showAlarms) private var showsAlarms = true
     @AppStorage(Preferences.firstWeekdayKey) private var firstWeekday = Preferences.firstWeekday
@@ -407,32 +453,66 @@
         base: presentation.calendar)
     }
 
-    private var alarms: [OneAlarm] { showsAlarms ? allAlarms : [] }
-
-    private var items: MonthItems {
-      MonthItems(signature: signature, events: events, tasks: tasks, alarms: alarms)
+    private func currentItems() -> MonthItems {
+      let c = cal
+      let now = presentation.now
+      let activeAlarms = showsAlarms ? allAlarms : []
+      return MonthItems(
+        signature: makeSignature(cal: c, now: now, alarms: activeAlarms),
+        events: events, tasks: tasks, alarms: activeAlarms)
     }
 
     package var body: some View {
+      let currentCal = cal
+      let now = presentation.now
+      let activeAlarms = showsAlarms ? allAlarms : []
+      let sig = makeSignature(cal: currentCal, now: now, alarms: activeAlarms)
+      let monthItems = MonthItems(
+        signature: sig, events: events, tasks: tasks, alarms: activeAlarms)
+      let wakeup = nextClockWakeup(now: now, calendar: currentCal, alarms: activeAlarms)
       MonthCalendarLayout(
-        calendar: calendar, cal: cal, day: $day, foldKey: foldKey, startsFolded: startsFolded,
-        namesMonth: namesMonth, monthAccessory: monthAccessory,
-        openDay: openDay,
-        items: items, currentItems: { items }, agenda: agenda
+        calendar: calendar, cal: currentCal, day: $day, foldKey: foldKey,
+        startsFolded: startsFolded, namesMonth: namesMonth, monthAccessory: monthAccessory,
+        openDay: openDay, marks: marks,
+        items: monthItems, currentItems: currentItems, agenda: agenda
       )
-      .onReceive(Timer.publish(every: 30, on: .main, in: .common).autoconnect()) { _ in
+      .task(id: wakeup) {
+        let delay = max(1, wakeup.timeIntervalSince(presentation.now) + 0.5)
+        do {
+          try await Task.sleep(for: .seconds(delay))
+          clockRevision += 1
+        } catch {}
+      }
+      .onReceive(
+        NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)
+      ) { _ in
         clockRevision += 1
       }
     }
 
-    private var signature: Int {
+    private func nextClockWakeup(now: Date, calendar cal: Calendar, alarms: [OneAlarm]) -> Date {
+      let todayStart = cal.startOfDay(for: now)
+      var earliest =
+        cal.date(byAdding: .day, value: 1, to: todayStart) ?? now.addingTimeInterval(86400)
+      for alarm in alarms where alarm.isOn && alarm.weekdays.isEmpty {
+        if let fire = AlarmPlan.nextFire(
+          hour: alarm.hour, minute: alarm.minute, weekdays: [], after: now, calendar: cal),
+          fire < earliest
+        {
+          earliest = fire
+        }
+      }
+      return earliest
+    }
+
+    private func makeSignature(cal: Calendar, now: Date, alarms: [OneAlarm]) -> Int {
       _ = clockRevision
       var h = Hasher()
       h.combine(calendar.version)
       h.combine(cal.identifier)
       h.combine(cal.timeZone.identifier)
       h.combine(cal.firstWeekday)
-      h.combine(cal.startOfDay(for: presentation.now))
+      h.combine(cal.startOfDay(for: now))
       h.combine(showsAlarms)
       for e in events {
         h.combine(e.start)
@@ -458,7 +538,7 @@
         if a.isOn && a.weekdays.isEmpty {
           h.combine(
             AlarmPlan.nextFire(
-              hour: a.hour, minute: a.minute, weekdays: [], after: presentation.now, calendar: cal))
+              hour: a.hour, minute: a.minute, weekdays: [], after: now, calendar: cal))
         }
       }
       return h.finalize()
@@ -475,6 +555,7 @@
     let namesMonth: Bool
     let monthAccessory: AnyView?
     var openDay: ((Date) -> Void)?
+    let marks: MonthMarksCache
     let items: MonthItems
     let currentItems: @MainActor () -> MonthItems
     let agenda: (MonthItems) -> Agenda
@@ -484,7 +565,6 @@
     @State private var pos: Int? = 0
     @State private var settled = 0
     @State private var isUserPaging = false
-    @State private var marks = MonthMarksCache()
     @State private var weekPos: Int? = 0
     @State private var weekSettled = 0
     @ScaledMetric(relativeTo: .body) private var calendarRowHeight: CGFloat = 51
@@ -512,6 +592,7 @@
 
     var body: some View {
       let weeks = CalendarMath.monthWeeks(of: month(current), calendar: cal)
+      let currentWeekCount = weeks.count
       VStack(spacing: 0) {
         if namesMonth {
           ViewThatFits(in: .horizontal) {
@@ -532,9 +613,10 @@
         Rectangle().fill(Color(.separator)).frame(height: 0.5)
         MonthFold(
           row: MonthWeekStrip.row(of: day, inMonthWeeks: weeks, calendar: cal),
-          rowHeight: rowHeight, monthHeight: CGFloat(weeks.count) * rowHeight,
+          rowHeight: rowHeight, monthHeight: CGFloat(currentWeekCount) * rowHeight,
           foldKey: foldKey, startsFolded: startsFolded,
-          pager: pager(signature: items.signature), strip: weekStrip(signature: items.signature),
+          pager: { pager(signature: items.signature, currentWeekCount: currentWeekCount) },
+          strip: weekStrip(signature: items.signature),
           agenda: agenda(items))
       }
       .onChange(of: day) { _, new in
@@ -560,49 +642,38 @@
 
     private func weekStrip(signature: Int) -> some View {
       let selectedDay = $day
+      let now = presentation.now
+      let todayStart = cal.startOfDay(for: now)
+      let locale = presentation.locale
       return ScrollView(.horizontal, showsIndicators: false) {
         LazyHStack(spacing: 0) {
           ForEach(-520...520, id: \.self) { offset in
             let days = MonthWeekStrip.days(
-              ofWeek: MonthWeekStrip.week(offset, from: presentation.now, calendar: cal),
+              ofWeek: MonthWeekStrip.week(offset, from: now, calendar: cal),
               calendar: cal)
-            HStack(spacing: 0) {
-              if showsWeekNumbers {
-                Text(String(CalendarMath.weekNumber(of: days[0], calendar: cal)))
-                  .font(.system(size: 11, weight: .medium).monospacedDigit())
-                  .foregroundStyle(.secondary)
-                  .frame(width: Self.weekNumberWidth, height: rowHeight)
-                  .accessibilityIdentifier("calendar.weekNumber")
-              }
-              ForEach(days, id: \.self) { d in
-                let page = marks.pages[CalendarMath.monthStart(offset: 0, from: d, calendar: cal)]
-                MonthCell(
-                  day: d, number: cal.component(.day, from: d),
-                  isToday: cal.isDate(d, inSameDayAs: presentation.now),
-                  isSelected: cal.isDate(d, inSameDayAs: day),
-                  past: dimsPast && d < cal.startOfDay(for: presentation.now),
-                  rowHeight: rowHeight, summary: page?.days[d], tints: page?.tints ?? [],
-                  label: d.plannerFormatted(
-                    date: .complete, time: .omitted, runtime: presentation.runtime),
-                  identifier: CalendarIDs.day(d, calendar: cal)
-                ) { picked in
-                  if cal.isDate(picked, inSameDayAs: selectedDay.wrappedValue) {
-                    openDay?(picked)
-                  } else {
-                    selectedDay.wrappedValue = cal.startOfDay(for: picked)
-                  }
-                }
-                .equatable()
+            let firstMonth = CalendarMath.monthStart(offset: 0, from: days[0], calendar: cal)
+            let lastMonth = CalendarMath.monthStart(
+              offset: 0, from: days[days.count - 1], calendar: cal)
+            let firstSlot = marks.slot(for: firstMonth)
+            let secondSlot = lastMonth == firstMonth ? nil : marks.slot(for: lastMonth)
+            WeekStripPage(
+              days: days, selected: day, todayStart: todayStart, dimsPast: dimsPast,
+              showsWeekNumbers: showsWeekNumbers, rowHeight: rowHeight, cal: cal, locale: locale,
+              firstMonth: firstMonth, firstSlot: firstSlot, secondSlot: secondSlot
+            ) { picked in
+              if cal.isDate(picked, inSameDayAs: selectedDay.wrappedValue) {
+                openDay?(picked)
+              } else {
+                selectedDay.wrappedValue = cal.startOfDay(for: picked)
               }
             }
             .containerRelativeFrame(.horizontal)
             .overlay(alignment: .bottom) { Rectangle().fill(Color(.separator)).frame(height: 0.5) }
             .id(offset)
             .task(id: signature) {
-              for start in Set(
-                days.map { CalendarMath.monthStart(offset: 0, from: $0, calendar: cal) })
-              {
-                await load(start, signature: signature)
+              await load(firstMonth, signature: signature)
+              if lastMonth != firstMonth {
+                await load(lastMonth, signature: signature)
               }
             }
           }
@@ -641,9 +712,8 @@
     static var weekNumberWidth: CGFloat { 26 }
 
     /// Settings > Calendar > "Show week numbers": the week of the year at the start of each row of the visible month.
-    private func weekNumberColumn(for offset: Int) -> some View {
-      let weeks = CalendarMath.monthWeeks(of: month(offset), calendar: cal)
-      return VStack(spacing: 0) {
+    private func weekNumberColumn(weeks: [[Date?]]) -> some View {
+      VStack(spacing: 0) {
         ForEach(weeks.indices, id: \.self) { w in
           let number = weeks[w].compactMap { $0 }.first.map {
             CalendarMath.weekNumber(of: $0, calendar: cal)
@@ -660,7 +730,7 @@
     }
 
     private func load(_ start: Date, signature: Int) async {
-      guard marks.pages[start]?.signature != signature, marks.loading[start] != signature,
+      guard marks.page(for: start)?.signature != signature, marks.loading[start] != signature,
         let interval = cal.dateInterval(of: .month, for: start)
       else { return }
       marks.loading[start] = signature
@@ -734,22 +804,29 @@
         return MonthSummary.summarize(days: days, entries: all, calendar: c)
       }.value
       guard !Task.isCancelled, currentItems().signature == signature else { return }
-      marks.pages[start] = MonthMarksCache.Page(
-        signature: signature, days: Dictionary(uniqueKeysWithValues: result.map { ($0.day, $0) }),
-        tints: tints)
+      marks.set(
+        MonthMarksCache.Page(
+          signature: signature, days: Dictionary(uniqueKeysWithValues: result.map { ($0.day, $0) }),
+          tints: tints),
+        for: start)
     }
 
-    private func pager(signature: Int) -> some View {
+    private func pager(signature: Int, currentWeekCount: Int) -> some View {
       let selectedDay = $day
+      let todayStart = cal.startOfDay(for: presentation.now)
+      let locale = presentation.locale
       let pageHeight = CGFloat(CalendarPaging.monthPageHeight(rowHeight: Double(rowHeight)))
       return ScrollView(.vertical, showsIndicators: false) {
         LazyVStack(spacing: 0) {
           ForEach(range, id: \.self) { offset in
+            let monthStart = month(offset)
+            let pageWeeks = CalendarMath.monthWeeks(of: monthStart, calendar: cal)
             HStack(alignment: .top, spacing: 0) {
-              if showsWeekNumbers { weekNumberColumn(for: offset) }
+              if showsWeekNumbers { weekNumberColumn(weeks: pageWeeks) }
               MonthPage(
-                month: month(offset), selected: day, rowHeight: rowHeight,
-                page: marks.pages[month(offset)]
+                weeks: pageWeeks, cal: cal, locale: locale, selected: day,
+                todayStart: todayStart, dimsPast: dimsPast, rowHeight: rowHeight,
+                slot: marks.slot(for: monthStart)
               ) { picked in
                 if cal.isDate(picked, inSameDayAs: selectedDay.wrappedValue) {
                   openDay?(picked)
@@ -759,14 +836,11 @@
               }
             }
             .frame(maxWidth: .infinity, alignment: .top)
-            .frame(
-              height: CGFloat(CalendarMath.monthWeeks(of: month(offset), calendar: cal).count)
-                * rowHeight, alignment: .top
-            )
+            .frame(height: CGFloat(pageWeeks.count) * rowHeight, alignment: .top)
             .frame(height: pageHeight, alignment: .top)
             .clipped()
             .id(offset)
-            .task(id: signature) { await load(month(offset), signature: signature) }
+            .task(id: signature) { await load(monthStart, signature: signature) }
           }
         }
         .scrollTargetLayout()
@@ -786,35 +860,74 @@
       // Never resize the scroll coordinate space when the committed month changes.
       // Crop only its presentation so the agenda still follows the month's last week.
       .frame(height: pageHeight)
-      .frame(
-        height: CGFloat(CalendarMath.monthWeeks(of: month(current), calendar: cal).count)
-          * rowHeight, alignment: .top
-      )
+      .frame(height: CGFloat(currentWeekCount) * rowHeight, alignment: .top)
       .clipped()
       .contentShape(Rectangle())
-      .animation(.snappy, value: CalendarMath.monthWeeks(of: month(current), calendar: cal).count)
+      .animation(.snappy, value: currentWeekCount)
       .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
       .accessibilityIdentifier("calendar.monthPager")
     }
   }
 
-  /// One month of day cells: number, selection circle, and a small dot per event in the calendar's color.
-  private struct MonthPage: View {
-    @Environment(PlannerPresentation.self) private var presentation
-    let month: Date
+  /// One 7-day strip observing only its own 1–2 month slots so prefetching never invalidates the agenda.
+  private struct WeekStripPage: View {
+    let days: [Date]
     let selected: Date
+    let todayStart: Date
+    let dimsPast: Bool
+    let showsWeekNumbers: Bool
     let rowHeight: CGFloat
-    let page: MonthMarksCache.Page?
-    var onTap: (Date) -> Void
-    private var cal: Calendar {
-      Preferences.firstWeekdayChoice(presentation.defaults).calendar(base: presentation.calendar)
-    }
-    @AppStorage(Preferences.dimPastDaysKey) private var dimsPast = Preferences.dimPastDays
-    @AppStorage(Preferences.firstWeekdayKey) private var firstWeekday = Preferences.firstWeekday
-      .rawValue
+    let cal: Calendar
+    let locale: Locale
+    let firstMonth: Date
+    let firstSlot: MonthMarksCache.MonthSlot
+    let secondSlot: MonthMarksCache.MonthSlot?
+    let onTap: (Date) -> Void
 
     var body: some View {
-      let weeks = CalendarMath.monthWeeks(of: month, calendar: cal)
+      let firstPage = firstSlot.page
+      let secondPage = secondSlot?.page
+      HStack(spacing: 0) {
+        if showsWeekNumbers {
+          Text(String(CalendarMath.weekNumber(of: days[0], calendar: cal)))
+            .font(.system(size: 11, weight: .medium).monospacedDigit())
+            .foregroundStyle(.secondary)
+            .frame(width: MonthCalendarLayout<EmptyView>.weekNumberWidth, height: rowHeight)
+            .accessibilityIdentifier("calendar.weekNumber")
+        }
+        ForEach(days, id: \.self) { d in
+          let page =
+            secondSlot == nil || cal.isDate(d, equalTo: firstMonth, toGranularity: .month)
+            ? firstPage : secondPage
+          MonthCell(
+            day: d, number: cal.component(.day, from: d),
+            isToday: cal.isDate(d, inSameDayAs: todayStart),
+            isSelected: cal.isDate(d, inSameDayAs: selected),
+            past: dimsPast && d < todayStart,
+            rowHeight: rowHeight, summary: page?.days[d], tints: page?.tints ?? [],
+            cal: cal, locale: locale, onTap: onTap
+          )
+          .equatable()
+        }
+      }
+    }
+  }
+
+  /// One month of day cells: number, selection circle, and a small dot per event in the calendar's color.
+  private struct MonthPage: View {
+    let weeks: [[Date?]]
+    let cal: Calendar
+    let locale: Locale
+    let selected: Date
+    let todayStart: Date
+    let dimsPast: Bool
+    let rowHeight: CGFloat
+    let slot: MonthMarksCache.MonthSlot
+    var onTap: (Date) -> Void
+
+    var body: some View {
+      let page = slot.page
+      let tints = page?.tints ?? []
       VStack(spacing: 0) {
         ForEach(weeks.indices, id: \.self) { w in
           HStack(spacing: 0) {
@@ -822,13 +935,11 @@
               if let d = weeks[w][i] {
                 MonthCell(
                   day: d, number: cal.component(.day, from: d),
-                  isToday: cal.isDate(d, inSameDayAs: presentation.now),
+                  isToday: cal.isDate(d, inSameDayAs: todayStart),
                   isSelected: cal.isDate(d, inSameDayAs: selected),
-                  past: dimsPast && d < cal.startOfDay(for: presentation.now),
-                  rowHeight: rowHeight, summary: page?.days[d], tints: page?.tints ?? [],
-                  label: d.plannerFormatted(
-                    date: .complete, time: .omitted, runtime: presentation.runtime),
-                  identifier: CalendarIDs.day(d, calendar: cal), onTap: onTap
+                  past: dimsPast && d < todayStart,
+                  rowHeight: rowHeight, summary: page?.days[d], tints: tints,
+                  cal: cal, locale: locale, onTap: onTap
                 ).equatable()
               } else {
                 Color.clear.frame(maxWidth: .infinity, minHeight: rowHeight)
@@ -839,10 +950,10 @@
         }
       }
     }
-
   }
 
   private struct MonthCell: View, Equatable {
+    @Environment(PlannerPresentation.self) private var presentation
     let day: Date
     let number: Int
     let isToday: Bool
@@ -851,15 +962,16 @@
     let rowHeight: CGFloat
     let summary: MonthDaySummary?
     let tints: [Color]
-    let label: String
-    let identifier: String
+    let cal: Calendar
+    let locale: Locale
     let onTap: (Date) -> Void
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
       lhs.day == rhs.day && lhs.number == rhs.number && lhs.isToday == rhs.isToday
         && lhs.isSelected == rhs.isSelected && lhs.past == rhs.past
         && lhs.rowHeight == rhs.rowHeight && lhs.summary == rhs.summary
-        && lhs.tints == rhs.tints && lhs.label == rhs.label && lhs.identifier == rhs.identifier
+        && lhs.tints == rhs.tints && lhs.cal.identifier == rhs.cal.identifier
+        && lhs.cal.timeZone == rhs.cal.timeZone && lhs.locale == rhs.locale
     }
 
     private var speech: String {
@@ -881,11 +993,15 @@
         isSelected
         ? (isToday ? .white : Color(.systemBackground))
         : (isToday ? .red : (past ? Color(.tertiaryLabel) : Color(.label)))
+      let label = day.plannerFormatted(
+        date: .complete, time: .omitted, runtime: presentation.runtime)
+      let identifier = CalendarIDs.day(day, calendar: cal)
       return Button {
         onTap(day)
       } label: {
         VStack(spacing: 4) {
-          Text("\(number)").font(.system(size: 17, weight: .medium)).foregroundStyle(text)
+          Text(verbatim: String(number)).font(.system(size: 17, weight: .medium))
+            .foregroundStyle(text)
             .frame(width: 29, height: 29).background(fill, in: Circle())
           DayDots(
             colors: (summary?.tintIndices ?? []).compactMap {
@@ -953,6 +1069,47 @@
     var id: Date { day }
   }
 
+  private struct AgendaEventSnapshot: Sendable {
+    let index: Int
+    let title: String
+    let start: Date
+    let duration: TimeInterval
+    let rule: RepeatRule?
+    let overrides: [OccurrenceTimeOverride]
+    let isAllDay: Bool
+  }
+
+  private struct AgendaSystemSnapshot: Sendable {
+    let index: Int
+    let start: Date
+    let end: Date
+    let isAllDay: Bool
+    let title: String
+  }
+
+  private struct AgendaTaskSnapshot: Sendable {
+    let index: Int
+    let start: Date
+    let end: Date
+    let title: String
+  }
+
+  private enum AgendaEntryRef: Sendable {
+    case local(index: Int, start: Date, end: Date)
+    case system(index: Int, end: Date)
+    case task(index: Int, start: Date, end: Date)
+    case alarm(index: Int, date: Date)
+  }
+
+  private struct AgendaLocalMeta {
+    let event: OneEvent
+    let color: Color
+    let calendarTitle: String
+    let isBackground: Bool
+    let isBirthday: Bool
+    let isHoliday: Bool
+  }
+
   @MainActor
   private final class AgendaTracker {
     var rows: [String: MonthAgendaRowFrame] = [:]
@@ -960,6 +1117,18 @@
     var isUserScrolling = false
     var suppressed = false
     var followed: Date?
+    private var updatePending = false
+    var onReport: (@MainActor () -> Void)?
+
+    func scheduleReport() {
+      guard !updatePending else { return }
+      updatePending = true
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        self.updatePending = false
+        self.onReport?()
+      }
+    }
   }
 
   /// Days under the month grid as one continuous agenda (like Fantastical): scrolling it selects the day at its top,
@@ -993,13 +1162,16 @@
     }
 
     var body: some View {
+      let currentCal = cal
       ScrollViewReader { proxy in
         List {
           ForEach(sections) { section in
-            AgendaDayHeader(day: section.day, isFirst: section.day == sections.first?.day)
-              .modifier(track(Self.headerID(section.day), day: section.day))
-              .modifier(rowStyle)
-              .id(Self.headerID(section.day))
+            AgendaDayHeader(
+              day: section.day, isFirst: section.day == sections.first?.day, cal: currentCal
+            )
+            .modifier(track(Self.headerID(section.day), day: section.day))
+            .modifier(rowStyle)
+            .id(Self.headerID(section.day))
             if section.entries.isEmpty {
               Text("No events")
                 .font(.footnote)
@@ -1012,7 +1184,7 @@
             }
             ForEach(section.entries, id: \.id) { entry in
               let id = "\(section.day.timeIntervalSince1970)|\(entry.id)"
-              AgendaRow(entry: entry, day: section.day)
+              AgendaRow(entry: entry, day: section.day, cal: currentCal)
                 .onTapGesture { open(entry) }
                 .entryActions(
                   entry, pendingDelete: $pendingDelete, open: open, edit: edit, calendar: calendar
@@ -1042,15 +1214,17 @@
           await settlePending(proxy)
         }
         .onChange(of: day) { _, new in
-          if let followed = tracker.followed, cal.isDate(new, inSameDayAs: followed) { return }
+          if let followed = tracker.followed, currentCal.isDate(new, inSameDayAs: followed) {
+            return
+          }
           jump(to: new, proxy: proxy)
         }
         .onAppear {
-          if window.isEmpty || !MonthAgenda.contains(day, in: window, calendar: cal) {
+          if window.isEmpty || !MonthAgenda.contains(day, in: window, calendar: currentCal) {
             window = MonthAgenda.days(
-              around: day, before: Self.before, after: Self.after, calendar: cal)
+              around: day, before: Self.before, after: Self.after, calendar: currentCal)
           }
-          pending = cal.startOfDay(for: day)
+          pending = currentCal.startOfDay(for: day)
           tracker.followed = nil
         }
       }
@@ -1066,37 +1240,61 @@
 
     private static func headerID(_ day: Date) -> String { "h\(day.timeIntervalSince1970)" }
 
+    private func topVisibleDay(top: Double) -> Date? {
+      var bestStraddling: MonthAgendaRowFrame?
+      var bestBelow: MonthAgendaRowFrame?
+      for row in tracker.rows.values {
+        if row.minY <= top && row.maxY > top {
+          if let current = bestStraddling {
+            if row.minY > current.minY { bestStraddling = row }
+          } else {
+            bestStraddling = row
+          }
+        } else if row.minY > top {
+          if let current = bestBelow {
+            if row.minY < current.minY { bestBelow = row }
+          } else {
+            bestBelow = row
+          }
+        }
+      }
+      return (bestStraddling ?? bestBelow)?.day
+    }
+
     private func report() {
       guard tracker.isUserScrolling, !tracker.suppressed,
-        let top = MonthAgenda.topDay(rows: Array(tracker.rows.values), top: tracker.listTop + 1)
+        let top = topVisibleDay(top: tracker.listTop + 1)
       else { return }
+      let c = cal
       if let last = window.last,
-        let limit = cal.date(byAdding: .day, value: -21, to: last), top > limit
+        let limit = c.date(byAdding: .day, value: -21, to: last), top > limit
       {
-        window = MonthAgenda.appending(Self.step, to: window, calendar: cal)
+        window = MonthAgenda.appending(Self.step, to: window, calendar: c)
       }
-      guard !cal.isDate(top, inSameDayAs: day) else { return }
+      guard !c.isDate(top, inSameDayAs: day) else { return }
       tracker.followed = top
       day = top
     }
 
     private func extendBackwardIfNeeded() {
-      let top = cal.startOfDay(for: tracker.followed ?? day)
-      guard let first = window.first, let limit = cal.date(byAdding: .day, value: 7, to: first),
+      let c = cal
+      let top = c.startOfDay(for: tracker.followed ?? day)
+      guard let first = window.first, let limit = c.date(byAdding: .day, value: 7, to: first),
         top < limit
       else { return }
       pending = top
-      window = MonthAgenda.prepending(Self.step, to: window, calendar: cal)
+      window = MonthAgenda.prepending(Self.step, to: window, calendar: c)
     }
 
     private func jump(to target: Date, proxy: ScrollViewProxy) {
-      let start = cal.startOfDay(for: target)
+      let c = cal
+      let start = c.startOfDay(for: target)
       tracker.followed = nil
       tracker.suppressed = true
-      if !MonthAgenda.contains(start, in: window, calendar: cal) {
+      if !MonthAgenda.contains(start, in: window, calendar: c) {
         pending = start
         window = MonthAgenda.days(
-          around: start, before: Self.before, after: Self.after, calendar: cal)
+          around: start, before: Self.before, after: Self.after, calendar: c)
       } else if sections.contains(where: { $0.day == start }) {
         proxy.scrollTo(Self.headerID(start), anchor: .top)
       } else {
@@ -1113,24 +1311,127 @@
     }
 
     private func load() async {
+      let c = cal
       guard let first = window.first, let last = window.last,
-        let end = cal.date(byAdding: .day, value: 1, to: last)
+        let end = c.date(byAdding: .day, value: 1, to: last)
       else { return }
       let days = window
-      let c = cal
       let interval = DateInterval(start: first, end: end)
       let system = await calendar.loadEvents(
         in: interval,
         excluding: calendar.usesSystemEventSnapshots ? [] : Set(events.compactMap(\.externalID)))
       guard !Task.isCancelled else { return }
-      let entries = CalendarEntries.make(
-        in: interval, events: events, tasks: tasks, alarms: alarms, calendarService: calendar,
-        now: presentation.now, calendar: c, systemEvents: system)
-      let buckets = MonthAgenda.sections(
-        days: days,
-        items: entries.map {
-          MonthAgendaItem(start: $0.start, end: $0.end, isAllDay: $0.isAllDay, title: $0.title)
-        }, calendar: c)
+      let now = presentation.now
+      var localMeta: [AgendaLocalMeta] = []
+      var localSnapshots: [AgendaEventSnapshot] = []
+      for e in events {
+        if e.externalID != nil, calendar.usesSystemEventSnapshots { continue }
+        if calendar.isHidden(externalID: e.externalID) { continue }
+        let mirror = calendar.calendar(forExternalID: e.externalID)
+        let index = localMeta.count
+        localMeta.append(
+          AgendaLocalMeta(
+            event: e, color: mirror?.color ?? .blue,
+            calendarTitle: mirror?.title ?? e.calendarName,
+            isBackground: mirror.map { $0.isBirthday || $0.isHoliday } ?? false,
+            isBirthday: mirror?.isBirthday ?? false, isHoliday: mirror?.isHoliday ?? false))
+        localSnapshots.append(
+          AgendaEventSnapshot(
+            index: index, title: e.title, start: e.start, duration: e.duration, rule: e.repeats,
+            overrides: e.occurrenceOverrides, isAllDay: e.isAllDay))
+      }
+      let systemSnapshots: [AgendaSystemSnapshot] = system.enumerated().map { index, x in
+        let endDate = CalendarEntryDates.systemEnd(
+          x.end, isAllDay: x.isAllDay, forYearMarks: false, calendar: c)
+        return AgendaSystemSnapshot(
+          index: index, start: x.start, end: endDate, isAllDay: x.isAllDay, title: x.title)
+      }
+      var taskSnapshots: [AgendaTaskSnapshot] = []
+      for (index, t) in tasks.enumerated() where !t.isDone {
+        guard let s = t.due, interval.contains(s),
+          c.dateComponents([.hour, .minute], from: s) != DateComponents(hour: 0, minute: 0)
+        else { continue }
+        taskSnapshots.append(
+          AgendaTaskSnapshot(
+            index: index, start: s, end: s.addingTimeInterval(TimeInterval(t.durationMinutes * 60)),
+            title: t.title))
+      }
+      let alarmSpecs = alarms.map(\.spec)
+      let fixedLocalSnapshots = localSnapshots
+      let fixedTaskSnapshots = taskSnapshots
+      let (resolved, buckets) = await Task.detached(priority: .userInitiated) {
+        var refs: [AgendaEntryRef] = []
+        var items: [MonthAgendaItem] = []
+        refs.reserveCapacity(
+          systemSnapshots.count + fixedTaskSnapshots.count + fixedLocalSnapshots.count)
+        items.reserveCapacity(
+          systemSnapshots.count + fixedTaskSnapshots.count + fixedLocalSnapshots.count)
+        for e in fixedLocalSnapshots {
+          for start in OccurrenceTimes.starts(
+            start: e.start, duration: e.duration, rule: e.rule, overrides: e.overrides,
+            in: interval, calendar: c)
+          {
+            let endDate = start.addingTimeInterval(e.duration)
+            refs.append(.local(index: e.index, start: start, end: endDate))
+            items.append(
+              MonthAgendaItem(start: start, end: endDate, isAllDay: e.isAllDay, title: e.title))
+          }
+        }
+        for s in systemSnapshots {
+          refs.append(.system(index: s.index, end: s.end))
+          items.append(
+            MonthAgendaItem(start: s.start, end: s.end, isAllDay: s.isAllDay, title: s.title))
+        }
+        for t in fixedTaskSnapshots {
+          refs.append(.task(index: t.index, start: t.start, end: t.end))
+          items.append(
+            MonthAgendaItem(start: t.start, end: t.end, isAllDay: false, title: t.title))
+        }
+        for ring in CalendarAlarms.occurrences(
+          of: alarmSpecs, in: interval, now: now, calendar: c)
+        {
+          let title = CalendarAlarms.title(alarmSpecs[ring.index].label)
+          refs.append(.alarm(index: ring.index, date: ring.date))
+          items.append(
+            MonthAgendaItem(start: ring.date, end: ring.date, isAllDay: false, title: title))
+        }
+        let buckets = MonthAgenda.sections(days: days, items: items, calendar: c)
+        return (refs, buckets)
+      }.value
+      guard !Task.isCancelled else { return }
+      let entries: [CalEntry] = resolved.map { ref in
+        switch ref {
+        case .local(let index, let start, let endDate):
+          let meta = localMeta[index]
+          let e = meta.event
+          return CalEntry(
+            id: "l\(e.persistentModelID.hashValue)@\(start.timeIntervalSince1970)",
+            source: .local(e), title: e.title, start: start, end: endDate, isAllDay: e.isAllDay,
+            color: meta.color, calendarTitle: meta.calendarTitle, repeats: e.repeats != nil,
+            isBackground: meta.isBackground, isBirthday: meta.isBirthday,
+            isHoliday: meta.isHoliday)
+        case .system(let index, let endDate):
+          let x = system[index]
+          return CalEntry(
+            id: x.id, source: .system(x.eventIdentifier), title: x.title, location: x.location,
+            start: x.start, end: endDate, isAllDay: x.isAllDay, color: x.color,
+            calendarTitle: x.calendarTitle, repeats: x.repeats, isBackground: x.isBackground,
+            isBirthday: x.isBirthday, isHoliday: x.isHoliday)
+        case .task(let index, let start, let endDate):
+          let t = tasks[index]
+          return CalEntry(
+            id: "t\(t.persistentModelID.hashValue)", source: .task(t), title: t.title,
+            start: start, end: endDate, isAllDay: false, color: .accentColor,
+            calendarTitle: "Reminders")
+        case .alarm(let index, let date):
+          let a = alarms[index]
+          return CalEntry(
+            id: "a\(a.persistentModelID.hashValue)@\(date.timeIntervalSince1970)",
+            source: .alarm(a), title: CalendarAlarms.title(a.label), start: date, end: date,
+            isAllDay: false, color: .accentColor, calendarTitle: "Alarms",
+            repeats: !a.weekdays.isEmpty)
+        }
+      }
       sections = zip(days, buckets).map { d, indices in
         AgendaSection(day: d, entries: indices.map { entries[$0] })
       }
@@ -1150,7 +1451,7 @@
     let id: String
     let day: Date
     let tracker: AgendaTracker
-    let changed: () -> Void
+    let changed: @MainActor () -> Void
 
     func body(content: Content) -> some View {
       content
@@ -1159,7 +1460,8 @@
         } action: { frame in
           tracker.rows[id] = MonthAgendaRowFrame(
             day: day, minY: Double(frame.minY), maxY: Double(frame.maxY))
-          changed()
+          tracker.onReport = changed
+          tracker.scheduleReport()
         }
         .onDisappear { tracker.rows[id] = nil }
     }
@@ -1171,9 +1473,7 @@
     @Environment(\.displayScale) private var scale
     let day: Date
     let isFirst: Bool
-    private var cal: Calendar {
-      Preferences.firstWeekdayChoice(presentation.defaults).calendar(base: presentation.calendar)
-    }
+    let cal: Calendar
 
     var body: some View {
       let relative = MonthAgenda.relative(day, today: presentation.now, calendar: cal)
@@ -1213,11 +1513,9 @@
     @Environment(PlannerPresentation.self) private var presentation
     let entry: CalEntry
     let day: Date
+    let cal: Calendar
     @AppStorage(Preferences.dimPastDaysKey) private var dimsPast = Preferences.dimPastDays
     @ScaledMetric(relativeTo: .subheadline) private var markerSize: CGFloat = 10
-    private var cal: Calendar {
-      Preferences.firstWeekdayChoice(presentation.defaults).calendar(base: presentation.calendar)
-    }
 
     private var symbol: String {
       if entry.isAlarm { return "alarm" }
@@ -1288,17 +1586,65 @@
   /// Each year's marks, kept by `CalendarView` so switching Month ↔ Year reuses them instead of recomputing.
   /// A year whose data changed keeps its last marks on screen until the new ones are ready.
   @MainActor
-  @Observable
-  private final class YearMarksCache {
+  package final class YearMarksCache {
     struct Year {
       var signature: Int
       var months: [YearMonth]
       /// Calendar colors, indexed by `YearBand.tint`.
       var tints: [Color]
     }
-    var years: [Int: Year] = [:]
+
+    @MainActor @Observable
+    final class YearSlot {
+      var data: Year?
+    }
+
+    private struct BlankKey: Hashable {
+      let year: Int
+      let firstWeekday: Int
+      let todayDayStart: Date
+      let timeZoneID: String
+      let calendarID: Calendar.Identifier
+    }
+
+    private var slots: [Int: YearSlot] = [:]
+    private var blankCache: [BlankKey: [YearMonth]] = [:]
+    private(set) var loadedCount = 0
     /// Years being computed, with the data signature they are computed for.
-    @ObservationIgnored var loading: [Int: Int] = [:]
+    var loading: [Int: Int] = [:]
+
+    package init() {}
+
+    func slot(for year: Int) -> YearSlot {
+      if let existing = slots[year] { return existing }
+      let created = YearSlot()
+      slots[year] = created
+      return created
+    }
+
+    func year(for year: Int) -> Year? {
+      slots[year]?.data
+    }
+
+    func set(_ data: Year, for year: Int) {
+      let target = slot(for: year)
+      if target.data == nil { loadedCount += 1 }
+      target.data = data
+    }
+
+    func blankMonths(
+      year: Int, yearStart: Date, today: Date, calendar: Calendar
+    ) -> [YearMonth] {
+      let key = BlankKey(
+        year: year, firstWeekday: calendar.firstWeekday,
+        todayDayStart: calendar.startOfDay(for: today),
+        timeZoneID: calendar.timeZone.identifier, calendarID: calendar.identifier)
+      if let cached = blankCache[key] { return cached }
+      let built = YearLayout.blank(yearStart: yearStart, today: today, calendar: calendar)
+      if blankCache.count >= 64 { blankCache.removeAll(keepingCapacity: true) }
+      blankCache[key] = built
+      return built
+    }
   }
 
   private struct YearView: View {
@@ -1341,9 +1687,17 @@
           ForEach((currentYear - 20)...(currentYear + 20), id: \.self) { year in
             let start =
               cal.date(byAdding: .year, value: year - currentYear, to: baseYear) ?? baseYear
-            yearSection(start, calendar: cal)
-              .task(id: signature) { await load(start, signature: signature, calendar: cal) }
-              .id(year)
+            YearSectionView(
+              year: year, start: start, isCurrent: year == currentYear,
+              slot: marks.slot(for: year), marks: marks, calendar: cal,
+              openDay: openDay, pickMonth: pickMonth,
+              showKey: {
+                PerformanceTrace.shared.beginPage("calendar.year.key")
+                showsKey = true
+              }
+            )
+            .task(id: signature) { await load(start, signature: signature, calendar: cal) }
+            .id(year)
           }
         }
         .scrollTargetLayout()
@@ -1391,7 +1745,7 @@
       #if DEBUG
         if YearCacheTrace.enabled { YearCacheTrace.request() }
       #endif
-      if marks.years[year]?.signature == signature {
+      if marks.year(for: year)?.signature == signature {
         #if DEBUG
           if YearCacheTrace.enabled { YearCacheTrace.hit() }
         #endif
@@ -1401,8 +1755,8 @@
         let end = cal.date(byAdding: .year, value: 1, to: start)
       else { return }
       #if DEBUG
-        if YearCacheTrace.enabled, marks.years[year] != nil {
-          YearCacheTrace.invalidated(cacheCount: marks.years.count)
+        if YearCacheTrace.enabled, marks.year(for: year) != nil {
+          YearCacheTrace.invalidated(cacheCount: marks.loadedCount)
         }
         let missStart = YearCacheTrace.enabled ? DispatchTime.now().uptimeNanoseconds : nil
       #endif
@@ -1421,10 +1775,11 @@
           yearStart: start, entries: entries, holidaySets: sets, today: today, calendar: cal)
       }.value
       // Kept even if the year scrolled away meanwhile: it is valid for this signature.
-      marks.years[year] = YearMarksCache.Year(signature: signature, months: months, tints: tints)
+      marks.set(
+        YearMarksCache.Year(signature: signature, months: months, tints: tints), for: year)
       #if DEBUG
         if let missStart {
-          YearCacheTrace.miss(year: year, start: missStart, cacheCount: marks.years.count)
+          YearCacheTrace.miss(year: year, start: missStart, cacheCount: marks.loadedCount)
         }
       #endif
     }
@@ -1479,14 +1834,32 @@
       }
       return (entries, tints)
     }
+  }
 
-    private func yearSection(_ start: Date, calendar cal: Calendar) -> some View {
-      let year = cal.component(.year, from: start)
-      let isCurrent = cal.isDate(start, equalTo: presentation.now, toGranularity: .year)
-      let loaded = marks.years[year]
+  /// One year in `YearView`, observing only its own `YearSlot` so loading one year never invalidates siblings.
+  private struct YearSectionView: View {
+    @Environment(PlannerPresentation.self) private var presentation
+    @Environment(\.colorScheme) private var colorScheme
+    let year: Int
+    let start: Date
+    let isCurrent: Bool
+    let slot: YearMarksCache.YearSlot
+    let marks: YearMarksCache
+    let calendar: Calendar
+    let openDay: (Date) -> Void
+    let pickMonth: (Date) -> Void
+    let showKey: () -> Void
+
+    var body: some View {
+      let loaded = slot.data
       let months =
-        loaded?.months ?? YearLayout.blank(yearStart: start, today: presentation.now, calendar: cal)
-      return VStack(spacing: 14) {
+        loaded?.months
+        ?? marks.blankMonths(
+          year: year, yearStart: start, today: presentation.now, calendar: calendar)
+      let tints = loaded?.tints ?? []
+      let isLoaded = loaded != nil
+      let locale = presentation.locale
+      VStack(spacing: 14) {
         HStack {
           Text(start.plannerFormatted(.dateTime.year(), runtime: presentation.runtime))
             .font(.largeTitle.bold())
@@ -1501,10 +1874,7 @@
               }
             #endif
           Spacer()
-          Button {
-            PerformanceTrace.shared.beginPage("calendar.year.key")
-            showsKey = true
-          } label: {
+          Button(action: showKey) {
             Image(systemName: "info.circle").font(.title3).foregroundStyle(.secondary)
               .frame(width: 44, height: 44).contentShape(Rectangle())
           }
@@ -1514,15 +1884,24 @@
         }
         .padding(.horizontal, 20)
         .padding(.top, 4)
-        LazyVGrid(
-          columns: Array(repeating: GridItem(.flexible(), spacing: 14, alignment: .top), count: 3),
-          spacing: 12
-        ) {
-          ForEach(months, id: \.start) { month in
-            MiniMonth(
-              month: month, tints: loaded?.tints ?? [], isLoaded: loaded != nil, calendar: cal,
-              openDay: openDay
-            ) { pickMonth(month.start) }
+        VStack(spacing: 12) {
+          ForEach(0..<4, id: \.self) { row in
+            HStack(alignment: .top, spacing: 14) {
+              ForEach(0..<3, id: \.self) { col in
+                let index = row * 3 + col
+                if months.indices.contains(index) {
+                  let month = months[index]
+                  MiniMonth(
+                    month: month, tints: tints, isLoaded: isLoaded, calendar: calendar,
+                    locale: locale, colorScheme: colorScheme, openDay: openDay
+                  ) { pickMonth(month.start) }
+                  .equatable()
+                  .frame(maxWidth: .infinity, alignment: .top)
+                } else {
+                  Color.clear.frame(maxWidth: .infinity)
+                }
+              }
+            }
           }
         }
         .padding(.horizontal, 20)
@@ -1534,20 +1913,31 @@
   /// A small month for the Year view: holidays, calendar-color trip bands, quiet busy tints, and today
   /// as a red circle (see `YearLayout.swift` and docs/design/year-view.md). Month keeps Apple's dots.
   /// The day grid is one `Canvas`; each day is still its own VoiceOver button with the same label, value and identifier.
-  private struct MiniMonth: View {
+  private struct MiniMonth: View, Equatable {
     @Environment(PlannerPresentation.self) private var presentation
-    @Environment(\.colorScheme) private var colorScheme
     let month: YearMonth
     /// Calendar colors for `month.bands`.
     let tints: [Color]
     /// False while the marks load: the grid is drawn, but VoiceOver and UI tests wait for the real values.
     let isLoaded: Bool
     let calendar: Calendar
+    let locale: Locale
+    let colorScheme: ColorScheme
     var openDay: (Date) -> Void
     var onTap: () -> Void
 
     private static let rowHeight: CGFloat = 16
     private static let rowSpacing: CGFloat = 6.5
+    private static let dayNumberStrings = (1...31).map(String.init)
+    private static let twoDigitDays = (1...31).map { $0 < 10 ? "0\($0)" : "\($0)" }
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+      lhs.month == rhs.month && lhs.tints == rhs.tints && lhs.isLoaded == rhs.isLoaded
+        && lhs.colorScheme == rhs.colorScheme
+        && lhs.calendar.firstWeekday == rhs.calendar.firstWeekday
+        && lhs.calendar.timeZone == rhs.calendar.timeZone
+        && lhs.locale == rhs.locale
+    }
 
     var body: some View {
       let isCurrent = month.today != nil
@@ -1576,7 +1966,9 @@
             .onTapGesture(coordinateSpace: .local) { location in
               if let index = dayIndex(at: location, width: width) { openDay(date(of: index)) }
             }
-            .accessibilityChildren { dayElements }
+            .accessibilityChildren {
+              if isLoaded { dayElements }
+            }
         }
         .frame(height: Self.rowHeight * 6 + Self.rowSpacing * 5)
       }
@@ -1599,6 +1991,12 @@
     private func draw(in context: inout GraphicsContext, size: CGSize) {
       let column = size.width / 7
       let pitch = Self.rowHeight + Self.rowSpacing
+      let bgShading = GraphicsContext.Shading.color(Color(.systemBackground))
+      let defaultBandShading = GraphicsContext.Shading.color(EventTint.fill(Color.blue))
+      let bandShadings = tints.map { GraphicsContext.Shading.color(EventTint.fill($0)) }
+      let todayShading = GraphicsContext.Shading.color(.red)
+      let busyShading = GraphicsContext.Shading.color(DayTint.busyDay)
+      let todayFg = Color.red.contrastForeground(for: colorScheme)
       // Bands sit behind the numbers. Later events come first, so the earliest owns the cells it shares,
       // and each band covers the one under it with the background so overlaps never darken.
       for band in month.bands {
@@ -1606,9 +2004,10 @@
           x: column * CGFloat(band.firstColumn), y: CGFloat(band.week) * pitch,
           width: column * CGFloat(band.lastColumn - band.firstColumn + 1), height: Self.rowHeight)
         let shape = Path(roundedRect: rect, cornerRadius: 3)
-        context.fill(shape, with: .color(Color(.systemBackground)))
-        let tint = tints.indices.contains(band.tint) ? tints[band.tint] : Color.blue
-        context.fill(shape, with: .color(EventTint.fill(tint)))
+        context.fill(shape, with: bgShading)
+        let fillShading =
+          bandShadings.indices.contains(band.tint) ? bandShadings[band.tint] : defaultBandShading
+        context.fill(shape, with: fillShading)
       }
       for (index, day) in month.days.enumerated() {
         let cell = month.cell(of: index)
@@ -1619,33 +2018,39 @@
         if isToday {
           context.fill(
             Path(ellipseIn: CGRect(x: center.x - 8, y: center.y - 8, width: 16, height: 16)),
-            with: .color(.red))
+            with: todayShading)
         } else if day.showsBusy {
           context.fill(
             Path(
               roundedRect: CGRect(x: center.x - 9, y: center.y - 8, width: 18, height: 16),
               cornerRadius: 4),
-            with: .color(DayTint.busyDay))
+            with: busyShading)
         }
+        let number =
+          Self.dayNumberStrings.indices.contains(index)
+          ? Self.dayNumberStrings[index] : String(index + 1)
         context.draw(
-          Text("\(index + 1)")
+          Text(verbatim: number)
             .font(.system(size: 10.5, weight: day.isHoliday ? .bold : .semibold).monospacedDigit())
             .foregroundStyle(
-              isToday
-                ? Color.red.contrastForeground(for: colorScheme)
-                : (day.isHoliday ? DayTint.holiday : Color.primary)),
+              isToday ? todayFg : (day.isHoliday ? DayTint.holiday : Color.primary)),
           at: center)
       }
     }
 
     /// One VoiceOver button per day, laid out over the same grid the Canvas draws.
     private var dayElements: some View {
-      VStack(spacing: Self.rowSpacing) {
+      let comps = calendar.dateComponents([.year, .month], from: month.start)
+      let prefix = String(format: "year.day.%04d-%02d-", comps.year ?? 0, comps.month ?? 0)
+      return VStack(spacing: Self.rowSpacing) {
         ForEach(0..<6, id: \.self) { week in
           HStack(spacing: 0) {
             ForEach(0..<7, id: \.self) { column in
               if let index = month.day(week: week, column: column) {
                 let dayDate = date(of: index)
+                let daySuffix =
+                  Self.twoDigitDays.indices.contains(index)
+                  ? Self.twoDigitDays[index] : String(format: "%02d", index + 1)
                 Color.clear
                   .frame(maxWidth: .infinity, minHeight: Self.rowHeight, maxHeight: Self.rowHeight)
                   .accessibilityElement()
@@ -1656,7 +2061,7 @@
                   .accessibilityValue(month.days[index].notes.joined(separator: "; "))
                   .accessibilityHint("Shows this day and its events in Month")
                   .accessibilityAddTraits(.isButton)
-                  .accessibilityIdentifier("year.\(CalendarIDs.day(dayDate, calendar: calendar))")
+                  .accessibilityIdentifier(prefix + daySuffix)
                   .accessibilityAction { openDay(dayDate) }
               } else {
                 Color.clear
@@ -1686,6 +2091,36 @@
       let left = Int(columns.rounded(.down))
       let right = Int((columns + CGFloat(WeekView.columns)).rounded(.up))
       return left..<max(left + 1, right)
+    }
+  }
+
+  @MainActor
+  private enum WeekHourLabelCache {
+    private struct Key: Hashable {
+      let localeID: String
+      let calendarID: Calendar.Identifier
+      let timeZoneID: String
+      let hasSecond: Bool
+    }
+
+    private static var labels: [Key: [String]] = [:]
+
+    static func hourLabels(
+      hasSecond: Bool, calendar: Calendar, runtime: PlannerRuntime, reference: Date
+    ) -> [String] {
+      let key = Key(
+        localeID: runtime.locale.identifier, calendarID: calendar.identifier,
+        timeZoneID: calendar.timeZone.identifier, hasSecond: hasSecond)
+      if let cached = labels[key] { return cached }
+      let built = (0..<24).map { h -> String in
+        guard h != 0 || hasSecond else { return "" }
+        let date = calendar.date(bySettingHour: h, minute: 0, second: 0, of: reference) ?? reference
+        return date.plannerFormatted(
+          .dateTime.hour(.defaultDigits(amPM: .abbreviated)), runtime: runtime)
+      }
+      if labels.count >= 8 { labels.removeAll(keepingCapacity: true) }
+      labels[key] = built
+      return built
     }
   }
 
@@ -1739,50 +2174,95 @@
       secondZoneEnabled ? CalendarTimeZone.city(stored: secondZoneCity) : nil
     }
     private let gutter: CGFloat = 52
-    private var range: ClosedRange<Int> {
-      let start = weekOffset(of: today)
-      return (start - 805)...(start + 804)
-    }
-    private var cal: Calendar {
-      Preferences.firstWeekdayChoice(presentation.defaults).calendar(base: presentation.calendar)
-    }
-    private var today: Date { cal.startOfDay(for: presentation.now) }
-    private var first: Int { pos ?? weekOffset(of: day) }
-    private var alarms: [OneAlarm] { showsAlarms ? allAlarms : [] }
 
-    private func date(_ offset: Int) -> Date {
+    private func date(_ offset: Int, today: Date, calendar cal: Calendar) -> Date {
       cal.date(byAdding: .day, value: offset, to: today) ?? today
     }
-    private func offset(of date: Date) -> Int {
+
+    private func offset(of date: Date, today: Date, calendar cal: Calendar) -> Int {
       cal.dateComponents([.day], from: today, to: cal.startOfDay(for: date)).day ?? 0
     }
-    private func weekOffset(of date: Date) -> Int {
-      offset(of: MonthWeekStrip.weekStart(of: date, calendar: cal))
+
+    private func weekOffset(of date: Date, today: Date, calendar cal: Calendar) -> Int {
+      offset(
+        of: MonthWeekStrip.weekStart(of: date, calendar: cal), today: today, calendar: cal)
     }
 
     var body: some View {
       let _ = timeRevision
-      // The all-day items around the visible days, read once per day moved, not per frame of the swipe.
-      let near = DateInterval(start: date(first - 2), end: date(first + Self.columns + 2))
-      let allDay = CalendarEntries.make(
-        in: near, events: events, tasks: tasks, alarms: alarms, calendarService: calendar,
-        now: presentation.now, calendar: cal
-      ).filter(\.isAllDay)
+      let _ = firstWeekday
+      let cal = Preferences.firstWeekdayChoice(presentation.defaults).calendar(
+        base: presentation.calendar)
+      let now = presentation.now
+      let today = cal.startOfDay(for: now)
+      let todayWeekStart = weekOffset(of: today, today: today, calendar: cal)
+      let dayRange = (todayWeekStart - 805)...(todayWeekStart + 804)
+      let first = pos ?? weekOffset(of: day, today: today, calendar: cal)
+      let second = secondCity
+      let activeAlarms = showsAlarms ? allAlarms : []
+      let visibleBounds =
+        compressEmptyHours ? scroll.visibleDayBounds : (first..<(first + Self.columns))
+      let minOffset = min(first, visibleBounds.lowerBound) - 2
+      let maxOffset = max(first + Self.columns, visibleBounds.upperBound) + 2
+      let windowRange = minOffset..<maxOffset
+      let windowStart = date(minOffset, today: today, calendar: cal)
+      let windowEnd = date(maxOffset, today: today, calendar: cal)
+      let nearStart = date(first - 2, today: today, calendar: cal)
+      let nearEnd = date(first + Self.columns + 2, today: today, calendar: cal)
+      let windowEntries = CalendarEntries.make(
+        in: DateInterval(start: windowStart, end: windowEnd), events: events, tasks: tasks,
+        alarms: activeAlarms, calendarService: calendar, now: now, calendar: cal)
+      var allDay: [CalEntry] = []
+      var timedByDay: [Date: [CalEntry]] = [:]
+      for entry in windowEntries {
+        if entry.isAllDay {
+          if entry.start < nearEnd, entry.end > nearStart {
+            allDay.append(entry)
+          }
+        } else if entry.isTask || entry.isAlarm || entry.end <= entry.start {
+          let d = cal.startOfDay(for: entry.start)
+          if d >= windowStart, d < windowEnd {
+            timedByDay[d, default: []].append(entry)
+          }
+        } else {
+          var d = max(cal.startOfDay(for: entry.start), windowStart)
+          while d < entry.end, d < windowEnd {
+            timedByDay[d, default: []].append(entry)
+            guard let next = cal.date(byAdding: .day, value: 1, to: d) else { break }
+            d = next
+          }
+        }
+      }
+      let allDayItems = allDay
+      let bucketedTimed = timedByDay
+      let labels = WeekHourLabelCache.hourLabels(
+        hasSecond: second != nil, calendar: cal, runtime: presentation.runtime, reference: now)
       return VStack(spacing: 0) {
         HStack(spacing: 0) {
-          weekNumber
-          DayStrip(scroll: scroll) { header(date($0)) }
+          weekNumber(first: first, today: today, second: second, calendar: cal)
+          DayStrip(scroll: scroll) {
+            header(date($0, today: today, calendar: cal), today: today, now: now, calendar: cal)
+          }
         }
         .frame(height: 52)
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         AllDayRow(
-          scroll: scroll, items: allDay, today: today, gutter: gutter, calendar: calendar,
-          pendingDelete: $pendingDelete, open: open, edit: edit)
+          scroll: scroll, items: allDayItems, today: today, cal: cal, gutter: gutter,
+          calendar: calendar, pendingDelete: $pendingDelete, open: open, edit: edit)
         Rectangle().fill(Color(.separator)).frame(height: 0.5)
-        grid
+        grid(
+          dayRange: dayRange, first: first, today: today, now: now, second: second,
+          activeAlarms: activeAlarms, windowRange: windowRange, timedByDay: bucketedTimed,
+          hourLabelStrings: labels, calendar: cal)
       }
-      .onReceive(Timer.publish(every: 60, on: .main, in: .common).autoconnect()) { _ in
-        timeRevision += 1
+      .task(id: today) {
+        let nextMidnight =
+          cal.date(byAdding: .day, value: 1, to: today) ?? today.addingTimeInterval(86400)
+        let delay = max(1, nextMidnight.timeIntervalSince(presentation.now) + 0.5)
+        do {
+          try await Task.sleep(for: .seconds(delay))
+          timeRevision += 1
+        } catch {}
       }
       .onReceive(
         NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)
@@ -1794,20 +2274,23 @@
         if phase == .active { timeRevision += 1 }
       }
       .onChange(of: today) { _, _ in
-        pos = weekOffset(of: day)
-        scroll.columns = CGFloat(weekOffset(of: day))
+        let target = weekOffset(of: day, today: today, calendar: cal)
+        pos = target
+        scroll.columns = CGFloat(target)
       }
       .entryDeleteDialog($pendingDelete)
       .onChange(of: day) { _, new in
-        let target = weekOffset(of: new)
+        let target = weekOffset(of: new, today: today, calendar: cal)
         if target != pos { withAnimation(.snappy) { pos = target } }
       }
       .onChange(of: pos) { _, new in
-        guard let new, weekOffset(of: day) != new else { return }
-        day = (new..<new + Self.columns).contains(0) ? today : date(new)
+        guard let new, weekOffset(of: day, today: today, calendar: cal) != new else { return }
+        day =
+          (new..<new + Self.columns).contains(0)
+          ? today : date(new, today: today, calendar: cal)
       }
       .onAppear {
-        let target = weekOffset(of: day)
+        let target = weekOffset(of: day, today: today, calendar: cal)
         pos = target
         scroll.columns = CGFloat(target)
       }
@@ -1827,8 +2310,11 @@
 
     /// The gutter over the hour labels: the Second Time Zone button, then "W43" (Settings > Calendar > "Show week
     /// numbers") and the second zone's city.
-    private var weekNumber: some View {
-      let number = CalendarMath.weekNumber(of: date(first), calendar: cal)
+    private func weekNumber(
+      first: Int, today: Date, second: CityRecord?, calendar cal: Calendar
+    ) -> some View {
+      let number = CalendarMath.weekNumber(
+        of: date(first, today: today, calendar: cal), calendar: cal)
       return VStack(spacing: 2) {
         Button {
           showsTimeZone = true
@@ -1842,7 +2328,7 @@
         .accessibilityIdentifier("calendar.secondZone.settings")
         VStack(spacing: 1) {
           if showsWeekNumbers { Text("W\(number)") }
-          if let city = secondCity {
+          if let city = second {
             Text(city.name)
               .lineLimit(1)
               .minimumScaleFactor(0.7)
@@ -1852,16 +2338,16 @@
         .font(.system(size: 10, weight: .medium).monospacedDigit())
         .foregroundStyle(.secondary)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(secondCity.map { "\($0.name) and local time" } ?? "Week \(number)")
-        .accessibilityHidden(!showsWeekNumbers && secondCity == nil)
+        .accessibilityLabel(second.map { "\($0.name) and local time" } ?? "Week \(number)")
+        .accessibilityHidden(!showsWeekNumbers && second == nil)
         .accessibilityIdentifier("calendar.weekNumber")
       }
       .frame(width: gutter)
     }
 
     /// Weekday letter over the date; today in a red circle, days that are over dimmed. Tap opens the day in Today.
-    private func header(_ d: Date) -> some View {
-      let isToday = cal.isDate(d, inSameDayAs: presentation.now)
+    private func header(_ d: Date, today: Date, now: Date, calendar cal: Calendar) -> some View {
+      let isToday = cal.isDate(d, inSameDayAs: now)
       let past = dimsPast && d < today
       let letter = cal.veryShortStandaloneWeekdaySymbols[cal.component(.weekday, from: d) - 1]
       return Button {
@@ -1871,7 +2357,7 @@
           Text(letter)
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(past ? Color(.tertiaryLabel) : Color(.label))
-          Text("\(cal.component(.day, from: d))")
+          Text(verbatim: String(cal.component(.day, from: d)))
             .font(.system(size: 17, weight: .medium))
             .foregroundStyle(
               isToday
@@ -1893,21 +2379,35 @@
 
     // MARK: Time grid
 
+    private func fallbackTimedEntries(
+      on day: Date, calendar cal: Calendar, activeAlarms: [OneAlarm], now: Date
+    ) -> [CalEntry] {
+      let interval =
+        cal.dateInterval(of: .day, for: day) ?? DateInterval(start: day, duration: 86400)
+      return CalendarEntries.make(
+        in: interval, events: events, tasks: tasks, alarms: activeAlarms,
+        calendarService: calendar, now: now, calendar: cal
+      ).filter { !$0.isAllDay }
+    }
+
     // A single axis shared by every visible column and the hour gutter.
-    private var gapLayout: CalendarGapLayout {
+    private func makeGapLayout(
+      today: Date, now: Date, activeAlarms: [OneAlarm], windowRange: Range<Int>,
+      timedByDay: [Date: [CalEntry]], calendar cal: Calendar
+    ) -> CalendarGapLayout {
       guard compressEmptyHours else {
         return CalendarGapLayout(
           days: [], pointsPerHour: Double(hourHeight), minimumGapMinutes: 120,
           compressedGapHeight: 44, expandedGaps: expandedGaps)
       }
       let days = scroll.visibleDayBounds.map { offset in
-        let day = date(offset)
+        let day = date(offset, today: today, calendar: cal)
         let interval =
           cal.dateInterval(of: .day, for: day) ?? DateInterval(start: day, duration: 86400)
-        let entries = CalendarEntries.make(
-          in: interval, events: events, tasks: tasks, alarms: alarms, calendarService: calendar,
-          now: presentation.now, calendar: cal
-        ).filter { !$0.isAllDay }
+        let entries =
+          windowRange.contains(offset)
+          ? (timedByDay[day] ?? [])
+          : fallbackTimedEntries(on: day, calendar: cal, activeAlarms: activeAlarms, now: now)
         let spans = entries.filter { !$0.isTask && !$0.isAlarm }.map { entry in
           let span = CalendarDayAxis.span(
             start: entry.start, end: entry.end, in: interval, calendar: cal)
@@ -1923,20 +2423,35 @@
     }
 
     /// Hour labels stay put on the left; the day columns scroll sideways and snap to a day, one day per swipe.
-    private var grid: some View {
-      let axis = gapLayout
+    private func grid(
+      dayRange: ClosedRange<Int>, first: Int, today: Date, now: Date, second: CityRecord?,
+      activeAlarms: [OneAlarm], windowRange: Range<Int>, timedByDay: [Date: [CalEntry]],
+      hourLabelStrings: [String], calendar cal: Calendar
+    ) -> some View {
+      let axis = makeGapLayout(
+        today: today, now: now, activeAlarms: activeAlarms, windowRange: windowRange,
+        timedByDay: timedByDay, calendar: cal)
       return ScrollView {
         HStack(alignment: .top, spacing: 0) {
-          hourLabels(axis)
+          hourLabels(
+            axis, first: first, today: today, second: second, hourLabelStrings: hourLabelStrings,
+            calendar: cal)
           ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(spacing: 0) {
-              ForEach(range, id: \.self) { o in
+              ForEach(dayRange, id: \.self) { o in
+                let colDay = date(o, today: today, calendar: cal)
+                let colEntries =
+                  windowRange.contains(o)
+                  ? (timedByDay[colDay] ?? [])
+                  : fallbackTimedEntries(
+                    on: colDay, calendar: cal, activeAlarms: activeAlarms, now: now)
                 DayColumn(
-                  calendar: calendar, day: date(o), fromToday: o, events: events, tasks: tasks,
-                  alarms: alarms, hourHeight: hourHeight, axis: axis, expandedGaps: $expandedGaps,
-                  pendingDelete: $pendingDelete,
-                  open: open, edit: edit, create: create
+                  calendar: calendar, cal: cal, day: colDay, fromToday: o,
+                  dayEntries: colEntries, hourHeight: hourHeight, axis: axis,
+                  expandedGaps: expandedGaps, dimsPast: dimsPast, colorScheme: colorScheme,
+                  pendingDelete: $pendingDelete, open: open, edit: edit, create: create
                 )
+                .equatable()
                 .containerRelativeFrame(.horizontal, count: Self.columns, span: 1, spacing: 0)
                 .id(o)
               }
@@ -1952,11 +2467,13 @@
             let column = geo.containerSize.width / CGFloat(Self.columns)
             return column > 0 ? geo.contentOffset.x / column : 0
           } action: { _, x in
-            scroll.columns = CGFloat(range.lowerBound) + x
+            scroll.columns = CGFloat(dayRange.lowerBound) + x
           }
           .frame(height: CGFloat(axis.height))
           .overlay(alignment: .top) { gapBands(axis) }
-          .overlay(alignment: .topLeading) { nowLine(axis) }
+          .overlay(alignment: .topLeading) {
+            WeekNowLine(scroll: scroll, axis: axis, today: today, calendar: cal)
+          }
         }
         .padding(.top, 10)
         .padding(.bottom, 12)
@@ -2014,19 +2531,23 @@
       }
     }
 
-    private func hourLabels(_ axis: CalendarGapLayout) -> some View {
-      ZStack(alignment: .topLeading) {
+    private func hourLabels(
+      _ axis: CalendarGapLayout, first: Int, today: Date, second: CityRecord?,
+      hourLabelStrings: [String], calendar cal: Calendar
+    ) -> some View {
+      let firstDay = date(first, today: today, calendar: cal)
+      return ZStack(alignment: .topLeading) {
         ForEach(0..<24, id: \.self) { h in
           if !axis.gaps.contains(where: {
             !expandedGaps.contains($0) && Double(h * 60) >= $0.start && Double(h * 60) < $0.end
           }) {
             VStack(alignment: .trailing, spacing: 0) {
-              Text(hourLabel(h))
+              Text(verbatim: hourLabelStrings[h])
                 .font(.system(size: 10).monospacedDigit())
                 .frame(height: 12)
-              if let city = secondCity, let zone = city.timeZone,
+              if let city = second, let zone = city.timeZone,
                 let label = CalendarTimeZone.workingHourLabel(
-                  h, day: date(first), zone: zone, local: cal)
+                  h, day: firstDay, zone: zone, local: cal)
               {
                 secondaryHour(label, spoken: "\(city.name) \(label)")
               }
@@ -2054,7 +2575,7 @@
           .accessibilityIdentifier("calendar.gap.\(Int(gap.start / 60)).\(Int(gap.end / 60))")
         }
         if (1 - Self.columns...0).contains(first) {
-          nowLabel(axis)
+          WeekNowLabel(axis: axis, gutter: gutter, calendar: cal)
         }
       }
       .frame(width: gutter, height: CGFloat(axis.height), alignment: .topLeading)
@@ -2068,60 +2589,80 @@
         .frame(height: 8)
         .accessibilityLabel(Text(verbatim: spoken))
     }
+  }
 
-    private func nowLine(_ axis: CalendarGapLayout) -> some View {
-      GeometryReader { geometry in
-        let width = geometry.size.width / CGFloat(Self.columns)
-        let x = -scroll.columns * width
-        if x > -width && x < geometry.size.width,
-          let minute = CalendarDayAxis.currentMinute(
-            on: date(0), now: presentation.now, calendar: cal)
-        {
-          let y = CGFloat(axis.y(forMinute: minute))
-          HStack(spacing: 0) {
-            Circle().fill(.red).frame(width: 6, height: 6)
-            Rectangle().fill(.red).frame(height: 1)
+  private struct WeekNowLine: View {
+    let scroll: DayScroll
+    let axis: CalendarGapLayout
+    let today: Date
+    let calendar: Calendar
+    @Environment(PlannerPresentation.self) private var presentation
+
+    var body: some View {
+      TimelineView(.periodic(from: Self.minuteFloor(presentation.now), by: 60)) { _ in
+        GeometryReader { geometry in
+          let width = geometry.size.width / CGFloat(WeekView.columns)
+          let x = -scroll.columns * width
+          let now = presentation.now
+          if x > -width && x < geometry.size.width,
+            let minute = CalendarDayAxis.currentMinute(on: today, now: now, calendar: calendar)
+          {
+            let y = CGFloat(axis.y(forMinute: minute))
+            HStack(spacing: 0) {
+              Circle().fill(.red).frame(width: 6, height: 6)
+              Rectangle().fill(.red).frame(height: 1)
+            }
+            .frame(width: width)
+            .offset(x: x, y: y - 3)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(
+              "Now "
+                + now.plannerFormatted(
+                  date: .complete, time: .shortened, runtime: presentation.runtime)
+            )
+            .accessibilityIdentifier("calendar.nowLine")
           }
-          .frame(width: width)
-          .offset(x: x, y: y - 3)
-          .accessibilityElement(children: .ignore)
-          .accessibilityLabel(
-            "Now "
-              + presentation.now.plannerFormatted(
-                date: .complete, time: .shortened, runtime: presentation.runtime)
-          )
-          .accessibilityIdentifier("calendar.nowLine")
         }
       }
       .clipped()
       .allowsHitTesting(false)
     }
 
-    private func nowLabel(_ axis: CalendarGapLayout) -> some View {
-      let y = CGFloat(axis.y(forMinute: CalendarDayAxis.minute(presentation.now, calendar: cal)))
-      return Text(
-        presentation.now.plannerFormatted(
-          date: .omitted, time: .shortened, runtime: presentation.runtime)
-      )
-      .font(.system(size: 10, weight: .semibold).monospacedDigit())
-      .foregroundStyle(Color.red.contrastForeground(for: colorScheme))
-      .padding(.horizontal, 4)
-      .frame(height: 16)
-      .background(Color.red, in: Capsule())
-      .fixedSize()
-      .frame(width: gutter, alignment: .trailing)
-      .offset(y: y - 8)
+    private static func minuteFloor(_ date: Date) -> Date {
+      Date(timeIntervalSince1970: floor(date.timeIntervalSince1970 / 60) * 60)
+    }
+  }
+
+  private struct WeekNowLabel: View {
+    let axis: CalendarGapLayout
+    let gutter: CGFloat
+    let calendar: Calendar
+    @Environment(PlannerPresentation.self) private var presentation
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+      TimelineView(.periodic(from: Self.minuteFloor(presentation.now), by: 60)) { _ in
+        let now = presentation.now
+        let y = CGFloat(axis.y(forMinute: CalendarDayAxis.minute(now, calendar: calendar)))
+        Text(
+          now.plannerFormatted(
+            date: .omitted, time: .shortened, runtime: presentation.runtime)
+        )
+        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+        .foregroundStyle(Color.red.contrastForeground(for: colorScheme))
+        .padding(.horizontal, 4)
+        .frame(height: 16)
+        .background(Color.red, in: Capsule())
+        .fixedSize()
+        .frame(width: gutter, alignment: .trailing)
+        .offset(y: y - 8)
+      }
       .accessibilityHidden(true)
       .allowsHitTesting(false)
     }
 
-    private func hourLabel(_ h: Int) -> String {
-      h == 0 && secondCity == nil
-        ? ""
-        : (cal.date(bySettingHour: h, minute: 0, second: 0, of: presentation.now)
-          ?? presentation.now)
-          .plannerFormatted(
-            .dateTime.hour(.defaultDigits(amPM: .abbreviated)), runtime: presentation.runtime)
+    private static func minuteFloor(_ date: Date) -> Date {
+      Date(timeIntervalSince1970: floor(date.timeIntervalSince1970 / 60) * 60)
     }
   }
 
@@ -2145,118 +2686,194 @@
     }
   }
 
-  /// The Week all-day row: banners across the days they cover, following the grid's sideways scroll.
+  /// The Week all-day row: computes day spans and lanes outside the scroll-observing strip.
   private struct AllDayRow: View {
     let scroll: DayScroll
     /// All-day items of the days around the visible ones.
     let items: [CalEntry]
     let today: Date
+    let cal: Calendar
     let gutter: CGFloat
     let calendar: any CalendarService
     @Binding var pendingDelete: CalEntry?
     var open: (CalEntry) -> Void
     var edit: (CalEntry) -> Void
-    @Environment(PlannerPresentation.self) private var presentation
     private let rowHeight: CGFloat = 21
-    private var cal: Calendar {
-      Preferences.firstWeekdayChoice(presentation.defaults).calendar(base: presentation.calendar)
-    }
 
     var body: some View {
-      // Days from today, inclusive. Lanes are laid out over all the nearby days, so the row keeps its height mid-swipe.
-      let spans: [(start: Int, end: Int)] = items.map { e in
-        let first =
-          cal.dateComponents([.day], from: today, to: cal.startOfDay(for: e.start)).day ?? 0
-        let last =
-          cal.dateComponents(
-            [.day], from: today, to: cal.startOfDay(for: e.end.addingTimeInterval(-1))
-          ).day ?? 0
-        return (first, max(first, last))
-      }
-      let lanes = CalendarLayout.lanes(for: spans)
-      let laneCount = min((lanes.max() ?? 0) + 1, 4)
       if !items.isEmpty {
+        // Days from today, inclusive. Lanes are laid out over all the nearby days, so the row keeps its height mid-swipe.
+        let spans: [(start: Int, end: Int)] = items.map { e in
+          let first =
+            cal.dateComponents([.day], from: today, to: cal.startOfDay(for: e.start)).day ?? 0
+          let last =
+            cal.dateComponents(
+              [.day], from: today, to: cal.startOfDay(for: e.end.addingTimeInterval(-1))
+            ).day ?? 0
+          return (first, max(first, last))
+        }
+        let lanes = CalendarLayout.lanes(for: spans)
+        let laneCount = min((lanes.max() ?? 0) + 1, 4)
         HStack(alignment: .top, spacing: 0) {
           Text("all-day")
             .font(.system(size: 10))
             .foregroundStyle(.secondary)
             .frame(width: gutter - 4, height: rowHeight, alignment: .trailing)
             .padding(.trailing, 4)
-          GeometryReader { geo in
-            let colW = geo.size.width / CGFloat(WeekView.columns)
-            let at = scroll.columns
-            ForEach(Array(items.enumerated()), id: \.offset) { i, e in
-              if lanes[i] < laneCount {
-                Text(e.title)
-                  .font(.system(size: 11, weight: .semibold))
-                  .foregroundStyle(EventTint.text(e.color))
-                  .lineLimit(1)
-                  .padding(.horizontal, 4)
-                  .frame(
-                    width: CGFloat(spans[i].end - spans[i].start + 1) * colW - 2,
-                    height: rowHeight - 2, alignment: .leading
-                  )
-                  .background(EventTint.fill(e.color), in: RoundedRectangle(cornerRadius: 5))
-                  .offset(
-                    x: (CGFloat(spans[i].start) - at) * colW + 1,
-                    y: CGFloat(lanes[i]) * rowHeight
-                  )
-                  .onTapGesture { open(e) }
-                  .entryActions(
-                    e, pendingDelete: $pendingDelete, open: open, edit: edit, swipes: false,
-                    calendar: calendar
-                  )
-                  .accessibilityElement(children: .ignore)
-                  .accessibilityLabel(plannerEntrySpeech(e, runtime: presentation.runtime))
-                  .accessibilityAddTraits(.isButton)
-              }
-            }
-          }
-          .frame(height: CGFloat(laneCount) * rowHeight)
-          .clipped()
+          AllDayStrip(
+            scroll: scroll, items: items, spans: spans, lanes: lanes, laneCount: laneCount,
+            rowHeight: rowHeight, calendar: calendar, pendingDelete: $pendingDelete,
+            open: open, edit: edit)
         }
         .padding(.bottom, 4)
       }
     }
   }
 
+  private struct AllDayStrip: View {
+    let scroll: DayScroll
+    let items: [CalEntry]
+    let spans: [(start: Int, end: Int)]
+    let lanes: [Int]
+    let laneCount: Int
+    let rowHeight: CGFloat
+    let calendar: any CalendarService
+    @Binding var pendingDelete: CalEntry?
+    var open: (CalEntry) -> Void
+    var edit: (CalEntry) -> Void
+    @Environment(PlannerPresentation.self) private var presentation
+
+    var body: some View {
+      GeometryReader { geo in
+        let colW = geo.size.width / CGFloat(WeekView.columns)
+        let at = scroll.columns
+        ForEach(Array(items.enumerated()), id: \.offset) { i, e in
+          if lanes[i] < laneCount {
+            Text(e.title)
+              .font(.system(size: 11, weight: .semibold))
+              .foregroundStyle(EventTint.text(e.color))
+              .lineLimit(1)
+              .padding(.horizontal, 4)
+              .frame(
+                width: CGFloat(spans[i].end - spans[i].start + 1) * colW - 2,
+                height: rowHeight - 2, alignment: .leading
+              )
+              .background(EventTint.fill(e.color), in: RoundedRectangle(cornerRadius: 5))
+              .offset(
+                x: (CGFloat(spans[i].start) - at) * colW + 1,
+                y: CGFloat(lanes[i]) * rowHeight
+              )
+              .onTapGesture { open(e) }
+              .entryActions(
+                e, pendingDelete: $pendingDelete, open: open, edit: edit, swipes: false,
+                calendar: calendar
+              )
+              .accessibilityElement(children: .ignore)
+              .accessibilityLabel(plannerEntrySpeech(e, runtime: presentation.runtime))
+              .accessibilityAddTraits(.isButton)
+          }
+        }
+      }
+      .frame(height: CGFloat(laneCount) * rowHeight)
+      .clipped()
+    }
+  }
+
+  /// Sendable value fingerprint of a `CalEntry` for Swift 6 `nonisolated Equatable` checks.
+  private struct DayEntryKey: Sendable, Equatable {
+    let id: String
+    let title: String
+    let location: String
+    let start: Date
+    let end: Date
+    let isAllDay: Bool
+    let color: Color
+    let calendarTitle: String
+    let repeats: Bool
+    let isTask: Bool
+    let isAlarm: Bool
+
+    init(_ entry: CalEntry) {
+      id = entry.id
+      title = entry.title
+      location = entry.location
+      start = entry.start
+      end = entry.end
+      isAllDay = entry.isAllDay
+      color = entry.color
+      calendarTitle = entry.calendarTitle
+      repeats = entry.repeats
+      isTask = entry.isTask
+      isAlarm = entry.isAlarm
+    }
+  }
+
   /// One day of the Week grid: hour lines, events as blocks (staggered where they overlap), reminders and alarm rings
   /// as one-line chips at their time, the now line, and a long-press on empty space that places a new event.
-  private struct DayColumn: View {
+  private struct DayColumn: View, Equatable {
     let calendar: any CalendarService
+    let cal: Calendar
     @Environment(PlannerPresentation.self) private var presentation
     private var newEventMinutes: Int { Preferences.newEventMinutes(presentation.defaults) }
-    @Environment(\.colorScheme) private var colorScheme
     /// Start of the day.
     let day: Date
     /// Days from today: 0 is today.
     let fromToday: Int
-    let events: [OneEvent]
-    let tasks: [OneTask]
-    let alarms: [OneAlarm]
+    let dayEntries: [CalEntry]
+    let entryKeys: [DayEntryKey]
     let hourHeight: CGFloat
     let axis: CalendarGapLayout
-    @Binding var expandedGaps: Set<CalendarGapLayout.Interval>
+    let expandedGaps: Set<CalendarGapLayout.Interval>
+    let dimsPast: Bool
+    let colorScheme: ColorScheme
     @Binding var pendingDelete: CalEntry?
     var open: (CalEntry) -> Void
     var edit: (CalEntry) -> Void
     var create: (Date, Date) -> Void
     /// The start minute of the new event being placed by a long-press.
     @State private var draft: Int?
-    @AppStorage(Preferences.dimPastDaysKey) private var dimsPast = Preferences.dimPastDays
-    private var cal: Calendar {
-      Preferences.firstWeekdayChoice(presentation.defaults).calendar(base: presentation.calendar)
+
+    init(
+      calendar: any CalendarService, cal: Calendar, day: Date, fromToday: Int,
+      dayEntries: [CalEntry], hourHeight: CGFloat, axis: CalendarGapLayout,
+      expandedGaps: Set<CalendarGapLayout.Interval>, dimsPast: Bool, colorScheme: ColorScheme,
+      pendingDelete: Binding<CalEntry?>, open: @escaping (CalEntry) -> Void,
+      edit: @escaping (CalEntry) -> Void, create: @escaping (Date, Date) -> Void
+    ) {
+      self.calendar = calendar
+      self.cal = cal
+      self.day = day
+      self.fromToday = fromToday
+      self.dayEntries = dayEntries
+      self.entryKeys = dayEntries.map(DayEntryKey.init)
+      self.hourHeight = hourHeight
+      self.axis = axis
+      self.expandedGaps = expandedGaps
+      self.dimsPast = dimsPast
+      self.colorScheme = colorScheme
+      _pendingDelete = pendingDelete
+      self.open = open
+      self.edit = edit
+      self.create = create
+    }
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+      lhs.day == rhs.day && lhs.fromToday == rhs.fromToday && lhs.hourHeight == rhs.hourHeight
+        && lhs.dimsPast == rhs.dimsPast && lhs.colorScheme == rhs.colorScheme
+        && lhs.expandedGaps == rhs.expandedGaps
+        && lhs.axis.height == rhs.axis.height && lhs.axis.gaps == rhs.axis.gaps
+        && lhs.cal.identifier == rhs.cal.identifier && lhs.cal.timeZone == rhs.cal.timeZone
+        && lhs.cal.firstWeekday == rhs.cal.firstWeekday
+        && lhs.entryKeys == rhs.entryKeys
     }
 
     var body: some View {
       let interval =
         cal.dateInterval(of: .day, for: day) ?? DateInterval(start: day, duration: 86400)
-      let entries = CalendarEntries.make(
-        in: interval, events: events, tasks: tasks, alarms: alarms, calendarService: calendar,
-        now: presentation.now, calendar: cal)
-      let placed = place(entries.filter { !$0.isAllDay && !$0.isAlarm && !$0.isTask }, in: interval)
+      let placed = place(
+        dayEntries.filter { !$0.isAllDay && !$0.isAlarm && !$0.isTask }, in: interval)
       // Reminders and alarms are a moment, not a span: a chip at their time, never a box of made-up length.
-      let marks = entries.filter { ($0.isTask || $0.isAlarm) && interval.contains($0.start) }
+      let marks = dayEntries.filter { ($0.isTask || $0.isAlarm) && interval.contains($0.start) }
         .sorted { $0.start < $1.start }
       let past = dimsPast && fromToday < 0
       GeometryReader { geo in
@@ -2307,18 +2924,23 @@
     }
 
     private var hourLines: some View {
-      ZStack(alignment: .topLeading) {
-        ForEach(0..<24, id: \.self) { h in
-          if !axis.gaps.contains(where: {
-            !expandedGaps.contains($0) && Double(h * 60) > $0.start && Double(h * 60) < $0.end
-          }) {
-            Rectangle().fill(Color(.separator)).frame(height: 0.5)
-              .offset(y: CGFloat(axis.y(forMinute: Double(h * 60))))
+      Canvas { context, size in
+        let shading = GraphicsContext.Shading.color(Color(.separator))
+        var path = Path()
+        path.addRect(CGRect(x: 0, y: 0, width: 0.5, height: size.height))
+        for h in 0..<24 {
+          let minute = Double(h * 60)
+          let hidden = axis.gaps.contains {
+            !expandedGaps.contains($0) && minute > $0.start && minute < $0.end
+          }
+          if !hidden {
+            let y = CGFloat(axis.y(forMinute: minute))
+            path.addRect(CGRect(x: 0, y: y, width: size.width, height: 0.5))
           }
         }
+        context.fill(path, with: shading)
       }
-      .frame(height: CGFloat(axis.height), alignment: .topLeading)
-      .overlay(alignment: .leading) { Rectangle().fill(Color(.separator)).frame(width: 0.5) }
+      .frame(height: CGFloat(axis.height))
       .accessibilityHidden(true)
       .allowsHitTesting(false)
     }

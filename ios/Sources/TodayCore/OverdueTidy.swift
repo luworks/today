@@ -73,20 +73,21 @@ public enum OverdueTidy {
     }
   }
 
+  private static let requestPhrases = [
+    "tidy overdue", "tidy up overdue", "clean up overdue", "clear overdue", "reschedule overdue",
+    "sort out overdue",
+    "整理过期", "处理过期", "清理过期", "整理逾期", "处理逾期", "清理逾期",
+  ]
+
   /// "tidy overdue", "clean up overdue", "整理过期" … A question ("what's overdue?") is not a request.
   public static func isRequest(_ text: String) -> Bool {
     let t = text.lowercased()
     // "Tidy 3 overdue", "tidy my 3 overdue reminders", "整理3条过期提醒", "整理2条逾期".
-    if t.range(
-      of: #"\btidy\s+(?:up\s+)?(?:my\s+)?\d+\s+overdue|整理\s*\d+\s*条\s*(?:过期|逾期)"#,
-      options: .regularExpression) != nil
+    if RegexCache.containsMatch(
+      #"\btidy\s+(?:up\s+)?(?:my\s+)?\d+\s+overdue|整理\s*\d+\s*条\s*(?:过期|逾期)"#, in: t)
     {
       return true
     }
-    return [
-      "tidy overdue", "tidy up overdue", "clean up overdue", "clear overdue", "reschedule overdue",
-      "sort out overdue",
-      "整理过期", "处理过期", "清理过期", "整理逾期", "处理逾期", "清理逾期",
-    ].contains { t.contains($0) }
+    return requestPhrases.contains { t.contains($0) }
   }
 }

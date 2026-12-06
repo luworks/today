@@ -1,7 +1,180 @@
 #if os(iOS)
+  import One
   import SwiftUI
-  import UIKit
+  import TodayCore
   import TodayPlatform
+  import UIKit
+
+  /// Isolated composer state so typing keystrokes never re-evaluate `AskView.conversation`.
+  @MainActor @Observable
+  final class AskComposerState {
+    var draft = ""
+    var quick: AskQuickDraft?
+    var focused = false
+
+    init(quick: AskQuickDraft? = nil) {
+      self.quick = quick
+    }
+  }
+
+  /// Isolated bottom composer, quick-kind selector, quick-time panel and draft matches.
+  struct AskInputSection: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Bindable var composer: AskComposerState
+    let voice: VoiceInput
+    let isPresented: Bool
+    let revealed: Bool
+    let hasSubject: Bool
+    let runtime: PlannerRuntime
+    let defaults: UserDefaults
+    let now: () -> Date
+    let timeLabel: (Date?) -> String
+    let onSend: (String) -> Void
+    let onOpenTask: (OneTask) -> Void
+    let onOpenEvent: (OneEvent) -> Void
+    let onVoiceStatus: (VoiceInput.State) -> Void
+
+    private var revealAnimation: Animation {
+      reduceMotion ? .easeOut(duration: 0.3) : .spring(duration: 0.4, bounce: 0.15)
+    }
+
+    var body: some View {
+      let trimmed = composer.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+      let isEmpty = trimmed.isEmpty
+      VStack(spacing: 8) {
+        if isPresented, composer.quick == nil, trimmed.count >= DraftMatch.minimumLength {
+          DraftMatchesHost(
+            draft: composer.draft, now: now(), label: timeLabel,
+            openTask: onOpenTask, openEvent: onOpenEvent)
+        }
+        // Gated like the composer: the hidden, pre-built page must not expose duplicate buttons.
+        if isPresented, isEmpty || composer.quick != nil, voice.state != .listening, !hasSubject {
+          quickKinds
+        }
+        if isPresented, let shown = composer.quick, voice.state != .listening, !hasSubject {
+          AskQuickPanel(
+            draft: Binding(
+              get: { composer.quick ?? shown },
+              set: { if composer.quick != nil { composer.quick = $0 } }),
+            runtime: runtime
+          )
+          .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+        HStack(alignment: .bottom, spacing: 8) {
+          // Keep draft/conversation state mounted, but remove the hidden UIKit editor from AX.
+          if isPresented {
+            AskComposer(
+              text: $composer.draft,
+              focused: Binding(
+                get: { composer.focused && isPresented },
+                set: { composer.focused = $0 }),
+              isPresented: isPresented,
+              onSubmit: { onSend(composer.draft) }
+            )
+            .frame(maxWidth: .infinity)
+            .overlay(alignment: .topLeading) {
+              if composer.draft.isEmpty {
+                Text(composer.quick?.kind.placeholder ?? "Ask AI or add anything")
+                  .foregroundStyle(.secondary)
+                  .allowsHitTesting(false)
+                  .accessibilityHidden(true)
+              }
+            }
+            .padding(.vertical, 8)
+          }
+          if !(composer.quick?.canSend(composer.draft) ?? !isEmpty) || voice.state == .listening {
+            Button {
+              Task { await voice.toggle() }
+            } label: {
+              Image(systemName: voice.state == .listening ? "stop.circle.fill" : "mic.fill")
+                .font(voice.state == .listening ? .system(size: 28) : .body)
+                .foregroundStyle(voice.state == .listening ? Color.red : Color.secondary)
+                .symbolEffect(.pulse, isActive: voice.state == .listening)
+                .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel(voice.state == .listening ? "Stop dictation" : "Dictate")
+          } else {
+            Button {
+              onSend(composer.draft)
+            } label: {
+              Image(systemName: "arrow.up.circle.fill")
+                .font(.system(size: 28, weight: .medium))
+                .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Send")
+            .accessibilityIdentifier("ask-send")
+          }
+        }
+        .padding(.leading, 16)
+        .padding(.trailing, 6)
+        .padding(.vertical, 4)
+        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 22))
+        .overlay {
+          RoundedRectangle(cornerRadius: 22)
+            .strokeBorder(Color(.separator).opacity(0.45), lineWidth: 0.5)
+            .allowsHitTesting(false)
+        }
+      }
+      .onChange(of: composer.draft) { _, text in
+        guard let current = composer.quick else { return }
+        var next = current
+        let changed = next.read(text, now: now(), calendar: runtime.calendar)
+        if changed {
+          withAnimation(.snappy) { composer.quick = next }
+        } else if next != current {
+          composer.quick = next
+        }
+      }
+      .onChange(of: voice.transcript) { _, text in
+        if !text.isEmpty { composer.draft = text }
+      }
+      .onChange(of: voice.state) { _, state in
+        onVoiceStatus(state)
+      }
+    }
+
+    private var quickKinds: some View {
+      HStack(spacing: 8) {
+        ForEach(Array(AskQuickKind.allCases.enumerated()), id: \.element) { index, kind in
+          let selected = composer.quick?.kind == kind
+          Button {
+            withAnimation(.snappy) {
+              if selected {
+                composer.quick = nil
+              } else {
+                var next = AskQuickDraft(
+                  kind: kind, now: now(), calendar: runtime.calendar,
+                  eventMinutes: Preferences.newEventMinutes(defaults))
+                next.read(composer.draft, now: now(), calendar: runtime.calendar)
+                composer.quick = next
+              }
+            }
+            composer.focused = true
+          } label: {
+            Label(kind.label, systemImage: kind.symbol)
+              .font(.subheadline.weight(.medium))
+              .foregroundStyle(selected ? Color.accentColor : Color.primary)
+              .padding(.horizontal, 12)
+              .padding(.vertical, 7)
+              .background(
+                selected ? Color.accentColor.opacity(0.18) : Color(.secondarySystemBackground),
+                in: Capsule()
+              )
+              .overlay(
+                Capsule().strokeBorder(selected ? Color.accentColor : .clear, lineWidth: 1.5))
+          }
+          .buttonStyle(.plain)
+          .accessibilityAddTraits(selected ? .isSelected : [])
+          .accessibilityIdentifier("ask-kind-\(kind.rawValue)")
+          .opacity(revealed ? 1 : 0)
+          .offset(y: revealed || reduceMotion ? 0 : 6)
+          .animation(revealAnimation.delay(0.08 + 0.03 * Double(index)), value: revealed)
+        }
+        Spacer(minLength: 0)
+      }
+      .padding(.horizontal, 4)
+    }
+  }
 
   /// A native multiline editor whose input events, not text contents, own keyboard submission.
   struct AskComposer: UIViewRepresentable {
@@ -40,18 +213,28 @@
       view.isAccessibilityElement = isPresented
       view.accessibilityElementsHidden = !isPresented
       // SwiftUI redraws must never replace an in-progress IME composition.
-      if view.markedTextRange == nil, view.text != text { view.text = text }
+      if view.markedTextRange == nil, view.text != text {
+        view.text = text
+        context.coordinator.invalidateHeightIfNeeded(view)
+      }
       // A new editor gets its window after this update and focuses itself then (`didMoveToWindow`).
       view.wantsFocus = focused
       if focused, !view.isFirstResponder, view.window != nil { view.focusAfterNextFrame() }
       if !focused, view.isFirstResponder { view.resignFirstResponder() }
     }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: Editor, context: Context) -> CGSize? {
-      guard let width = proposal.width else { return nil }
+    static func fittedHeight(for uiView: UITextView, width: CGFloat) -> CGFloat {
       let line = uiView.font?.lineHeight ?? UIFont.preferredFont(forTextStyle: .body).lineHeight
       let fit = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-      return CGSize(width: width, height: min(max(line, fit.height), line * 5))
+      return min(max(line, fit.height), line * 5)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: Editor, context: Context) -> CGSize? {
+      guard let width = proposal.width else { return nil }
+      let height = Self.fittedHeight(for: uiView, width: width)
+      context.coordinator.lastWidth = width
+      context.coordinator.lastFittedHeight = height
+      return CGSize(width: width, height: height)
     }
 
     final class Editor: UITextView {
@@ -123,7 +306,22 @@
 
     final class Coordinator: NSObject, UITextViewDelegate, UITextPasteDelegate {
       var parent: AskComposer
+      var lastFittedHeight: CGFloat = 0
+      var lastWidth: CGFloat = 0
       init(_ parent: AskComposer) { self.parent = parent }
+
+      func invalidateHeightIfNeeded(_ textView: UITextView) {
+        let width = lastWidth > 0 ? lastWidth : textView.bounds.width
+        guard width > 0 else {
+          textView.invalidateIntrinsicContentSize()
+          return
+        }
+        let height = AskComposer.fittedHeight(for: textView, width: width)
+        if abs(height - lastFittedHeight) > 0.5 {
+          lastFittedHeight = height
+          textView.invalidateIntrinsicContentSize()
+        }
+      }
 
       // UIKit calls these synchronously during programmatic updates too; avoid reentrant state writes.
       func textViewDidBeginEditing(_ textView: UITextView) {
@@ -134,7 +332,7 @@
       }
       func textViewDidChange(_ textView: UITextView) {
         parent.text = textView.text
-        textView.invalidateIntrinsicContentSize()
+        invalidateHeightIfNeeded(textView)
       }
 
       func textView(
@@ -145,6 +343,7 @@
         else { return true }
         parent.text = editor.text
         editor.text = ""
+        invalidateHeightIfNeeded(editor)
         parent.onSubmit()
         return false
       }

@@ -15,6 +15,7 @@
   @Observable
   public final class HealthModel {
     public static let days = MovingAverage.historyDays
+    private static let summaryFreshnessSeconds: TimeInterval = 60
 
     private let source: any HealthSource
     private let store: HealthSelectionStore
@@ -27,11 +28,17 @@
     public private(set) var states: [HealthMetric: HealthMetricState] = [:]
     /// lb or kg, mi or km: what Apple Health is set to (the region until it has answered).
     public private(set) var units: HealthUnits
+    /// Cached Today health summary line, updated only when summary metrics, selection, or units change.
+    package private(set) var summaryLine: String?
+
     /// The latest fetch started for each metric; an older fetch that answers late must not overwrite a newer answer.
     @ObservationIgnored private var generation: [HealthMetric: Int] = [:]
-
     @ObservationIgnored private var loadedDays: [HealthMetric: Int] = [:]
     @ObservationIgnored private var active: [HealthMetric: Int] = [:]
+    @ObservationIgnored private var lastLoadedAt: [HealthMetric: Date] = [:]
+    @ObservationIgnored private var cachedRows: [HealthMetric: HealthRowModel] = [:]
+    @ObservationIgnored private var cachedRowsDay: Date?
+    @ObservationIgnored private var summaryLineDay: Date?
 
     /// App assembly owns one model for the Today line and every Health sheet. Workbench supplies its own source.
     public init(
@@ -65,10 +72,17 @@
     }
 
     /// Existing Today lifecycle events refresh at most two metrics; active reads already supply their values.
+    /// Lens switches pass `force: false` to skip queries within 60 s unless a metric hasn't loaded yet;
+    /// explicit refreshes and foreground transitions pass `force: true`.
     /// The computed summary only formats this model's state; it never starts a native query while rendering.
-    package func loadSummary() async {
-      let metrics = HealthLine.metrics(for: selection).filter {
-        active[$0] == nil
+    package func loadSummary(force: Bool = true) async {
+      let now = runtime.now()
+      let metrics = HealthLine.metrics(for: selection).filter { metric in
+        guard active[metric] == nil else { return false }
+        if force { return true }
+        guard let loadedAt = lastLoadedAt[metric] else { return true }
+        let age = now.timeIntervalSince(loadedAt)
+        return age < 0 || age >= Self.summaryFreshnessSeconds
       }
       guard !metrics.isEmpty else { return }
       async let preferred: Void = refreshUnits()
@@ -140,8 +154,14 @@
           series[metric]?.points.filter {
             $0.date >= retainedWindow.start && $0.date < window.start
           } ?? []
-        series[metric] = HealthSeries(points: older + incoming.points)
+        let updated = HealthSeries(points: older + incoming.points)
+        series[metric] = updated
         loadedDays[metric] = max(loadedDays[metric] ?? 0, days)
+        lastLoadedAt[metric] = now
+        updateCachedRow(for: metric, series: updated, now: now)
+        if HealthLine.metrics(for: selection).contains(metric) {
+          refreshSummaryLine(now: now)
+        }
       }
       let hadData = series[metric].map { !$0.points.isEmpty } ?? false
       states[metric] = HealthMetricState.settled(result, access: access, hadData: hadData)
@@ -153,7 +173,10 @@
         seconds: timeout, { await source.preferredUnits() }), let preferred
       {
         guard !Task.isCancelled else { return }
+        guard preferred != units else { return }
         units = preferred
+        rebuildCachedRows()
+        refreshSummaryLine()
       }
     }
 
@@ -186,12 +209,70 @@
       change(&next)
       selection = next
       store.save(next)
+      refreshSummaryLine()
+    }
+
+    package func currentSummaryLine() -> String? {
+      let cached = summaryLine
+      let now = runtime.now()
+      let day = runtime.calendar.startOfDay(for: now)
+      if summaryLineDay == day { return cached }
+      return HealthLine.text(
+        selection: selection, series: series, now: now, calendar: runtime.calendar,
+        units: units, locale: runtime.locale)
     }
 
     public func row(for metric: HealthMetric) -> HealthRowModel {
-      HealthRowModel(
-        metric: metric, series: series[metric], now: runtime.now(), calendar: runtime.calendar,
+      let currentSeries = series[metric]
+      let currentUnits = units
+      let now = runtime.now()
+      let day = runtime.calendar.startOfDay(for: now)
+      if cachedRowsDay == day, let cached = cachedRows[metric] {
+        return cached
+      }
+      if cachedRowsDay != day {
+        cachedRows.removeAll(keepingCapacity: true)
+        cachedRowsDay = day
+      }
+      let built = HealthRowModel(
+        metric: metric, series: currentSeries, now: now, calendar: runtime.calendar,
+        units: currentUnits, locale: runtime.locale)
+      cachedRows[metric] = built
+      return built
+    }
+
+    private func updateCachedRow(for metric: HealthMetric, series: HealthSeries?, now: Date) {
+      let day = runtime.calendar.startOfDay(for: now)
+      if cachedRowsDay != day {
+        cachedRows.removeAll(keepingCapacity: true)
+        cachedRowsDay = day
+      }
+      cachedRows[metric] = HealthRowModel(
+        metric: metric, series: series, now: now, calendar: runtime.calendar,
         units: units, locale: runtime.locale)
+    }
+
+    private func rebuildCachedRows() {
+      let now = runtime.now()
+      let day = runtime.calendar.startOfDay(for: now)
+      let keys = Array(cachedRows.keys)
+      cachedRows.removeAll(keepingCapacity: true)
+      cachedRowsDay = day
+      for metric in keys {
+        cachedRows[metric] = HealthRowModel(
+          metric: metric, series: series[metric], now: now, calendar: runtime.calendar,
+          units: units, locale: runtime.locale)
+      }
+    }
+
+    private func refreshSummaryLine(now: Date? = nil) {
+      let instant = now ?? runtime.now()
+      let day = runtime.calendar.startOfDay(for: instant)
+      let next = HealthLine.text(
+        selection: selection, series: series, now: instant, calendar: runtime.calendar,
+        units: units, locale: runtime.locale)
+      summaryLineDay = day
+      if summaryLine != next { summaryLine = next }
     }
   }
 #endif

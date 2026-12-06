@@ -71,7 +71,12 @@
 
   /// A row's number: 22 pt, right-aligned with a fixed gap on the right (where the unit goes).
   private final class NumberLabel: UILabel {
-    var rightInset: CGFloat = 59 { didSet { setNeedsDisplay() } }
+    var rightInset: CGFloat = 59 {
+      didSet {
+        guard rightInset != oldValue else { return }
+        setNeedsDisplay()
+      }
+    }
 
     override init(frame: CGRect) {
       super.init(frame: frame)
@@ -139,8 +144,12 @@
 
     func updateUnits(rows: [Int]) {
       let names = [rows[0] == 1 ? "hour" : "hours", "min", "sec"]
-      for (label, name) in zip(units, names) { label.text = name }
-      setNeedsLayout()
+      var changed = false
+      for (label, name) in zip(units, names) where label.text != name {
+        label.text = name
+        changed = true
+      }
+      if changed { setNeedsLayout() }
     }
 
     override func layoutSubviews() {

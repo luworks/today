@@ -5,7 +5,7 @@ import Foundation
 /// item when it is not one. Nothing here writes data: it only edits the preview that is already on screen.
 public enum Dialogue {
   private static func has(_ text: String, _ pattern: String) -> Bool {
-    text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
+    RegexCache.containsMatch(pattern, in: text, caseInsensitive: true)
   }
 
   /// A sentence that asks for something NEW ("remind me to ...", "提醒我 ...", "don't forget ..."). It is never the answer to a
@@ -31,6 +31,13 @@ public enum Dialogue {
   /// Words that only carry an instruction about the preview ("make it", "改成", "instead").
   private static let filler =
     #"make (?:it|that) repeat|keeping|\brepeat\b|\bthat\b|actually|make it|change (?:it )?to|set (?:it )?to|move (?:it )?to|should be|instead|please|rather|no,?|oh,?|and|as|for|it|the|to|at|on|改成|改到|改为|换成|设为|设成|还是|不是|应该是|应该|是|要|吧|啊|呢|的|,|，|。|\.|!"#
+  private static let fillerPattern = "(?:\(filler))"
+  private static let weekdayList =
+    #"(?:周|星期|礼拜)[一二三四五六日天](?:\s*[、和及与]\s*(?:(?:周|星期|礼拜))?[一二三四五六日天])*"#
+  private static let keepWeekdaysPattern = #"[，,]\s*("# + weekdayList + #")都保留[。.!！]*$"#
+  private static let kindStripPattern =
+    #"alarm|wake me( up)?|闹钟|叫我起床|叫醒|event|meeting|appointment|日程|会议|日历|task|to-?do|reminder|待办|任务|提醒|\ban?\b|\bone\b"#
+  private static let clauseTrimChars = CharacterSet(charactersIn: "，,。.!！ ")
 
   /// Reads a follow-up as an edit of the preview: "make it an alarm", "改成下午4点", "tomorrow instead", "call it Quarterly report".
   /// A message that has its own action text ("Call Mia at 5pm") is not a refinement, even though it has a time.
@@ -51,10 +58,9 @@ public enum Dialogue {
     }
 
     // Rename: "call it X", "rename it to X", "标题改成X".
-    if let range = text.range(
-      of:
-        #"(?:call it|rename (?:it )?(?:to)?|title (?:it|to)|叫做|改名(?:为|成)|标题(?:改成|改为|是))\s*[:：]?\s*"#,
-      options: [.regularExpression, .caseInsensitive])
+    if let range = RegexCache.firstRange(
+      #"(?:call it|rename (?:it )?(?:to)?|title (?:it|to)|叫做|改名(?:为|成)|标题(?:改成|改为|是))\s*[:：]?\s*"#,
+      in: text, caseInsensitive: true)
     {
       let name = String(text[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
       if !name.isEmpty {
@@ -67,23 +73,23 @@ public enum Dialogue {
     var c = capture
     var changed = false
     var rest = text
+    let isASCII = rest.allSatisfy(\.isASCII)
     // In an explicit "not <old clock>, change to <new clock>" correction, the
     // rejected clock is context, never the replacement parsed below.
-    if let prefix = rest.range(
-      of: #"^不是([^，,]+)[，,]\s*(?=改成|改到|改为|换成)"#, options: .regularExpression)
+    if !isASCII,
+      let prefix = RegexCache.firstRange(
+        #"^不是([^，,]+)[，,]\s*(?=改成|改到|改为|换成)"#, in: rest)
     {
-      let rejected = String(rest[prefix]).replacingOccurrences(
-        of: #"^不是|[，,]\s*$"#, with: "", options: .regularExpression)
+      let rejected = RegexCache.replacingMatches(
+        #"^不是|[，,]\s*$"#, in: String(rest[prefix]), with: "")
       if isOnlyWhen(rejected, now: now, calendar: calendar) { rest.removeSubrange(prefix) }
     }
     // A trailing "keep these weekdays" is a constraint, not a new date.
     // Remove it only when it names exactly the preview's existing weekday set.
-    let weekdayList = #"(?:周|星期|礼拜)[一二三四五六日天](?:\s*[、和及与]\s*(?:(?:周|星期|礼拜))?[一二三四五六日天])*"#
-    if let suffix = rest.range(
-      of: #"[，,]\s*("# + weekdayList + #")都保留[。.!！]*$"#, options: .regularExpression)
+    if !isASCII,
+      let suffix = RegexCache.firstRange(keepWeekdaysPattern, in: rest)
     {
-      let clause = String(rest[suffix]).trimmingCharacters(
-        in: CharacterSet(charactersIn: "，,。.!！ "))
+      let clause = String(rest[suffix]).trimmingCharacters(in: clauseTrimChars)
       let named = CaptureParser.parse(
         "每" + clause.replacingOccurrences(of: "都保留", with: ""), now: now, calendar: calendar)
       let current: RepeatRule? = capture.repeatRule.flatMap(RepeatRule.init(rawValue:))
@@ -126,10 +132,7 @@ public enum Dialogue {
       c.ringsAsAlarm = false
       changed = true
     }
-    rest = rest.replacingOccurrences(
-      of:
-        #"alarm|wake me( up)?|闹钟|叫我起床|叫醒|event|meeting|appointment|日程|会议|日历|task|to-?do|reminder|待办|任务|提醒|\ban?\b|\bone\b"#,
-      with: " ", options: [.regularExpression, .caseInsensitive])
+    rest = RegexCache.replacingMatches(kindStripPattern, in: rest, with: " ", caseInsensitive: true)
 
     // Day / time / repeat: only the parts the message gives replace the old ones.
     let absolute = CaptureParser.parse(rest, now: calendar.startOfDay(for: now), calendar: calendar)
@@ -165,8 +168,8 @@ public enum Dialogue {
       parsed.title.trimmingCharacters(in: .whitespacesAndNewlines)
         == CaptureParser.cleanRequestTitle(rest) && changed ? "" : parsed.title
     if parsed.hasDay || parsed.hour != nil || parsed.repeatRule != nil || changed {
-      leftover = leftover.replacingOccurrences(
-        of: "(?:\(filler))", with: " ", options: [.regularExpression, .caseInsensitive])
+      leftover = RegexCache.replacingMatches(
+        fillerPattern, in: leftover, with: " ", caseInsensitive: true)
     }
     leftover = leftover.trimmingCharacters(in: .whitespacesAndNewlines)
     if changed && leftover.isEmpty { return .updated(c) }
@@ -211,7 +214,7 @@ public enum Dialogue {
 /// ordinary conversation never acquires an obligation merely because an older turn had a time.
 public enum CaptureConversation {
   private static func has(_ text: String, _ pattern: String) -> Bool {
-    text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
+    RegexCache.containsMatch(pattern, in: text, caseInsensitive: true)
   }
 
   /// Complete, subjectless requests to turn the current subject into an alarm. Own action text

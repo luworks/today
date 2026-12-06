@@ -1,9 +1,9 @@
 #if os(iOS)
   import SwiftUI
-  import os
   import TodayCore
   import TodayDesignSystem
   import TodayPlatform
+  import os
 
   /// Visibility and global order are edited as one draft; permission requests wait for dismissal.
   public struct HealthMetricPicker: View {
@@ -29,18 +29,23 @@
     }
 
     public var body: some View {
+      let shownSet = Set(selection.shown)
+      let visibleShown = selection.shown.filter(matches)
+      let hiddenByGroup = Dictionary(grouping: selection.hidden.filter(matches), by: \.group)
       NavigationStack {
         List {
           Section {
-            ForEach(selection.shown.filter(matches)) { metric in metricRow(metric) }
-              .onMove { from, to in
-                Logger(subsystem: "com.luworks.today", category: "health.reorder")
-                  .debug(
-                    "Picker move from \(from.description, privacy: .public) to \(to, privacy: .public)"
-                  )
-                selection.move(from: from, to: to)
-              }
-              .moveDisabled(!search.isEmpty)
+            ForEach(visibleShown) { metric in
+              metricRow(metric, isShown: shownSet.contains(metric))
+            }
+            .onMove { from, to in
+              Logger(subsystem: "com.luworks.today", category: "health.reorder")
+                .debug(
+                  "Picker move from \(from.description, privacy: .public) to \(to, privacy: .public)"
+                )
+              selection.move(from: from, to: to)
+            }
+            .moveDisabled(!search.isEmpty)
           } header: {
             Text("Shown · Your Order")
           } footer: {
@@ -49,10 +54,11 @@
             )
           }
           ForEach(HealthGroup.allCases, id: \.self) { group in
-            let hidden = selection.hidden.filter { $0.group == group && matches($0) }
-            if !hidden.isEmpty {
+            if let hidden = hiddenByGroup[group], !hidden.isEmpty {
               Section(group.title) {
-                ForEach(hidden) { metric in metricRow(metric).moveDisabled(true) }
+                ForEach(hidden) { metric in
+                  metricRow(metric, isShown: shownSet.contains(metric)).moveDisabled(true)
+                }
               }
             }
           }
@@ -86,10 +92,10 @@
       .presentationDragIndicator(.visible)
     }
 
-    private func metricRow(_ metric: HealthMetric) -> some View {
+    private func metricRow(_ metric: HealthMetric, isShown: Bool) -> some View {
       Toggle(
         isOn: Binding(
-          get: { selection.shown.contains(metric) },
+          get: { isShown },
           set: { if $0 { selection.add([metric]) } else { selection.hide(metric) } }
         )
       ) {
