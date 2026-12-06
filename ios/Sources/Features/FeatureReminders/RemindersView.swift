@@ -434,6 +434,7 @@
 
     @State private var dragging: String?
     @State private var dropTarget: String?
+    @State private var liftTick = 0
     @State private var reorderTick = 0
 
     var body: some View {
@@ -459,7 +460,9 @@
               guard dragged.hasPrefix("smart:"),
                 let from = SmartList(rawValue: String(dragged.dropFirst(6)))
               else { return false }
-              onReorderSmart(PillOrder.move(smarts, from, onto: smart))
+              let reordered = PillOrder.move(smarts, from, onto: smart)
+              guard reordered != smarts else { return false }
+              onReorderSmart(reordered)
               reorderTick += 1
               return true
             }
@@ -485,13 +488,18 @@
               guard dragged.hasPrefix("list:"),
                 let from = pinned.first(where: { $0.name == String(dragged.dropFirst(5)) })
               else { return false }
-              onReorderPinned(PillOrder.move(pinned, from, onto: list))
+              let reordered = PillOrder.move(pinned, from, onto: list)
+              guard reordered.map(\.persistentModelID) != pinned.map(\.persistentModelID) else {
+                return false
+              }
+              onReorderPinned(reordered)
               reorderTick += 1
               return true
             }
           }
         }
-        .sensoryFeedback(.impact(weight: .medium), trigger: reorderTick)
+        .sensoryFeedback(InteractionFeedback.lift, trigger: liftTick)
+        .sensoryFeedback(InteractionFeedback.settle, trigger: reorderTick)
         // The same breathing room as the Alarms and Calendar sub-row under the tab pills.
         .padding(.top, 2)
         .padding(.bottom, 6)
@@ -558,7 +566,7 @@
         .draggable(token) {
           preview().environment(presentation).onAppear {
             dragging = token
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            liftTick += 1
           }
         }
         .dropDestination(for: String.self) { items, _ in

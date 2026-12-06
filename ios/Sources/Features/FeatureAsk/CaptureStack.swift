@@ -116,7 +116,9 @@
           list
         }
       }
-      .sensoryFeedback(.success, trigger: addedCount) { old, new in new > old }
+      .sensoryFeedback(InteractionFeedback.commitSucceeded, trigger: addedCount) { old, new in
+        new > old
+      }
       .accessibilityElement(children: .contain)
       .accessibilityIdentifier("capture-stack")
     }

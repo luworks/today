@@ -310,7 +310,9 @@
     @ObservationIgnored private var released = false
     /// The List's visible band: the row stays in it even with the finger over the bottom bar.
     @ObservationIgnored var band: ClosedRange<CGFloat> = 0...CGFloat.greatestFiniteMagnitude
-    @ObservationIgnored private let haptic = UISelectionFeedbackGenerator()
+    @ObservationIgnored private let detentHaptic = UISelectionFeedbackGenerator()
+    @ObservationIgnored private let liftHaptic = UIImpactFeedbackGenerator(style: .light)
+    @ObservationIgnored private var detentThrottle = DetentThrottle()
     @ObservationIgnored private var animated: Animation? = .spring(duration: 0.3, bounce: 0.2)
 
     var target: Date? { session.map { $0.stops[stopIndex].target } }
@@ -328,7 +330,8 @@
     func lift(at point: CGPoint) {
       guard let id = rowID(at: point) else { return }
       liftedID = id
-      UIImpactFeedbackGenerator(style: .light).impactOccurred()
+      liftHaptic.impactOccurred()
+      liftHaptic.prepare()
     }
 
     func unlift() { liftedID = nil }
@@ -343,7 +346,8 @@
       released = false
       isCancelling = false
       stopIndex = new.originalStop
-      haptic.prepare()
+      detentThrottle.reset()
+      detentHaptic.prepare()
       withAnimation(animated) { session = new }
       return true
     }
@@ -378,8 +382,10 @@
     }
 
     private func go(to index: Int) {
-      haptic.selectionChanged()
-      haptic.prepare()
+      if detentThrottle.shouldFire(at: CACurrentMediaTime()) {
+        detentHaptic.selectionChanged()
+        detentHaptic.prepare()
+      }
       withAnimation(animated) { stopIndex = index }
     }
 
@@ -413,6 +419,7 @@
       released = false
       isCancelling = false
       stopIndex = 0
+      detentThrottle.reset()
     }
   }
 

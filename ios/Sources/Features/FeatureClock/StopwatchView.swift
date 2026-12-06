@@ -178,7 +178,10 @@
       }
       .padding(.horizontal, StopwatchLayout.edge)
       .padding(.bottom, 12)
-      .sensoryFeedback(.impact(weight: .light), trigger: state)
+      .sensoryFeedback(InteractionFeedback.settle, trigger: state) { old, new in
+        old.isRunning != new.isRunning || old.laps.count != new.laps.count
+          || (old.hasTime && !new.hasTime)
+      }
     }
 
     /// Two dots between the buttons, like a page control: the white one is the face you see.

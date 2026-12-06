@@ -112,6 +112,7 @@
     @State private var remindersPath: [ReminderTarget] = []
     /// The day Day shows; Week, Month and Year start from it and picking a day there opens it in Day.
     @State private var todayNowRequest = false
+    @State private var todayReturnTicks = 0
     @State private var todayDay: Date
     @State private var todayReferenceNow: Date
     /// Isolated overlay state for the full-screen Chat page so opening, closing or prebuilding Chat
@@ -811,9 +812,11 @@
       let tint = TodayButtonColor(stored: todayButtonColor).color
       let marked = lens != .day || !showsToday
       return Button {
+        let alreadyDay = lens == .day
         todayNowRequest = true
         todayDay = session.runtime.calendar.startOfDay(for: session.runtime.now())
         select(.day)
+        if alreadyDay { todayReturnTicks += 1 }
       } label: {
         Image(systemName: "sun.max")
           .symbolVariant(marked ? .none : .fill)
@@ -828,6 +831,7 @@
           .contentShape(.interaction, Circle())
       }
       .buttonStyle(PressScale())
+      .sensoryFeedback(InteractionFeedback.selection, trigger: todayReturnTicks)
       .accessibilityLabel("Today")
       .accessibilityValue(marked ? "Showing another day" : "")
       .accessibilityIdentifier("today.button")

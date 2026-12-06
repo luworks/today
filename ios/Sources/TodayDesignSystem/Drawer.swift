@@ -352,7 +352,7 @@
         .offset(x: p * width)
         .accessibilityHidden(model.isOpen)
         .allowsHitTesting(!model.isOpen)
-        .sensoryFeedback(.impact(weight: .light), trigger: model.isOpen)
+        .sensoryFeedback(InteractionFeedback.settle, trigger: model.isOpen)
     }
   }
 

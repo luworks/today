@@ -30,6 +30,7 @@
     @State private var scrubDate: Date?
     @State private var detents = 0
     @State private var settles = 0
+    @State private var detentThrottle = DetentThrottle()
 
     private enum Axis { case horizontal, ignored }
 
@@ -56,8 +57,9 @@
               .onEnded { _ in finish() }
           )
           .onTapGesture(coordinateSpace: .local) { point in
-            _ = pick(date(at: point.x, width: frame.width), true)
-            settles += 1
+            if pick(date(at: point.x, width: frame.width), true) {
+              settles += 1
+            }
           }
           .onChange(of: touching) { _, active in
             if !active, axis != nil { finish() }
@@ -118,7 +120,7 @@
       guard axis == .horizontal else { return }
       let date = date(at: value.location.x - frame.minX, width: frame.width)
       scrubDate = date
-      if pick(date, false) {
+      if pick(date, false), detentThrottle.shouldFire(at: ProcessInfo.processInfo.systemUptime) {
         detents += 1
       }
     }
@@ -128,6 +130,7 @@
         _ = pick(scrubDate, true)
         settles += 1
       }
+      detentThrottle.reset()
       scrubDate = nil
       axis = nil
     }

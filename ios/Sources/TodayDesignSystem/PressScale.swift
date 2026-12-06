@@ -30,9 +30,6 @@
           reduceMotion ? nil : ButtonConfiguration.responseAnimation,
           value: configuration.isPressed
         )
-        .sensoryFeedback(.impact(weight: .light), trigger: configuration.isPressed) { _, pressed in
-          pressed
-        }
     }
   }
 #endif

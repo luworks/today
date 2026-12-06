@@ -567,6 +567,8 @@
     @State private var isUserPaging = false
     @State private var weekPos: Int? = 0
     @State private var weekSettled = 0
+    @State private var daySelectionTicks = 0
+    @State private var pageSettleTicks = 0
     @ScaledMetric(relativeTo: .body) private var calendarRowHeight: CGFloat = 51
     @ScaledMetric(relativeTo: .body) private var todayRowHeight: CGFloat = 44
     private var rowHeight: CGFloat { startsFolded ? todayRowHeight : calendarRowHeight }
@@ -638,6 +640,8 @@
         weekSettled = MonthWeekStrip.weekOffset(of: day, from: presentation.now, calendar: cal)
         weekPos = weekSettled
       }
+      .sensoryFeedback(InteractionFeedback.selection, trigger: daySelectionTicks)
+      .sensoryFeedback(InteractionFeedback.settle, trigger: pageSettleTicks)
     }
 
     private func weekStrip(signature: Int) -> some View {
@@ -664,6 +668,7 @@
               if cal.isDate(picked, inSameDayAs: selectedDay.wrappedValue) {
                 openDay?(picked)
               } else {
+                daySelectionTicks += 1
                 selectedDay.wrappedValue = cal.startOfDay(for: picked)
               }
             }
@@ -687,6 +692,7 @@
         guard phase == .idle, let week = weekPos, week != weekSettled else { return }
         let delta = week - weekSettled
         weekSettled = week
+        pageSettleTicks += 1
         day = MonthWeekStrip.shifted(day, weeks: delta, calendar: cal)
       }
       .frame(height: rowHeight)
@@ -831,6 +837,7 @@
                 if cal.isDate(picked, inSameDayAs: selectedDay.wrappedValue) {
                   openDay?(picked)
                 } else {
+                  daySelectionTicks += 1
                   selectedDay.wrappedValue = cal.startOfDay(for: picked)
                 }
               }
@@ -852,6 +859,7 @@
         isUserPaging = phase == .tracking || phase == .interacting || phase == .decelerating
         guard phase == .idle, let page = pos, page != settled else { return }
         settled = page
+        pageSettleTicks += 1
         day = CalendarMath.landingDay(
           inMonthOf: month(page), today: presentation.now, calendar: cal)
       }
@@ -2832,6 +2840,9 @@
     var create: (Date, Date) -> Void
     /// The start minute of the new event being placed by a long-press.
     @State private var draft: Int?
+    @State private var slotLiftTicks = 0
+    @State private var slotDetentTicks = 0
+    @State private var slotDetentThrottle = DetentThrottle()
 
     init(
       calendar: any CalendarService, cal: Calendar, day: Date, fromToday: Int,
@@ -3093,19 +3104,26 @@
               && y >= axis.y(forMinute: gap.start) && y < axis.y(forMinute: gap.end)
           }
       } changed: { point in
-        draft = minute(point)
+        let next = minute(point)
+        if draft == nil {
+          slotDetentThrottle.reset()
+          slotLiftTicks += 1
+        } else if draft != next,
+          slotDetentThrottle.shouldFire(at: ProcessInfo.processInfo.systemUptime)
+        {
+          slotDetentTicks += 1
+        }
+        draft = next
       } ended: { point in
         draft = nil
+        slotDetentThrottle.reset()
         guard let point, let start = cal.date(byAdding: .minute, value: minute(point), to: day)
         else { return }
         create(start, start.addingTimeInterval(TimeInterval(newEventMinutes * 60)))
       }
       .frame(width: width, height: CGFloat(axis.height))
-      .sensoryFeedback(trigger: draft) { (old: Int?, new: Int?) -> SensoryFeedback? in
-        // A thump when the placeholder appears, a tick each time it moves to another slot.
-        guard new != nil else { return nil }
-        return old == nil ? .impact(weight: .medium) : .selection
-      }
+      .sensoryFeedback(InteractionFeedback.lift, trigger: slotLiftTicks)
+      .sensoryFeedback(InteractionFeedback.detent, trigger: slotDetentTicks)
     }
 
     /// The placeholder under the finger while a new event is placed, like Apple's "New Event" block.
