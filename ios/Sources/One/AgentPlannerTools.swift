@@ -546,7 +546,7 @@
       ])
     }
 
-    private static func fold(_ s: String) -> String {
+    private nonisolated static func fold(_ s: String) -> String {
       let folded = s.folding(
         options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
       return RegexCache.replacingMatches(

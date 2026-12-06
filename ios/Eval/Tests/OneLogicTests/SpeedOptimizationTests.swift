@@ -79,7 +79,8 @@ final class SpeedOptimizationTests: XCTestCase {
   // MARK: JSONValue fast parse & utf8ByteCount & LunaStreamDecoder
 
   func testJSONValueParseHandlesTypesAndByteCount() {
-    let raw = #"{"ok":true,"zero":0,"one":1,"n":3.5,"nil":null,"arr":[1,"a\n"],"s":"你好"}"#
+    let raw =
+      "{\"ok\":true,\"zero\":0,\"one\":1,\"n\":3.5,\"nil\":null,\"arr\":[1,\"a\\n\"],\"s\":\"你好\"}"
     let parsed = JSONValue.parse(Data(raw.utf8))
     guard case .object(let map) = parsed else {
       XCTFail("Expected object")
@@ -98,17 +99,18 @@ final class SpeedOptimizationTests: XCTestCase {
   func testLunaStreamDecoderSkipsIgnoredDeltasAndParsesCompleted() throws {
     var decoder = LunaStreamDecoder()
     let ignored =
-      #"data: {"type":"response.function_call_arguments.delta","delta":"{\"a\":1}"}"#
+      "data: {\"type\":\"response.function_call_arguments.delta\",\"delta\":\"{\\\"a\\\":1}\"}"
     XCTAssertEqual(try decoder.feed(line: ignored), [])
     XCTAssertEqual(try decoder.feed(line: ""), [])
 
-    let textDelta = #"data: {"type":"response.output_text.delta","delta":"Hello"}"#
+    let textDelta = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello\"}"
     XCTAssertEqual(try decoder.feed(line: textDelta), [])
     let deltaEvents = try decoder.feed(line: "")
     XCTAssertEqual(deltaEvents, [.textDelta("Hello")])
 
     let completed =
-      #"data: {"type":"response.completed","response":{"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Hello"}]}]}}"#
+      "data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"type\":\"message\","
+      + "\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\"}]}]}}"
     XCTAssertEqual(try decoder.feed(line: completed), [])
     let doneEvents = try decoder.feed(line: "")
     XCTAssertTrue(decoder.finished)
@@ -163,11 +165,11 @@ final class SpeedOptimizationTests: XCTestCase {
   }
 
   func testRegexCacheReturnsCompiledExpressionAndReusesIt() {
-    let first = RegexCache.regex(#"\b\d{1,2}:\d{2}\b"#, caseInsensitive: true)
-    let second = RegexCache.regex(#"\b\d{1,2}:\d{2}\b"#, caseInsensitive: true)
+    let first = RegexCache.regex("\\b\\d{1,2}:\\d{2}\\b", caseInsensitive: true)
+    let second = RegexCache.regex("\\b\\d{1,2}:\\d{2}\\b", caseInsensitive: true)
     XCTAssertNotNil(first)
     XCTAssertTrue(first === second)
-    XCTAssertTrue(RegexCache.containsMatch(#"\b\d{1,2}:\d{2}\b"#, in: "Meet at 14:30"))
+    XCTAssertTrue(RegexCache.containsMatch("\\b\\d{1,2}:\\d{2}\\b", in: "Meet at 14:30"))
   }
 
   // MARK: ActivityStore batched subject_ref query & includeSnapshot
