@@ -21,7 +21,7 @@ public struct DetentThrottle: Equatable, Sendable {
       self.lastFired = timestamp
       return true
     }
-    if timestamp < lastFired || timestamp - lastFired >= interval {
+    if timestamp < lastFired || timestamp - lastFired >= interval - 1e-9 {
       self.lastFired = timestamp
       return true
     }
