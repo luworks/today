@@ -332,6 +332,7 @@
     /// The screen's size and safe-area insets, so the rounded corners are the screen's own, not the safe area's.
     package var size: CGSize = .zero
     package var insets = EdgeInsets()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     package func body(content: Content) -> some View {
       let p = model.progress(width: width)
@@ -347,12 +348,13 @@
         // a conditional wrapper that would reset `content` identity and tear down `DrawerPan`.
         .clipShape(
           DrawerScreenClip(
-            cornerRadius: p > 0 ? 44 * min(1, p * 5) : 0, size: size, insets: insets)
+            cornerRadius: p > 0 && !reduceMotion ? 44 * min(1, p * 5) : 0, size: size,
+            insets: insets)
         )
         .offset(x: p * width)
         .accessibilityHidden(model.isOpen)
         .allowsHitTesting(!model.isOpen)
-        .sensoryFeedback(.impact(weight: .light), trigger: model.isOpen)
+        .sensoryFeedback(InteractionFeedback.settle, trigger: model.isOpen)
     }
   }
 
@@ -364,11 +366,12 @@
     }
     package let model: DrawerModel
     package let width: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     package func body(content: Content) -> some View {
       let p = model.progress(width: width)
       content
-        .offset(x: (p - 1) * width * 0.25)
+        .offset(x: reduceMotion ? 0 : (p - 1) * width * 0.25)
         .accessibilityHidden(!model.isOpen)
         .allowsHitTesting(model.isOpen)
     }

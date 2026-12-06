@@ -13,6 +13,7 @@
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @AppStorage(Preferences.quickPresetsKey) private var quickPresets = Preferences.quickPresets
+    @State private var selectionTicks = 0
 
     public init(
       date: Date?, now: Date, calendar: Calendar, selectedDayPresets: Bool = false,
@@ -39,7 +40,7 @@
           id: \.offset
         ) { _, preset in
           cell(String(format: "%02d:%02d", preset.hour, preset.minute)) {
-            set(
+            pick(
               selectedDayPresets
                 ? QuickTime.presetOnSelectedDay(
                   hour: preset.hour, minute: preset.minute, on: date ?? now, calendar: calendar)
@@ -50,14 +51,19 @@
         }
         ForEach(nudges + nudges.map { -$0 }, id: \.self) { minutes in
           cell(QuickTime.nudgeLabel(minutes)) {
-            set(
+            pick(
               QuickTime.nudge(
                 date ?? QuickTime.start(now: now, calendar: calendar),
                 minutes: minutes, calendar: calendar))
           }
         }
       }
-      .sensoryFeedback(.selection, trigger: date)
+      .sensoryFeedback(InteractionFeedback.selection, trigger: selectionTicks)
+    }
+
+    private func pick(_ next: Date) {
+      if next != date { selectionTicks += 1 }
+      set(next)
     }
 
     private func cell(_ title: String, action: @escaping () -> Void) -> some View {

@@ -54,7 +54,7 @@
           .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
-      .sensoryFeedback(.success, trigger: copied) { _, new in new }
+      .sensoryFeedback(InteractionFeedback.commitSucceeded, trigger: copied) { _, new in new }
       .accessibilityLabel(copied ? "Copied" : "Copy message")
       .accessibilityIdentifier("message.copy")
     }

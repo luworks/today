@@ -39,6 +39,7 @@
     /// What the wheel shows; starts at the last timer you started.
     @State private var draft: TimerDraft
     @State private var showsSound = false
+    @State private var actionTicks = 0
 
     package init(
       controller: any TimerService, alarms: any AlarmService, soundPreview: any SoundPreviewing
@@ -84,6 +85,7 @@
       .onAppear { controller.refresh() }
       .onChange(of: alarms.states) { controller.refresh() }
       .onChange(of: scenePhase) { _, phase in if phase == .active { controller.refresh() } }
+      .sensoryFeedback(InteractionFeedback.settle, trigger: actionTicks)
     }
 
     /// What iOS allows: Today can show only the timers it started. A timer made with Siri's default Clock is invisible
@@ -102,6 +104,7 @@
 
     private func start(_ recent: RecentTimer, clearsLabel: Bool) {
       guard recent.seconds > 0 else { return }
+      actionTicks += 1
       if clearsLabel { draft.label = "" }
       Task { await controller.start(seconds: recent.seconds, label: recent.label, byHand: true) }
     }
@@ -116,7 +119,9 @@
   /// Running timer cards isolated from wheel/label draft edits.
   private struct TimerRunningCards: View {
     @Environment(PlannerPresentation.self) private var presentation
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let controller: any TimerService
+    @State private var actionTicks = 0
 
     var body: some View {
       ForEach(
@@ -126,12 +131,17 @@
           timer: timer,
           isRinging: controller.ringing.contains(timer.id),
           onPauseResume: {
+            actionTicks += 1
             if timer.isPaused { controller.resume(timer.id) } else { controller.pause(timer.id) }
           },
-          onCancel: { withAnimation(.snappy) { controller.cancel(timer.id) } }
+          onCancel: {
+            actionTicks += 1
+            withAnimation(reduceMotion ? nil : .snappy) { controller.cancel(timer.id) }
+          }
         )
         .row(top: 14, bottom: 0, leading: TimerSectionInset.card, trailing: TimerSectionInset.card)
       }
+      .sensoryFeedback(InteractionFeedback.settle, trigger: actionTicks)
     }
   }
 

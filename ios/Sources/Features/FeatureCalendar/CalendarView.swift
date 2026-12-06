@@ -296,6 +296,46 @@
     }
   }
 
+  /// Isolated fold drag progress so 120 Hz handle drags only update transforms/clips without
+  /// re-evaluating the month pager, week strip or agenda below.
+  @MainActor
+  @Observable
+  private final class MonthFoldDrag {
+    var progress: Double?
+    @ObservationIgnored var isSettling = false
+    @ObservationIgnored var settleGeneration = 0
+  }
+
+  private struct MonthFoldPagerTransform: ViewModifier {
+    let drag: MonthFoldDrag
+    let collapsed: Bool
+    let row: Int
+    let rowHeight: CGFloat
+    let monthHeight: CGFloat
+
+    func body(content: Content) -> some View {
+      let p = CGFloat(drag.progress ?? (collapsed ? 1 : 0))
+      let lift = -CGFloat(row) * rowHeight * p
+      content
+        .visualEffect { view, _ in view.offset(y: lift) }
+        .frame(height: rowHeight, alignment: .top)
+        .clipShape(FoldClip(height: monthHeight - (monthHeight - rowHeight) * p))
+    }
+  }
+
+  private struct MonthFoldAgendaTransform: ViewModifier {
+    let drag: MonthFoldDrag
+    let collapsed: Bool
+    let rowHeight: CGFloat
+    let monthHeight: CGFloat
+
+    func body(content: Content) -> some View {
+      let p = CGFloat(drag.progress ?? (collapsed ? 1 : 0))
+      let drop = (monthHeight - rowHeight) * (1 - p)
+      content.visualEffect { view, _ in view.offset(y: drop) }
+    }
+  }
+
   private struct MonthFold<Pager: View, Strip: View, Agenda: View>: View {
     let row: Int
     let rowHeight: CGFloat
@@ -303,8 +343,12 @@
     let pager: () -> Pager
     let strip: Strip
     let agenda: Agenda
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @SceneStorage private var collapsed: Bool
-    @State private var progress: Double?
+    @State private var drag = MonthFoldDrag()
+    @State private var isInteractive = false
+    @State private var settleTicks = 0
+    @GestureState private var isDragging = false
 
     init(
       row: Int, rowHeight: CGFloat, monthHeight: CGFloat, foldKey: String, startsFolded: Bool,
@@ -320,16 +364,16 @@
     }
 
     var body: some View {
-      let p = CGFloat(progress ?? (collapsed ? 1 : 0))
-      let showsStrip = collapsed && progress == nil
+      let showsStrip = collapsed && !isInteractive
       VStack(spacing: 0) {
         ZStack(alignment: .top) {
-          let lift = -CGFloat(row) * rowHeight * p
           if !showsStrip {
             pager()
-              .visualEffect { content, _ in content.offset(y: lift) }
-              .frame(height: rowHeight, alignment: .top)
-              .clipShape(FoldClip(height: monthHeight - (monthHeight - rowHeight) * p))
+              .modifier(
+                MonthFoldPagerTransform(
+                  drag: drag, collapsed: collapsed, row: row, rowHeight: rowHeight,
+                  monthHeight: monthHeight)
+              )
               .modifier(FoldLayer(isShown: !showsStrip))
           }
           strip
@@ -337,16 +381,28 @@
         }
         .frame(height: rowHeight, alignment: .top)
         .zIndex(1)
-        let drop = (monthHeight - rowHeight) * (1 - p)
         VStack(spacing: 0) {
           handle
           agenda
         }
-        .safeAreaPadding(.bottom, collapsed || progress != nil ? 0 : monthHeight - rowHeight)
-        .visualEffect { content, _ in content.offset(y: drop) }
+        .safeAreaPadding(.bottom, collapsed || isInteractive ? 0 : monthHeight - rowHeight)
+        .modifier(
+          MonthFoldAgendaTransform(
+            drag: drag, collapsed: collapsed, rowHeight: rowHeight, monthHeight: monthHeight))
       }
-      .animation(.snappy, value: monthHeight)
+      .animation(reduceMotion ? nil : .snappy, value: monthHeight)
       .clipped()
+      .sensoryFeedback(InteractionFeedback.settle, trigger: settleTicks)
+      .onChange(of: isDragging) { _, active in
+        guard !active else { return }
+        Task { @MainActor in
+          guard !isDragging, isInteractive, !drag.isSettling, let current = drag.progress else {
+            return
+          }
+          // If iOS cancelled the drag mid-flight, settle cleanly so the fold never sticks half open.
+          settle(current >= 0.5)
+        }
+      }
     }
 
     private var handle: some View {
@@ -355,19 +411,23 @@
         .fill(Color(.tertiaryLabel))
         .frame(width: 36, height: 5)
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 6)
+        .frame(height: 22)
         .contentShape(Rectangle())
         .gesture(
           DragGesture(minimumDistance: 4, coordinateSpace: .global)
+            .updating($isDragging) { _, state, _ in state = true }
             .onChanged { value in
-              progress = MonthWeekStrip.progress(
+              drag.isSettling = false
+              drag.settleGeneration += 1
+              if !isInteractive { isInteractive = true }
+              drag.progress = MonthWeekStrip.progress(
                 collapsed: collapsed, translation: Double(value.translation.height),
                 distance: distance)
             }
             .onEnded { value in
               settle(
                 MonthWeekStrip.settlesCollapsed(
-                  progress: progress ?? (collapsed ? 1 : 0),
+                  progress: drag.progress ?? (collapsed ? 1 : 0),
                   predictedTranslation: Double(value.predictedEndTranslation.height),
                   distance: distance))
             }
@@ -381,23 +441,40 @@
     }
 
     private func settle(_ toCollapsed: Bool) {
-      let needsMount = collapsed && !toCollapsed && progress == nil
-      if progress == nil { progress = collapsed ? 1 : 0 }
+      drag.isSettling = true
+      drag.settleGeneration += 1
+      let generation = drag.settleGeneration
+      let changed = toCollapsed != collapsed
+      if changed { settleTicks += 1 }
+      if reduceMotion {
+        collapsed = toCollapsed
+        drag.progress = nil
+        drag.isSettling = false
+        isInteractive = false
+        return
+      }
+      let needsMount = collapsed && !toCollapsed && !isInteractive
+      if !isInteractive { isInteractive = true }
+      if drag.progress == nil { drag.progress = collapsed ? 1 : 0 }
       if needsMount {
         Task { @MainActor in
-          runSettleAnimation(toCollapsed)
+          guard drag.settleGeneration == generation else { return }
+          runSettleAnimation(toCollapsed, generation: generation)
         }
       } else {
-        runSettleAnimation(toCollapsed)
+        runSettleAnimation(toCollapsed, generation: generation)
       }
     }
 
-    private func runSettleAnimation(_ toCollapsed: Bool) {
+    private func runSettleAnimation(_ toCollapsed: Bool, generation: Int) {
       withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) {
-        progress = toCollapsed ? 1 : 0
+        drag.progress = toCollapsed ? 1 : 0
       } completion: {
+        guard drag.settleGeneration == generation else { return }
         collapsed = toCollapsed
-        progress = nil
+        drag.progress = nil
+        drag.isSettling = false
+        isInteractive = false
       }
     }
   }
@@ -549,6 +626,7 @@
     let calendar: any CalendarService
     let cal: Calendar
     @Environment(PlannerPresentation.self) private var presentation
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var day: Date
     let foldKey: String
     let startsFolded: Bool
@@ -567,6 +645,8 @@
     @State private var isUserPaging = false
     @State private var weekPos: Int? = 0
     @State private var weekSettled = 0
+    @State private var daySelectionTicks = 0
+    @State private var pageSettleTicks = 0
     @ScaledMetric(relativeTo: .body) private var calendarRowHeight: CGFloat = 51
     @ScaledMetric(relativeTo: .body) private var todayRowHeight: CGFloat = 44
     private var rowHeight: CGFloat { startsFolded ? todayRowHeight : calendarRowHeight }
@@ -623,12 +703,12 @@
         let target = CalendarMath.monthOffset(of: new, from: base, calendar: cal)
         if target != settled {
           settled = target
-          withAnimation(.snappy) { pos = target }
+          withAnimation(reduceMotion ? nil : .snappy) { pos = target }
         }
         let week = MonthWeekStrip.weekOffset(of: new, from: presentation.now, calendar: cal)
         if week != weekSettled {
           weekSettled = week
-          withAnimation(.snappy) { weekPos = week }
+          withAnimation(reduceMotion ? nil : .snappy) { weekPos = week }
         }
       }
       .onAppear {
@@ -638,6 +718,8 @@
         weekSettled = MonthWeekStrip.weekOffset(of: day, from: presentation.now, calendar: cal)
         weekPos = weekSettled
       }
+      .sensoryFeedback(InteractionFeedback.selection, trigger: daySelectionTicks)
+      .sensoryFeedback(InteractionFeedback.settle, trigger: pageSettleTicks)
     }
 
     private func weekStrip(signature: Int) -> some View {
@@ -664,6 +746,7 @@
               if cal.isDate(picked, inSameDayAs: selectedDay.wrappedValue) {
                 openDay?(picked)
               } else {
+                daySelectionTicks += 1
                 selectedDay.wrappedValue = cal.startOfDay(for: picked)
               }
             }
@@ -687,6 +770,7 @@
         guard phase == .idle, let week = weekPos, week != weekSettled else { return }
         let delta = week - weekSettled
         weekSettled = week
+        pageSettleTicks += 1
         day = MonthWeekStrip.shifted(day, weeks: delta, calendar: cal)
       }
       .frame(height: rowHeight)
@@ -831,6 +915,7 @@
                 if cal.isDate(picked, inSameDayAs: selectedDay.wrappedValue) {
                   openDay?(picked)
                 } else {
+                  daySelectionTicks += 1
                   selectedDay.wrappedValue = cal.startOfDay(for: picked)
                 }
               }
@@ -852,6 +937,7 @@
         isUserPaging = phase == .tracking || phase == .interacting || phase == .decelerating
         guard phase == .idle, let page = pos, page != settled else { return }
         settled = page
+        pageSettleTicks += 1
         day = CalendarMath.landingDay(
           inMonthOf: month(page), today: presentation.now, calendar: cal)
       }
@@ -863,7 +949,7 @@
       .frame(height: CGFloat(currentWeekCount) * rowHeight, alignment: .top)
       .clipped()
       .contentShape(Rectangle())
-      .animation(.snappy, value: currentWeekCount)
+      .animation(reduceMotion ? nil : .snappy, value: currentWeekCount)
       .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
       .accessibilityIdentifier("calendar.monthPager")
     }
@@ -2832,6 +2918,9 @@
     var create: (Date, Date) -> Void
     /// The start minute of the new event being placed by a long-press.
     @State private var draft: Int?
+    @State private var slotLiftTicks = 0
+    @State private var slotDetentTicks = 0
+    @State private var slotDetentThrottle = DetentThrottle()
 
     init(
       calendar: any CalendarService, cal: Calendar, day: Date, fromToday: Int,
@@ -3093,19 +3182,26 @@
               && y >= axis.y(forMinute: gap.start) && y < axis.y(forMinute: gap.end)
           }
       } changed: { point in
-        draft = minute(point)
+        let next = minute(point)
+        if draft == nil {
+          slotDetentThrottle.reset()
+          slotLiftTicks += 1
+        } else if draft != next,
+          slotDetentThrottle.shouldFire(at: ProcessInfo.processInfo.systemUptime)
+        {
+          slotDetentTicks += 1
+        }
+        draft = next
       } ended: { point in
         draft = nil
+        slotDetentThrottle.reset()
         guard let point, let start = cal.date(byAdding: .minute, value: minute(point), to: day)
         else { return }
         create(start, start.addingTimeInterval(TimeInterval(newEventMinutes * 60)))
       }
       .frame(width: width, height: CGFloat(axis.height))
-      .sensoryFeedback(trigger: draft) { (old: Int?, new: Int?) -> SensoryFeedback? in
-        // A thump when the placeholder appears, a tick each time it moves to another slot.
-        guard new != nil else { return nil }
-        return old == nil ? .impact(weight: .medium) : .selection
-      }
+      .sensoryFeedback(InteractionFeedback.lift, trigger: slotLiftTicks)
+      .sensoryFeedback(InteractionFeedback.detent, trigger: slotDetentTicks)
     }
 
     /// The placeholder under the finger while a new event is placed, like Apple's "New Event" block.

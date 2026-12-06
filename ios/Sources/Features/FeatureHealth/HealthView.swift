@@ -7,6 +7,7 @@
   /// A globally ordered read-only dashboard: the numbers, and little else. Manage Metrics owns visibility and order.
   public struct HealthView: View {
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let model: HealthModel
     @State private var detail: HealthMetric?
     @State private var adding = false
@@ -149,7 +150,7 @@
       // Hide only hides the row; Apple Health keeps everything. Same icon-only look as every swipe action.
       .swipeActions(edge: .trailing) {
         Button {
-          withAnimation(.snappy) { model.hide(metric) }
+          withAnimation(reduceMotion ? nil : .snappy) { model.hide(metric) }
         } label: {
           Label("Hide", systemImage: "eye.slash.fill").labelStyle(.iconOnly)
         }
@@ -166,18 +167,18 @@
         }
         .disabled(model.selection.ordered.first == metric)
         Button {
-          withAnimation(.snappy) { model.hide(metric) }
+          withAnimation(reduceMotion ? nil : .snappy) { model.hide(metric) }
         } label: {
           Label("Hide", systemImage: "eye.slash")
         }
         Button {
-          withAnimation(.snappy) { model.nudge(metric, by: -1) }
+          withAnimation(reduceMotion ? nil : .snappy) { model.nudge(metric, by: -1) }
         } label: {
           Label("Move Up", systemImage: "arrow.up")
         }
         .disabled(model.selection.ordered.first == metric)
         Button {
-          withAnimation(.snappy) { model.nudge(metric, by: 1) }
+          withAnimation(reduceMotion ? nil : .snappy) { model.nudge(metric, by: 1) }
         } label: {
           Label("Move Down", systemImage: "arrow.down")
         }

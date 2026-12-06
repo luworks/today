@@ -45,6 +45,7 @@
 
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     // `@Query` can hand back a model for one more render after it was deleted; reading it then crashes.
     @Query(sort: \OneList.order) private var allLists: [OneList]
     @Query private var allTasks: [OneTask]
@@ -273,7 +274,9 @@
               onCreate: { create($0, currentList: currentList) },
               suggestions: { suggestions(currentList: currentList) }
             ) {
-              withAnimation(.snappy) { proxy.scrollTo(NewReminderRow.id, anchor: .bottom) }
+              withAnimation(reduceMotion ? nil : .snappy) {
+                proxy.scrollTo(NewReminderRow.id, anchor: .bottom)
+              }
             }
             .id(NewReminderRow.id)
           }
@@ -330,7 +333,7 @@
     private func titleBlock(doneCount: Int, color: Color) -> some View {
       VStack(alignment: .leading, spacing: 2) {
         Button {
-          withAnimation(.snappy) { showsCompleted.toggle() }
+          withAnimation(reduceMotion ? nil : .snappy) { showsCompleted.toggle() }
         } label: {
           // Gray count and a full-color Show, as in Apple Reminders (a tinted .secondary was too faint to read).
           Text(
@@ -356,7 +359,7 @@
               }
             }
             Button {
-              withAnimation(.snappy) { showsCompleted.toggle() }
+              withAnimation(reduceMotion ? nil : .snappy) { showsCompleted.toggle() }
             } label: {
               Label(
                 showsCompleted ? "Hide Completed" : "Show Completed",
@@ -423,6 +426,7 @@
   /// losing focus is what saves the row. Only Return, or focus going somewhere outside the row, saves it.
   private struct NewReminderRow: View {
     @Environment(PlannerPresentation.self) private var presentation
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var onCreate: (NewReminderDraft) -> Void
     var suggestions: () -> [ReminderSuggest.Suggestion]
     /// Called once the row has grown for editing, so the list can scroll it clear of the keyboard and the bottom bar.
@@ -502,7 +506,7 @@
         }
       }
       .sheet(isPresented: $showsPicker, onDismiss: { focus = .title }) { datePickerSheet }
-      .animation(.snappy, value: isEditing)
+      .animation(reduceMotion ? nil : .snappy, value: isEditing)
       .onChange(of: isEditing) { _, editing in
         revealTask?.cancel()
         revealTask = nil
@@ -664,13 +668,15 @@
           .foregroundStyle(tint)
           .padding(.horizontal, 12).padding(.vertical, 6)
           .background(Color(.tertiarySystemFill), in: Capsule())
+          .frame(minHeight: ButtonConfiguration.minimumHitSize)
+          .contentShape(Rectangle())
       }
       .buttonStyle(PressScale())
     }
 
     private func toggle(_ p: Panel) {
       let opening = panel != p
-      withAnimation(.snappy) { panel = opening ? p : nil }
+      withAnimation(reduceMotion ? nil : .snappy) { panel = opening ? p : nil }
       keepFocus()
       if opening {
         revealTask?.cancel()
@@ -683,7 +689,7 @@
     }
 
     private func close() {
-      withAnimation(.snappy) { panel = nil }
+      withAnimation(reduceMotion ? nil : .snappy) { panel = nil }
       keepFocus()
     }
 

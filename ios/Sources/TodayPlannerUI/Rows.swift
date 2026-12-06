@@ -243,7 +243,9 @@
         }
         .buttonStyle(.borderless)
         .modifier(AgendaIconSlot(enabled: attention != nil))
-        .sensoryFeedback(.success, trigger: task.isDone) { _, done in done }
+        .sensoryFeedback(InteractionFeedback.commitSucceeded, trigger: task.isDone) { _, done in
+          done
+        }
         .accessibilityLabel(task.isDone ? "Reopen \(task.title)" : "Complete \(task.title)")
         TitleDetail(title: title, hasDetail: detailValue != nil, agendaStyle: attention != nil) {
           if let detailValue {
@@ -466,8 +468,8 @@
         if let attention {
           attention.swipeButtons(delete: deleteAlarm)
         } else {
-          Button("Delete", systemImage: "trash", role: .destructive) { deleteAlarm() }
-          Button("Edit", systemImage: "pencil") { open(alarm) }.tint(.orange)
+          RowAction.delete { deleteAlarm() }
+          RowAction.info { open(alarm) }
         }
       }
       .accessibilityIdentifier("today.alarm.row")

@@ -23,6 +23,7 @@
     }
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var filter: ActivityFilter = .all
     @State private var items: [LedgerItem] = []
     @State private var sections: [DaySection] = []
@@ -350,7 +351,7 @@
       canLoadMore = more
       loaded = true
       let grouped = makeSections(all, now: instant)
-      withAnimation(.snappy) {
+      withAnimation(reduceMotion ? nil : .snappy) {
         items = all
         sections = grouped
       }
@@ -384,12 +385,15 @@
 
   private struct ActivityRow: View {
     @Environment(PlannerPresentation.self) private var presentation
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let item: LedgerItem
     let undone: Bool
     /// Runs Undo; nil when done, else why it could not (the item is gone or changed again, or AlarmKit refused).
     let onUndo: @MainActor () async -> String?
     @State private var failure: String?
     @State private var working = false
+    @State private var undoSucceeded = 0
+    @State private var undoFailed = 0
 
     private var actor: LedgerActor { item.actorValue }
 
@@ -427,7 +431,12 @@
             Task { @MainActor in
               let result = await onUndo()
               working = false
-              withAnimation(.snappy) { failure = result }
+              if result == nil {
+                undoSucceeded += 1
+              } else {
+                undoFailed += 1
+              }
+              withAnimation(reduceMotion ? nil : .snappy) { failure = result }
             }
           }
           .disabled(working)
@@ -445,6 +454,8 @@
         }
       }
       .padding(.vertical, 4)
+      .sensoryFeedback(InteractionFeedback.commitSucceeded, trigger: undoSucceeded)
+      .sensoryFeedback(InteractionFeedback.commitFailed, trigger: undoFailed)
       .accessibilityElement(children: .contain)
       .accessibilityIdentifier("activity.row")
     }

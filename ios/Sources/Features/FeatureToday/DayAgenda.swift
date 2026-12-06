@@ -90,6 +90,8 @@
       Preferences.firstWeekdayChoice(presentation.defaults).calendar(base: presentation.calendar)
     }
 
+    private static let focusIdentityEncoder = JSONEncoder()
+
     private struct ObserveKey: Hashable {
       let dayStart: Date
       let scheduleDigest: Int
@@ -369,12 +371,11 @@
             start.addingTimeInterval(event.duration), event.isAllDay)
         }
       }
-      let encoder = JSONEncoder()
       for event in calendar.events(on: day, excluding: Set(local.compactMap(\.externalID))) {
         // Resolve the existing normalized source identity; a transient EventKit ID is not identity.
         if case .available(let identity) = calendar.cachedFocusIdentity(
           externalID: event.eventIdentifier, occurrence: event.start),
-          let bytes = try? encoder.encode(identity),
+          let bytes = try? Self.focusIdentityEncoder.encode(identity),
           let ref = String(data: bytes, encoding: .utf8)
         {
           append(event.title, "event", ref, event.start, event.end, event.isAllDay)

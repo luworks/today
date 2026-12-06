@@ -247,6 +247,7 @@
     private let now: () -> Date
     private let showUndo: (String, @escaping () -> Void) -> Void
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var store: WorldClockStore
     @State private var scrub = ScrubDriver()
     @State private var texts = WorldClock.CardTexts()
@@ -323,7 +324,7 @@
             bottomArea(home: home, others: others, date: date, graph: graph, now: now)
           }
         }
-        .animation(.snappy, value: graph)
+        .animation(reduceMotion ? nil : .snappy, value: graph)
         .onAppear {
           calendarCityKey = CalendarTimeZone.city(stored: calendarZoneCity)?.key
           store.reload()
@@ -338,7 +339,7 @@
     }
 
     private func returnToNow() {
-      withAnimation(.snappy) { scrub.jump(to: 0) }
+      withAnimation(reduceMotion ? nil : .snappy) { scrub.jump(to: 0) }
     }
 
     // MARK: Bottom: sentence, pill, calendar and graph buttons
@@ -366,7 +367,7 @@
           pick: { day, calendar in
             let offset = WorldClock.Scrub.offset(
               picking: day, shown: date, now: now, calendar: calendar)
-            withAnimation(.snappy) { scrub.jump(to: offset) }
+            withAnimation(reduceMotion ? nil : .snappy) { scrub.jump(to: offset) }
             showsDatePicker = false
           },
           returnToNow: {
@@ -409,6 +410,8 @@
           .padding(.horizontal, 18)
           .frame(height: 36)
           .background(Capsule().fill(Color(WorldClock.Look.pill)))
+          .frame(minHeight: ButtonConfiguration.minimumHitSize)
+          .contentShape(Rectangle())
       }
       .buttonStyle(PressScale())
       .accessibilityLabel(WorldClock.Scrub.pillText(scrub.offset))
@@ -420,7 +423,7 @@
 
     private func graphButton(_ on: Bool) -> some View {
       Button {
-        withAnimation(.snappy) { store.showsGraph.toggle() }
+        withAnimation(reduceMotion ? nil : .snappy) { store.showsGraph.toggle() }
       } label: {
         BellCurve()
           .stroke(style: StrokeStyle(lineWidth: 2.6, lineCap: .round, lineJoin: .round))
@@ -480,13 +483,13 @@
       let others = store.others
       let i = others.firstIndex(of: city) ?? 0
       Button {
-        withAnimation(.snappy) { store.move(from: [i], to: i - 1) }
+        withAnimation(reduceMotion ? nil : .snappy) { store.move(from: [i], to: i - 1) }
       } label: {
         Label("Move Up", systemImage: "arrow.up")
       }
       .disabled(i == 0)
       Button {
-        withAnimation(.snappy) { store.move(from: [i], to: i + 2) }
+        withAnimation(reduceMotion ? nil : .snappy) { store.move(from: [i], to: i + 2) }
       } label: {
         Label("Move Down", systemImage: "arrow.down")
       }
@@ -509,9 +512,9 @@
     private func remove(_ city: CityRecord) {
       guard let index = store.others.firstIndex(of: city) else { return }
       let wasShown = store.calendarZoneEnabled && store.calendarCity?.key == city.key
-      withAnimation(.snappy) { store.remove(city) }
+      withAnimation(reduceMotion ? nil : .snappy) { store.remove(city) }
       showUndo("Removed \(CityDisplayCache.displayName(city, db: db, locale: locale))") {
-        withAnimation(.snappy) { store.insert(city, at: index) }
+        withAnimation(reduceMotion ? nil : .snappy) { store.insert(city, at: index) }
         if wasShown { store.showInCalendar(city) }
       }
     }
