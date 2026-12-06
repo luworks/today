@@ -129,11 +129,11 @@ public final class ActivityRecorder {
     return true
   }
 
-  /// Drains the buffer and writes to a `Sendable` store on a background serial queue so periodic
-  /// flushes never block `@MainActor`. Falls back to synchronous `flush()` for non-`Sendable`
+  /// Drains the buffer and writes to an `ActivityStore` on a background serial queue so periodic
+  /// flushes never block `@MainActor`. Falls back to synchronous `flush()` for non-`ActivityStore`
   /// test doubles.
   public func flushAsync() {
-    guard let sendableStore = store as? (any ActivityStoring & Sendable) else {
+    guard let sendableStore = store as? ActivityStore else {
       _ = flush()
       return
     }
