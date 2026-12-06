@@ -26,6 +26,7 @@
     @Binding var isPushed: Bool
 
     @Environment(\.modelContext) private var context
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Query(sort: \OneList.order) private var lists: [OneList]
     @Query private var tasks: [OneTask]
 
@@ -176,7 +177,7 @@
         Button("Cancel", role: .cancel) {}
         Button("Save") {
           guard !list.isDeleted else { return }
-          withAnimation(.snappy) {
+          withAnimation(reduceMotion ? nil : .snappy) {
             _ = ListActions.rename(list, to: renameText, in: context, ledger: ledger)
           }
         }
@@ -196,14 +197,14 @@
     private func reorderSmart(_ newVisible: [SmartList]) {
       var l = layout
       l.reorderVisible(newVisible)
-      withAnimation(.snappy) { smartOrder = l.orderString }
+      withAnimation(reduceMotion ? nil : .snappy) { smartOrder = l.orderString }
     }
 
     /// Pinned lists have no order of their own: they show in My Lists order, so moving a pill moves the list among the
     /// pinned ones in My Lists too (unpinned lists keep their places).
     private func reorderPinned(_ newPinned: [OneList], orderedLists: [OneList]) {
       let full = PillOrder.merge(visible: newPinned, into: orderedLists)
-      withAnimation(.snappy) {
+      withAnimation(reduceMotion ? nil : .snappy) {
         ListActions.reorder(full, in: context)
         listsReordered = true
       }
@@ -212,7 +213,7 @@
     private func hide(_ smart: SmartList) {
       var l = layout
       l.hidden.insert(smart)
-      withAnimation(.snappy) { smartHidden = l.hiddenString }
+      withAnimation(reduceMotion ? nil : .snappy) { smartHidden = l.hiddenString }
     }
 
     private func startRename(_ list: OneList) {
@@ -221,7 +222,7 @@
     }
 
     private func togglePinned(_ list: OneList) {
-      withAnimation(.snappy) { ListActions.togglePinned(list, in: context) }
+      withAnimation(reduceMotion ? nil : .snappy) { ListActions.togglePinned(list, in: context) }
     }
 
     // MARK: My Lists
@@ -345,7 +346,7 @@
       let moved = ordered.remove(at: from)
       guard let to = ordered.firstIndex(where: { $0 === target }) else { return }
       ordered.insert(moved, at: to)
-      withAnimation(.snappy) {
+      withAnimation(reduceMotion ? nil : .snappy) {
         ListActions.reorder(ordered, in: context)
         listsReordered = true
       }
@@ -436,6 +437,7 @@
     @State private var dropTarget: String?
     @State private var liftTick = 0
     @State private var reorderTick = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
       if !smarts.isEmpty || !pinned.isEmpty {
@@ -577,7 +579,7 @@
           guard let dragged = items.first else { return false }
           return drop(dragged)
         } isTargeted: { targeted in
-          withAnimation(.snappy(duration: 0.15)) {
+          withAnimation(reduceMotion ? nil : .snappy(duration: 0.15)) {
             if targeted { dropTarget = token } else if dropTarget == token { dropTarget = nil }
           }
         }

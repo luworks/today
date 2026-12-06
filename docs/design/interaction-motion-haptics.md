@@ -101,7 +101,7 @@
 
 第一批迁移让两个真实调用方开始复用同一个定义。先收拢最小的语义公共层，逐步移除重复的 View 级触发。原生分页与自定义滚轮各用适合自己的物理和识别方式。
 
-首批由 [`InteractionFeedback`](../../ios/Sources/TodayDesignSystem/InteractionFeedback.swift) 统一日期选中、过齿和翻周落位反馈，PillStyle 使用选择定义。Today 的周条已改用 Calendar → Month 的折叠周条，与 Month 共用原生分页。
+首批由 [`InteractionFeedback`](../../ios/Sources/TodayDesignSystem/InteractionFeedback.swift) 与 [`DetentThrottle`](../../ios/Sources/TodayCore/DetentThrottle.swift) 统一全 App 的选择、过齿（50 ms 去抖合并）、抬起、落位与提交回执语义：`PressScale` 改为纯视觉按压反馈以消除与分段器/确认动作的双重触感；`QuickTimeGrid` 仅在用户主动点选改档时触发选择触感；月/周条、Week 空槽、`DayRibbon`、`TimelineHoldDrag`、Reminders 胶囊重排、Timer、Stopwatch、Drawer 与 Activity 撤销均收敛到同一套语义；`MonthFold` 与各功能页补齐 Reduce Motion、拖移中断收敛及 44 pt 命中区。 Today 的周条已改用 Calendar → Month 的折叠周条，与 Month 共用原生分页。
 
 ## 到 10 分的路径
 

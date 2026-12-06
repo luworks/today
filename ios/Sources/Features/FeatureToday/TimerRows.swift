@@ -62,8 +62,10 @@
   /// Tap opens the Timer tab; swipe right to left (or long-press) for Pause/Resume and Stop. Nothing when no timer runs.
   package struct TodayTimerRows: View {
     @Environment(PlannerPresentation.self) private var presentation
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let controller: any TimerService
     var open: () -> Void
+    @State private var actionTicks = 0
 
     package init(controller: any TimerService, open: @escaping () -> Void) {
       self.controller = controller
@@ -84,9 +86,13 @@
         .listRowSeparator(.hidden)
         .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-          RowAction.timerStop { withAnimation(.snappy) { controller.cancel(timer.id) } }
+          RowAction.timerStop {
+            actionTicks += 1
+            withAnimation(reduceMotion ? nil : .snappy) { controller.cancel(timer.id) }
+          }
           if !ringing {
             RowAction.timerPause(timer.isPaused) {
+              actionTicks += 1
               if timer.isPaused { controller.resume(timer.id) } else { controller.pause(timer.id) }
             }
           }
@@ -94,6 +100,7 @@
         .contextMenu {
           if !ringing {
             Button {
+              actionTicks += 1
               timer.isPaused ? controller.resume(timer.id) : controller.pause(timer.id)
             } label: {
               Label(
@@ -102,11 +109,13 @@
             }
           }
           Button(role: .destructive) {
-            withAnimation(.snappy) { controller.cancel(timer.id) }
+            actionTicks += 1
+            withAnimation(reduceMotion ? nil : .snappy) { controller.cancel(timer.id) }
           } label: {
             Label("Stop", systemImage: "stop.fill")
           }
         }
+        .sensoryFeedback(InteractionFeedback.settle, trigger: actionTicks)
         .accessibilityAddTraits(.isButton)
         .accessibilityHint("Opens the Timer tab")
         .accessibilityIdentifier("todayTimerRow")
@@ -116,7 +125,10 @@
           Text(TimerList.moreLabel(split.more))
             .font(.subheadline)
             .foregroundStyle(Color.accentColor)
-            .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+            .frame(
+              maxWidth: .infinity, minHeight: ButtonConfiguration.minimumHitSize,
+              alignment: .leading
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

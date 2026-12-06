@@ -39,7 +39,7 @@
         .frame(width: size, height: size)
         .contentShape(Circle())
       }
-      .buttonStyle(.plain)
+      .buttonStyle(PressScale())
     }
 
     private var symbol: String {
