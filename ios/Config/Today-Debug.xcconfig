@@ -9,6 +9,7 @@ ENABLE_PREVIEWS = YES
 GENERATE_INFOPLIST_FILE = YES
 INFOPLIST_FILE = OneInfo.plist
 INFOPLIST_KEY_CFBundleDisplayName = Today
+INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO
 INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = Today shows your Apple Calendar events next to your tasks, and can add events you create there.
 INFOPLIST_KEY_NSHealthShareUsageDescription = Today shows the Apple Health numbers you choose, such as steps, sleep and weight. It only reads them, and they stay on your iPhone.
 INFOPLIST_KEY_NSHealthUpdateUsageDescription = Debug builds only: seeds sample Health data for testing.

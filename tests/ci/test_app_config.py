@@ -46,6 +46,9 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertTrue(release.get('INFOPLIST_KEY_' + key), 'Missing required permission purpose string')
 
+    def test_release_app_declares_exempt_encryption_so_testflight_skips_compliance(self):
+        self.assertEqual(settings('Today-Release').get('INFOPLIST_KEY_ITSAppUsesNonExemptEncryption'), 'NO')
+
     def test_release_app_cannot_write_health_data(self):
         source = (IOS / 'Sources/TodayPlatform/HealthKitSource.swift').read_text()
         write_sets = re.findall(r'\brequestAuthorization\s*\(\s*toShare:\s*([^,]+),', source)
