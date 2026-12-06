@@ -392,7 +392,7 @@
       let key = Key(
         localeID: locale.identifier, calendarID: calendar.identifier,
         timeZoneID: calendar.timeZone.identifier)
-      return store.withLock { state in
+      return store.withLockUnchecked { state in
         if let existing = state.cache[key] {
           return body(existing)
         }

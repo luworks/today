@@ -118,7 +118,7 @@ final class SpeedOptimizationTests: XCTestCase {
   // MARK: AgentHistory O(1) shortID consistency across Codable round-trip
 
   func testAgentHistoryShortIDPersistsAcrossRoundTrip() throws {
-    var history = AgentHistory()
+    var history = AgentHistory(now: date(2026, 12, 5, 10, 0, calendar: utcCalendar))
     let id1 = history.shortID(for: "task:alpha", prefix: "t")
     let id2 = history.shortID(for: "task:beta", prefix: "t")
     XCTAssertEqual(id1, "t1")
@@ -217,17 +217,18 @@ final class SpeedOptimizationTests: XCTestCase {
     let url = dir.appendingPathComponent("focus-v1.json")
     let cal = utcCalendar
     let day = date(2026, 12, 5, 10, 0, calendar: cal)
-    let store = TodayFocusStore(url: url)
-    let identity = FocusIdentity.localTask("task-ref-1")
+    let store = try TodayFocusStore(location: .file(url))
+    let identity = FocusIdentity(
+      provider: "today.local", account: "local-store", calendar: "reminder", item: "task-ref-1")
     try store.set(
-      identity: identity, state: .settled, on: day, calendar: cal,
-      localReference: "task-ref-1", title: "Buy milk", now: day)
+      state: .settled, for: identity, now: day, localReference: "task-ref-1", on: day,
+      calendar: cal)
 
     XCTAssertEqual(store.records(forLocalReference: "task-ref-1").count, 1)
     XCTAssertEqual(store.activeSettledIdentities(on: day, calendar: cal), [identity])
     XCTAssertEqual(store.activeRecords(on: day, calendar: cal).count, 1)
 
-    let reopened = TodayFocusStore(url: url)
+    let reopened = try TodayFocusStore(location: .file(url))
     XCTAssertEqual(reopened.activeSettledIdentities(on: day, calendar: cal), [identity])
   }
 }

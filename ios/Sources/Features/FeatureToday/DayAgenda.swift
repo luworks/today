@@ -351,14 +351,14 @@
     /// Capture only occurrences actually loaded for the viewed date. No claim of daily background coverage.
     private func observePlans(calendar cal: Calendar) {
       let local = events.filter { $0.externalID == nil || !calendar.usesSystemEventSnapshots }
-      var observations: [ActivityCenter.PlanObservation] = []
+      var observations: [PlanObservation] = []
       func append(
         _ title: String, _ kind: String, _ ref: String?, _ start: Date,
         _ end: Date? = nil, _ allDay: Bool = false
       ) {
         guard let ref else { return }
         observations.append(
-          ActivityCenter.PlanObservation(
+          PlanObservation(
             title: title, kind: kind, reference: Ledger.comparisonKey(ref),
             start: start, end: end, allDay: allDay))
       }

@@ -1357,12 +1357,16 @@
             title: t.title))
       }
       let alarmSpecs = alarms.map(\.spec)
+      let fixedLocalSnapshots = localSnapshots
+      let fixedTaskSnapshots = taskSnapshots
       let (resolved, buckets) = await Task.detached(priority: .userInitiated) {
         var refs: [AgendaEntryRef] = []
         var items: [MonthAgendaItem] = []
-        refs.reserveCapacity(systemSnapshots.count + taskSnapshots.count + localSnapshots.count)
-        items.reserveCapacity(systemSnapshots.count + taskSnapshots.count + localSnapshots.count)
-        for e in localSnapshots {
+        refs.reserveCapacity(
+          systemSnapshots.count + fixedTaskSnapshots.count + fixedLocalSnapshots.count)
+        items.reserveCapacity(
+          systemSnapshots.count + fixedTaskSnapshots.count + fixedLocalSnapshots.count)
+        for e in fixedLocalSnapshots {
           for start in OccurrenceTimes.starts(
             start: e.start, duration: e.duration, rule: e.rule, overrides: e.overrides,
             in: interval, calendar: c)
@@ -1378,7 +1382,7 @@
           items.append(
             MonthAgendaItem(start: s.start, end: s.end, isAllDay: s.isAllDay, title: s.title))
         }
-        for t in taskSnapshots {
+        for t in fixedTaskSnapshots {
           refs.append(.task(index: t.index, start: t.start, end: t.end))
           items.append(
             MonthAgendaItem(start: t.start, end: t.end, isAllDay: false, title: t.title))
@@ -2775,6 +2779,35 @@
     }
   }
 
+  /// Sendable value fingerprint of a `CalEntry` for Swift 6 `nonisolated Equatable` checks.
+  private struct DayEntryKey: Sendable, Equatable {
+    let id: String
+    let title: String
+    let location: String
+    let start: Date
+    let end: Date
+    let isAllDay: Bool
+    let color: Color
+    let calendarTitle: String
+    let repeats: Bool
+    let isTask: Bool
+    let isAlarm: Bool
+
+    init(_ entry: CalEntry) {
+      id = entry.id
+      title = entry.title
+      location = entry.location
+      start = entry.start
+      end = entry.end
+      isAllDay = entry.isAllDay
+      color = entry.color
+      calendarTitle = entry.calendarTitle
+      repeats = entry.repeats
+      isTask = entry.isTask
+      isAlarm = entry.isAlarm
+    }
+  }
+
   /// One day of the Week grid: hour lines, events as blocks (staggered where they overlap), reminders and alarm rings
   /// as one-line chips at their time, the now line, and a long-press on empty space that places a new event.
   private struct DayColumn: View, Equatable {
@@ -2787,6 +2820,7 @@
     /// Days from today: 0 is today.
     let fromToday: Int
     let dayEntries: [CalEntry]
+    let entryKeys: [DayEntryKey]
     let hourHeight: CGFloat
     let axis: CalendarGapLayout
     let expandedGaps: Set<CalendarGapLayout.Interval>
@@ -2799,6 +2833,30 @@
     /// The start minute of the new event being placed by a long-press.
     @State private var draft: Int?
 
+    init(
+      calendar: any CalendarService, cal: Calendar, day: Date, fromToday: Int,
+      dayEntries: [CalEntry], hourHeight: CGFloat, axis: CalendarGapLayout,
+      expandedGaps: Set<CalendarGapLayout.Interval>, dimsPast: Bool, colorScheme: ColorScheme,
+      pendingDelete: Binding<CalEntry?>, open: @escaping (CalEntry) -> Void,
+      edit: @escaping (CalEntry) -> Void, create: @escaping (Date, Date) -> Void
+    ) {
+      self.calendar = calendar
+      self.cal = cal
+      self.day = day
+      self.fromToday = fromToday
+      self.dayEntries = dayEntries
+      self.entryKeys = dayEntries.map(DayEntryKey.init)
+      self.hourHeight = hourHeight
+      self.axis = axis
+      self.expandedGaps = expandedGaps
+      self.dimsPast = dimsPast
+      self.colorScheme = colorScheme
+      _pendingDelete = pendingDelete
+      self.open = open
+      self.edit = edit
+      self.create = create
+    }
+
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
       lhs.day == rhs.day && lhs.fromToday == rhs.fromToday && lhs.hourHeight == rhs.hourHeight
         && lhs.dimsPast == rhs.dimsPast && lhs.colorScheme == rhs.colorScheme
@@ -2806,23 +2864,7 @@
         && lhs.axis.height == rhs.axis.height && lhs.axis.gaps == rhs.axis.gaps
         && lhs.cal.identifier == rhs.cal.identifier && lhs.cal.timeZone == rhs.cal.timeZone
         && lhs.cal.firstWeekday == rhs.cal.firstWeekday
-        && Self.entriesEqual(lhs.dayEntries, rhs.dayEntries)
-    }
-
-    private nonisolated static func entriesEqual(_ a: [CalEntry], _ b: [CalEntry]) -> Bool {
-      guard a.count == b.count else { return false }
-      for i in a.indices {
-        let lhs = a[i]
-        let rhs = b[i]
-        if lhs.id != rhs.id || lhs.title != rhs.title || lhs.location != rhs.location
-          || lhs.start != rhs.start || lhs.end != rhs.end || lhs.isAllDay != rhs.isAllDay
-          || lhs.color != rhs.color || lhs.calendarTitle != rhs.calendarTitle
-          || lhs.repeats != rhs.repeats || lhs.isTask != rhs.isTask || lhs.isAlarm != rhs.isAlarm
-        {
-          return false
-        }
-      }
-      return true
+        && lhs.entryKeys == rhs.entryKeys
     }
 
     var body: some View {
