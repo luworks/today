@@ -2,6 +2,7 @@
   import One
   import SwiftUI
   import TodayCore
+  import TodayDesignSystem
   import TodayPlatform
   import UIKit
 
@@ -58,7 +59,7 @@
               set: { if composer.quick != nil { composer.quick = $0 } }),
             runtime: runtime
           )
-          .transition(.move(edge: .bottom).combined(with: .opacity))
+          .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
         }
         HStack(alignment: .bottom, spacing: 8) {
           // Keep draft/conversation state mounted, but remove the hidden UIKit editor from AX.
@@ -89,7 +90,7 @@
               Image(systemName: voice.state == .listening ? "stop.circle.fill" : "mic.fill")
                 .font(voice.state == .listening ? .system(size: 28) : .body)
                 .foregroundStyle(voice.state == .listening ? Color.red : Color.secondary)
-                .symbolEffect(.pulse, isActive: voice.state == .listening)
+                .symbolEffect(.pulse, isActive: voice.state == .listening && !reduceMotion)
                 .frame(width: 44, height: 44)
             }
             .accessibilityLabel(voice.state == .listening ? "Stop dictation" : "Dictate")
@@ -120,7 +121,7 @@
         var next = current
         let changed = next.read(text, now: now(), calendar: runtime.calendar)
         if changed {
-          withAnimation(.snappy) { composer.quick = next }
+          withAnimation(reduceMotion ? nil : .snappy) { composer.quick = next }
         } else if next != current {
           composer.quick = next
         }
@@ -138,7 +139,7 @@
         ForEach(Array(AskQuickKind.allCases.enumerated()), id: \.element) { index, kind in
           let selected = composer.quick?.kind == kind
           Button {
-            withAnimation(.snappy) {
+            withAnimation(reduceMotion ? nil : .snappy) {
               if selected {
                 composer.quick = nil
               } else {
@@ -161,7 +162,10 @@
                 in: Capsule()
               )
               .overlay(
-                Capsule().strokeBorder(selected ? Color.accentColor : .clear, lineWidth: 1.5))
+                Capsule().strokeBorder(selected ? Color.accentColor : .clear, lineWidth: 1.5)
+              )
+              .frame(minHeight: ButtonConfiguration.minimumHitSize)
+              .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
           .accessibilityAddTraits(selected ? .isSelected : [])

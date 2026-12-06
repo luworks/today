@@ -124,6 +124,7 @@
   /// Mounted only when `section == .alarms`, so World Clock / Stopwatch / Timer load zero SwiftData alarm/task/event queries.
   private struct AlarmsSectionView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
     @Environment(\.modelContext) private var context
@@ -171,6 +172,9 @@
             AlarmRow(alarm: alarm, state: center.state(of: alarm), alarms: center) {
               onEdit(alarm)
             }
+            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+              RowAction.delete { delete(alarm) }
+            }
             .contextMenu {
               Button {
                 onEdit(alarm)
@@ -184,7 +188,6 @@
               }
             }
           }
-          .onDelete { offsets in offsets.map { alarms[$0] }.forEach(delete) }
         }
 
         if !ringingItems.isEmpty {
@@ -224,7 +227,7 @@
           Text("Set your alarms in Today").font(.headline)
           Spacer()
           Button {
-            withAnimation(.snappy) { showsIntro = false }
+            withAnimation(reduceMotion ? nil : .snappy) { showsIntro = false }
           } label: {
             Image(systemName: "xmark")
               .font(.footnote.weight(.semibold))
@@ -241,7 +244,7 @@
         introLine("bubble.left", "Or tell the chat: “wake me at 7”.")
         Divider()
         Button {
-          withAnimation(.snappy) { showsImportHelp.toggle() }
+          withAnimation(reduceMotion ? nil : .snappy) { showsImportHelp.toggle() }
         } label: {
           HStack {
             Text("Bring alarms over from Clock (optional)")
@@ -268,7 +271,7 @@
           .font(.subheadline.weight(.semibold))
           .accessibilityIdentifier("alarms.intro.shortcuts")
         }
-        Button("Got It") { withAnimation(.snappy) { showsIntro = false } }
+        Button("Got It") { withAnimation(reduceMotion ? nil : .snappy) { showsIntro = false } }
           .font(.subheadline.weight(.semibold))
           .frame(maxWidth: .infinity, alignment: .trailing)
           .accessibilityIdentifier("alarms.intro.done")
@@ -397,13 +400,13 @@
           done.insert(item.id)
         }
         AlarmImport.remove(done, defaults)
-        withAnimation(.snappy) { staged = AlarmImport.staged(defaults) }
+        withAnimation(reduceMotion ? nil : .snappy) { staged = AlarmImport.staged(defaults) }
       }
     }
 
     private func skipImport() {
       AlarmImport.save([], defaults)
-      withAnimation(.snappy) { staged = [] }
+      withAnimation(reduceMotion ? nil : .snappy) { staged = [] }
     }
 
     // MARK: Next alarm

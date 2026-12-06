@@ -200,6 +200,7 @@
     let onOpen: (ChatThread) -> Void
 
     @Environment(\.modelContext) private var context
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(UndoToast.self) private var toast: UndoToast?
     @Query(sort: \ChatThread.updatedAt, order: .reverse) private var threads: [ChatThread]
     @State private var snapshot = ThreadSnapshot()
@@ -258,7 +259,7 @@
             }
           } header: {
             Button {
-              withAnimation(.snappy) { showArchived.toggle() }
+              withAnimation(reduceMotion ? nil : .snappy) { showArchived.toggle() }
             } label: {
               HStack(spacing: 6) {
                 sectionHeader("Archived (\(displayed.archived.count))")
@@ -364,10 +365,10 @@
     }
 
     private func setArchived(_ thread: ChatThread, _ archived: Bool) {
-      withAnimation { thread.archived = archived }
+      withAnimation(reduceMotion ? nil : .default) { thread.archived = archived }
       try? context.save()
       toast?.show(archived ? "Archived “\(thread.title)”" : "Unarchived “\(thread.title)”") {
-        withAnimation { thread.archived = !archived }
+        withAnimation(reduceMotion ? nil : .default) { thread.archived = !archived }
         try? context.save()
       }
     }
@@ -375,10 +376,10 @@
     private func delete(_ thread: ChatThread) {
       if renaming === thread { renaming = nil }
       let backup = thread.copy()
-      withAnimation { context.delete(thread) }
+      withAnimation(reduceMotion ? nil : .default) { context.delete(thread) }
       try? context.save()
       toast?.show("Deleted “\(backup.title)”") {
-        withAnimation { context.insert(backup) }
+        withAnimation(reduceMotion ? nil : .default) { context.insert(backup) }
         try? context.save()
       }
     }
@@ -412,8 +413,10 @@
           .font(.body)
           .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
           .multilineTextAlignment(.leading)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.vertical, 10)
+          .frame(
+            maxWidth: .infinity, minHeight: ButtonConfiguration.minimumHitSize, alignment: .leading
+          )
+          .padding(.vertical, 6)
           .contentShape(Rectangle())
       }
       .buttonStyle(.plain)

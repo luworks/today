@@ -468,8 +468,8 @@
         if let attention {
           attention.swipeButtons(delete: deleteAlarm)
         } else {
-          Button("Delete", systemImage: "trash", role: .destructive) { deleteAlarm() }
-          Button("Edit", systemImage: "pencil") { open(alarm) }.tint(.orange)
+          RowAction.delete { deleteAlarm() }
+          RowAction.info { open(alarm) }
         }
       }
       .accessibilityIdentifier("today.alarm.row")

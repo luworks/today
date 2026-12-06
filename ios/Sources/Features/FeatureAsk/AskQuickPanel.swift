@@ -9,6 +9,7 @@
     @Binding var draft: AskQuickDraft
     let runtime: PlannerRuntime
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var picking = false
 
     private var now: Date { runtime.now() }
@@ -52,7 +53,7 @@
       let titleText = title(now: currentNow)
       let detailText = detail(now: currentNow)
       return Button {
-        withAnimation(.snappy) { picking.toggle() }
+        withAnimation(reduceMotion ? nil : .snappy) { picking.toggle() }
       } label: {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
           Text(titleText).font(.headline.monospacedDigit())
@@ -79,7 +80,9 @@
         presets: draft.kind == .alarm ? AskQuickDraft.alarmPresets : nil,
         nudges: draft.kind == .alarm ? AskQuickDraft.alarmNudges : QuickTime.nudges
       ) { date in
-        withAnimation(.snappy) { draft.set(date, now: now, calendar: calendar, clearAllDay: true) }
+        withAnimation(reduceMotion ? nil : .snappy) {
+          draft.set(date, now: now, calendar: calendar, clearAllDay: true)
+        }
       }
     }
 
