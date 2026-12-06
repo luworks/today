@@ -13,14 +13,15 @@
 
   /// Left drawer, like the ChatGPT / Claude iOS apps: most of the screen, with the page peeking out
   /// on the right, the list of past conversations with the AI (newest first, grouped by day), Search
-  /// at the top, and New chat and Settings at the bottom. Clock (Alarms · World Clock · Timer) opens
-  /// from here as a sheet; Day, Week, Month, Year and Reminders are on the page's top row.
+  /// at the top, and New chat and Settings at the bottom. Reminders and Clock (Alarms · World Clock
+  /// · Timer, as a sheet) open from here; Day, Week, Month and Year are on the page's top row.
   struct Sidebar: View {
     let drawer: DrawerModel
     let width: CGFloat
     var onNewChat: () -> Void
     var onOpen: (ChatThread) -> Void
     var onSearch: () -> Void
+    var onReminders: () -> Void
     var onClock: () -> Void
     var onSettings: () -> Void
     /// Opens Activity (the ledger of changes) over the sidebar, like Settings.
@@ -34,6 +35,9 @@
     var body: some View {
       VStack(alignment: .leading, spacing: 0) {
         header
+        SidebarRow(icon: "checklist", title: "Reminders", action: onReminders)
+          .accessibilityIdentifier("sidebar.reminders")
+          .modifier(DrawerDrag(model: drawer, width: width))
         SidebarRow(
           icon: "clock", title: "Clock", subtitle: "Alarms · World Clock · Timer", action: onClock
         )
