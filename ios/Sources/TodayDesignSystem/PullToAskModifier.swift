@@ -26,12 +26,41 @@
     static let amber = Color.orange.mix(with: .yellow, by: 0.45)
   }
 
+  /// Isolated state for pull-to-ask so starting/ending normal scrolls triggers zero view invalidations
+  /// when outside the top overscroll band, and active pulls only re-render the lightweight overlay.
+  @MainActor
+  @Observable
+  private final class PullToAskSession {
+    private(set) var pullDistance: CGFloat = 0
+    private(set) var isArmed = false
+    private(set) var armHaptics = 0
+    @ObservationIgnored var isTracking = false
+    @ObservationIgnored private var machine = PullToAsk()
+
+    var progress: CGFloat { min(1, pullDistance / PullToAsk.threshold) }
+    var glow: CGFloat {
+      let p = progress
+      return p * p * (3 - 2 * p)
+    }
+    var orbScale: CGFloat { 0.55 + 0.45 * progress }
+
+    func update(pullDistance: CGFloat, isTracking: Bool, open: PullToAskAction?) {
+      self.isTracking = isTracking
+      let events = machine.update(pullDistance: pullDistance, isTracking: isTracking)
+      if self.pullDistance != machine.pull { self.pullDistance = machine.pull }
+      if self.isArmed != machine.isArmed { self.isArmed = machine.isArmed }
+      for event in events {
+        switch event {
+        case .armed: armHaptics += 1
+        case .open: open?()
+        }
+      }
+    }
+  }
+
   private struct PullToAskModifier: ViewModifier {
     @Environment(\.pullToAsk) private var action
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var pull = PullToAsk()
-    @State private var isTracking = false
-    @State private var armHaptics = 0
+    @State private var session = PullToAskSession()
 
     func body(content: Content) -> some View {
       Group {
@@ -41,31 +70,34 @@
           content
             .onScrollPhaseChange { _, phase in
               let tracking = phase == .tracking || phase == .interacting
-              if tracking != isTracking {
-                isTracking = tracking
-                apply(pull.update(pullDistance: pull.pull, isTracking: tracking))
+              if tracking != session.isTracking {
+                session.update(
+                  pullDistance: session.pullDistance, isTracking: tracking, open: action)
               }
             }
             .onScrollGeometryChange(for: CGFloat.self) { geometry in
               max(0, -(geometry.contentOffset.y + geometry.contentInsets.top))
             } action: { _, overscroll in
-              apply(pull.update(pullDistance: overscroll, isTracking: isTracking))
+              session.update(
+                pullDistance: overscroll, isTracking: session.isTracking, open: action)
             }
             .overlay(alignment: .top) {
-              if pull.pull > 0 { indicator }
+              PullToAskOverlay(session: session)
             }
-            .sensoryFeedback(InteractionFeedback.arm, trigger: armHaptics)
         }
       }
     }
+  }
 
-    private func apply(_ events: [PullToAsk.Event]) {
-      for event in events {
-        switch event {
-        case .armed: armHaptics += 1
-        case .open: action?()
-        }
+  private struct PullToAskOverlay: View {
+    let session: PullToAskSession
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+      Group {
+        if session.pullDistance > 0 { indicator }
       }
+      .sensoryFeedback(InteractionFeedback.arm, trigger: session.armHaptics)
     }
 
     private var indicator: some View {
@@ -77,19 +109,19 @@
           center: .top, startRadiusFraction: 0, endRadiusFraction: 0.55
         )
         .frame(height: 180)
-        .opacity(Double(pull.glow))
+        .opacity(Double(session.glow))
 
         VStack(spacing: 6) {
           orb
-          Text(pull.isArmed ? "Release, I'm here" : "Pull to ask AI")
+          Text(session.isArmed ? "Release, I'm here" : "Pull to ask AI")
             .font(.footnote.weight(.medium))
-            .foregroundStyle(pull.isArmed ? Color.primary : Color.secondary)
+            .foregroundStyle(session.isArmed ? Color.primary : Color.secondary)
             .contentTransition(.opacity)
-            .animation(.easeOut(duration: 0.2), value: pull.isArmed)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: session.isArmed)
         }
         .padding(.top, 10)
-        .offset(y: reduceMotion ? 0 : min(20, pull.pull * 0.25))
-        .opacity(pull.pull >= 8 ? Double(pull.progress) : 0)
+        .offset(y: reduceMotion ? 0 : min(20, session.pullDistance * 0.25))
+        .opacity(session.pullDistance >= 8 ? Double(session.progress) : 0)
       }
       .allowsHitTesting(false)
       .accessibilityHidden(true)
@@ -112,9 +144,9 @@
               colors: [PullToAskPalette.amber, PullToAskPalette.ember],
               startPoint: .top, endPoint: .bottom)
           )
-          .symbolEffect(.breathe, isActive: pull.isArmed && !reduceMotion)
+          .symbolEffect(.breathe, isActive: session.isArmed && !reduceMotion)
       }
-      .scaleEffect(reduceMotion ? 1 : pull.orbScale)
+      .scaleEffect(reduceMotion ? 1 : session.orbScale)
     }
   }
 

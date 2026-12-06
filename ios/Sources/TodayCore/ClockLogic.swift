@@ -1,4 +1,37 @@
 import Foundation
+import os
+
+private enum WorldClockShortDateCache {
+  private struct Key: Hashable, Sendable {
+    let zoneID: String
+    let localeID: String
+  }
+
+  private struct Cache: @unchecked Sendable {
+    var formatters: [Key: DateFormatter] = [:]
+  }
+
+  private static let store = OSAllocatedUnfairLock(initialState: Cache())
+
+  static func format(zone: TimeZone, at date: Date, locale: Locale) -> String {
+    let key = Key(zoneID: zone.identifier, localeID: locale.identifier)
+    return store.withLock { state in
+      let formatter: DateFormatter
+      if let cached = state.formatters[key] {
+        formatter = cached
+      } else {
+        if state.formatters.count >= 32 { state.formatters.removeAll(keepingCapacity: true) }
+        let created = DateFormatter()
+        created.locale = locale
+        created.timeZone = zone
+        created.setLocalizedDateFormatFromTemplate("EEEMMMd")
+        state.formatters[key] = created
+        formatter = created
+      }
+      return formatter.string(from: date)
+    }
+  }
+}
 
 /// The four parts of the Clock tab, like the tabs of Apple's Clock app. Shown as a small switcher at the top of the tab.
 public enum ClockSection: String, CaseIterable, Identifiable {
@@ -65,14 +98,10 @@ public enum WorldClock {
 
   /// The city's calendar day minus the local calendar day (-1, 0 or 1).
   public static func dayDifference(zone: TimeZone, local: TimeZone, at now: Date) -> Int {
+    let epoch = Int(now.timeIntervalSince1970.rounded(.down))
     func dayNumber(in tz: TimeZone) -> Int {
-      var cal = Calendar(identifier: .gregorian)
-      cal.timeZone = tz
-      let c = cal.dateComponents([.year, .month, .day], from: now)
-      var utc = Calendar(identifier: .gregorian)
-      utc.timeZone = TimeZone(identifier: "UTC")!
-      let midnight = utc.date(from: DateComponents(year: c.year, month: c.month, day: c.day)) ?? now
-      return Int((midnight.timeIntervalSince1970 / 86_400).rounded())
+      let localSeconds = epoch + tz.secondsFromGMT(for: now)
+      return localSeconds >= 0 ? localSeconds / 86_400 : (localSeconds - 86_399) / 86_400
     }
     return dayNumber(in: zone) - dayNumber(in: local)
   }
@@ -310,11 +339,7 @@ extension WorldClock {
 
   /// "Sat, Oct 18" on the city's calendar.
   public static func dateText(zone: TimeZone, at date: Date, locale: Locale = .current) -> String {
-    let f = DateFormatter()
-    f.locale = locale
-    f.timeZone = zone
-    f.setLocalizedDateFormatFromTemplate("EEEMMMd")
-    return f.string(from: date)
+    WorldClockShortDateCache.format(zone: zone, at: date, locale: locale)
   }
 
   /// The saved cities without the home zone: home is always shown first, on its own.

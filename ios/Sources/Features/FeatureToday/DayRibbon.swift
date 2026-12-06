@@ -24,7 +24,6 @@
 
     static let height: CGFloat = 38
 
-    @Environment(\.colorScheme) private var colorScheme
     @GestureState private var touching = false
     @State private var axis: Axis?
     @State private var scrubDate: Date?
@@ -35,23 +34,16 @@
     private enum Axis { case horizontal, ignored }
 
     var body: some View {
-      let visibleRange = viewport.range
       GeometryReader { geometry in
         let frame = geometry.frame(in: .global)
         DayRibbonTrack(marks: marks, range: range, calendar: calendar, now: now)
           .equatable()
           .overlay {
-            if let visibleRange {
-              Canvas { context, size in
-                drawViewport(visibleRange, in: &context, width: size.width)
-              }
-              .allowsHitTesting(false)
-              .accessibilityHidden(true)
-            }
+            DayRibbonViewportOverlay(viewport: viewport, range: range)
           }
           .contentShape(Rectangle())
           .highPriorityGesture(
-            DragGesture(minimumDistance: 8, coordinateSpace: .global)
+            DragGesture(minimumDistance: 4, coordinateSpace: .global)
               .updating($touching) { _, state, _ in state = true }
               .onChanged { changed($0, frame: frame) }
               .onEnded { _ in finish() }
@@ -66,43 +58,21 @@
           }
       }
       .frame(height: Self.height)
-      .accessibilityElement()
-      .accessibilityLabel("Day overview")
-      .accessibilityValue(spokenValue(visibleRange))
-      .accessibilityAdjustableAction { direction in
-        let from = visibleRange?.start ?? range.start
-        let step: TimeInterval = direction == .increment ? 3600 : -3600
-        _ = pick(from.addingTimeInterval(step), true)
-      }
-      .accessibilityIdentifier("today.ribbon")
+      .modifier(
+        DayRibbonAccessibility(
+          viewport: viewport, range: range, markCount: marks.count, label: label, pick: pick)
+      )
       .drawerSwipeExcluded()
       .overlay(alignment: .topTrailing) {
-        if let now, range.contains(now), visibleRange?.contains(now) != true, axis == nil {
-          Button {
+        if let now, range.contains(now), axis == nil {
+          DayRibbonNowChip(now: now, viewport: viewport) {
             showNow()
             settles += 1
-          } label: {
-            Text("Now")
-              .font(.system(size: 11, weight: .semibold))
-              .foregroundStyle(.white)
-              .padding(.horizontal, 8)
-              .padding(.vertical, 2)
-              .background(Capsule().fill(Color.red))
-              .contentShape(Rectangle().inset(by: -10))
           }
-          .buttonStyle(.plain)
-          .offset(y: -8)
-          .accessibilityIdentifier("today.ribbon.now")
-          .accessibilityLabel("Show now")
         }
       }
       .sensoryFeedback(InteractionFeedback.detent, trigger: detents)
       .sensoryFeedback(InteractionFeedback.settle, trigger: settles)
-    }
-
-    private func spokenValue(_ viewport: DateInterval?) -> String {
-      guard let viewport else { return "\(marks.count) items" }
-      return "Showing \(label(viewport.start)) to \(label(viewport.end))"
     }
 
     private func date(at x: CGFloat, width: CGFloat) -> Date {
@@ -134,17 +104,81 @@
       scrubDate = nil
       axis = nil
     }
+  }
 
-    private func drawViewport(
-      _ viewport: DateInterval, in context: inout GraphicsContext, width: CGFloat
-    ) {
-      let left = max(0, ribbonX(viewport.start, in: range, width: width))
-      let right = min(width, ribbonX(viewport.end, in: range, width: width))
-      let frame = CGRect(x: min(left, width - 12), y: 3, width: max(right - left, 12), height: 23)
-      let box = Path(roundedRect: frame, cornerRadius: 9)
-      context.fill(
-        box, with: .color(Color.accentColor.opacity(colorScheme == .dark ? 0.22 : 0.14)))
-      context.stroke(box, with: .color(Color.accentColor.opacity(0.9)), lineWidth: 1.5)
+  /// Observes `viewport.range` in isolation so timeline scrolling never re-evaluates `DayRibbon.body`
+  /// or its static track.
+  private struct DayRibbonViewportOverlay: View {
+    let viewport: TimelineViewport
+    let range: DateInterval
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+      if let visibleRange = viewport.range {
+        Canvas { context, size in
+          let width = size.width
+          let left = max(0, ribbonX(visibleRange.start, in: range, width: width))
+          let right = min(width, ribbonX(visibleRange.end, in: range, width: width))
+          let frame = CGRect(
+            x: min(left, width - 12), y: 3, width: max(right - left, 12), height: 23)
+          let box = Path(roundedRect: frame, cornerRadius: 9)
+          context.fill(
+            box, with: .color(Color.accentColor.opacity(colorScheme == .dark ? 0.22 : 0.14)))
+          context.stroke(box, with: .color(Color.accentColor.opacity(0.9)), lineWidth: 1.5)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+      }
+    }
+  }
+
+  /// Observes `viewport.range` in isolation so showing/hiding the Now chip never invalidates `DayRibbon.body`.
+  private struct DayRibbonNowChip: View {
+    let now: Date
+    let viewport: TimelineViewport
+    let action: () -> Void
+
+    var body: some View {
+      if viewport.range?.contains(now) != true {
+        Button(action: action) {
+          Text("Now")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(Color.red))
+            .contentShape(Rectangle().inset(by: -10))
+        }
+        .buttonStyle(.plain)
+        .offset(y: -8)
+        .accessibilityIdentifier("today.ribbon.now")
+        .accessibilityLabel("Show now")
+      }
+    }
+  }
+
+  private struct DayRibbonAccessibility: ViewModifier {
+    let viewport: TimelineViewport
+    let range: DateInterval
+    let markCount: Int
+    let label: (Date) -> String
+    let pick: (Date, Bool) -> Bool
+
+    func body(content: Content) -> some View {
+      let visibleRange = viewport.range
+      content
+        .accessibilityElement()
+        .accessibilityLabel("Day overview")
+        .accessibilityValue(
+          visibleRange.map { "Showing \(label($0.start)) to \(label($0.end))" }
+            ?? "\(markCount) items"
+        )
+        .accessibilityAdjustableAction { direction in
+          let from = visibleRange?.start ?? range.start
+          let step: TimeInterval = direction == .increment ? 3600 : -3600
+          _ = pick(from.addingTimeInterval(step), true)
+        }
+        .accessibilityIdentifier("today.ribbon")
     }
   }
 

@@ -28,6 +28,33 @@ final class WorldClockTests: XCTestCase {
     XCTAssertEqual(m, 30)
   }
 
+  func testDayDifferenceAcrossMidnightsOffsetsAndPreEpoch() {
+    let la = tz("America/Los_Angeles")
+    let tokyo = tz("Asia/Tokyo")
+    let kolkata = tz("Asia/Kolkata")
+    // 2026-10-17 20:00 UTC -> LA is Oct 17 13:00, Tokyo is Oct 18 05:00, Kolkata is Oct 18 01:30.
+    let eveningUTC = Date(timeIntervalSince1970: 1_792_267_200)
+    XCTAssertEqual(WorldClock.dayDifference(zone: tokyo, local: la, at: eveningUTC), 1)
+    XCTAssertEqual(WorldClock.dayDifference(zone: la, local: tokyo, at: eveningUTC), -1)
+    XCTAssertEqual(WorldClock.dayDifference(zone: kolkata, local: la, at: eveningUTC), 1)
+    XCTAssertEqual(WorldClock.dayDifference(zone: la, local: la, at: eveningUTC), 0)
+    // Pre-1970 negative timestamp: 1969-12-31 23:00 UTC -> LA is Dec 31 15:00, Tokyo is Jan 1 08:00.
+    let preEpoch = Date(timeIntervalSince1970: -3600)
+    XCTAssertEqual(WorldClock.dayDifference(zone: tokyo, local: la, at: preEpoch), 1)
+    XCTAssertEqual(WorldClock.dayDifference(zone: la, local: tokyo, at: preEpoch), -1)
+  }
+
+  func testDateTextMatchesZoneAndLocale() {
+    let en = Locale(identifier: "en_US")
+    let la = WorldClock.dateText(zone: tz("America/Los_Angeles"), at: noonUTC, locale: en)
+    let tokyo = WorldClock.dateText(zone: tz("Asia/Tokyo"), at: noonUTC, locale: en)
+    XCTAssertTrue(la.contains("Oct 17"), "LA date should be Oct 17, got \(la)")
+    XCTAssertTrue(tokyo.contains("Oct 17"), "Tokyo date should be Oct 17, got \(tokyo)")
+    let lateUTC = Date(timeIntervalSince1970: 1_792_267_200)
+    XCTAssertTrue(
+      WorldClock.dateText(zone: tz("Asia/Tokyo"), at: lateUTC, locale: en).contains("Oct 18"))
+  }
+
   func testSavedList() {
     var list = WorldClock.adding("Europe/London", to: [])
     list = WorldClock.adding("Asia/Tokyo", to: list)

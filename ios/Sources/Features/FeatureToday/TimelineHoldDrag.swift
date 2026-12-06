@@ -471,8 +471,8 @@
     @Environment(PlannerPresentation.self) private var presentation
 
     var body: some View {
-      GeometryReader { geometry in
-        if let session = model.session, let target = model.target {
+      if let session = model.session, let target = model.target {
+        GeometryReader { geometry in
           let origin = geometry.frame(in: .global).origin
           session.row
             .environment(\.agendaDragTime, target)
