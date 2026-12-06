@@ -36,10 +36,16 @@ public enum ReminderSuggest {
     let key: (String) -> String = {
       $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
-    let open = Set(past.filter(\.isOpen).map { key($0.title) })
-    let nowHour =
-      Double(cal.component(.hour, from: now)) + Double(cal.component(.minute, from: now)) / 60
-    let nowWeekday = cal.component(.weekday, from: now)
+    var open = Set<String>()
+    var counts: [String: Int] = [:]
+    for p in past {
+      let k = key(p.title)
+      counts[k, default: 0] += 1
+      if p.isOpen { open.insert(k) }
+    }
+    let nowComps = cal.dateComponents([.hour, .minute, .weekday], from: now)
+    let nowHour = Double(nowComps.hour ?? 0) + Double(nowComps.minute ?? 0) / 60
+    let nowWeekday = nowComps.weekday ?? 0
 
     var score: [String: Double] = [:]
     var title: [String: String] = [:]
@@ -47,17 +53,18 @@ public enum ReminderSuggest {
     // The most recent 2000 are plenty to learn habits from and keep this instant on large libraries.
     for p in past.sorted(by: { $0.createdAt > $1.createdAt }).prefix(2000) {
       let k = key(p.title)
-      guard !k.isEmpty, !open.contains(k) else { continue }
+      guard !k.isEmpty, !open.contains(k), (counts[k] ?? 0) >= 2 else { continue }
       let ageDays = max(0, now.timeIntervalSince(p.createdAt) / 86_400)
       let recency = exp(-ageDays / 30)  // a month-old habit counts about a third
-      let h =
-        Double(cal.component(.hour, from: p.createdAt)) + Double(
-          cal.component(.minute, from: p.createdAt)) / 60
+      let created = cal.dateComponents([.hour, .minute, .weekday], from: p.createdAt)
+      let h = Double(created.hour ?? 0) + Double(created.minute ?? 0) / 60
       let gap = min(abs(h - nowHour), 24 - abs(h - nowHour))
       let timeOfDay = exp(-gap * gap / 8)  // within ~2 hours of now counts most
-      let sameWeekday = cal.component(.weekday, from: p.createdAt) == nowWeekday ? 1.5 : 1
+      let sameWeekday = created.weekday == nowWeekday ? 1.5 : 1
       score[k, default: 0] += recency * (0.3 + timeOfDay) * sameWeekday
-      title[k] = title[k] ?? p.title.trimmingCharacters(in: .whitespacesAndNewlines)
+      if title[k] == nil {
+        title[k] = p.title.trimmingCharacters(in: .whitespacesAndNewlines)
+      }
       if let due = p.due {
         let c = cal.dateComponents([.hour, .minute], from: due)
         if c.hour != 0 || c.minute != 0 {
@@ -66,8 +73,8 @@ public enum ReminderSuggest {
       }
     }
     // A one-off is not a habit: suggest only what you added at least twice.
-    let counts = Dictionary(past.map { (key($0.title), 1) }, uniquingKeysWith: +)
-    return score.filter { (counts[$0.key] ?? 0) >= 2 }
+    return
+      score
       .sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }
       .prefix(limit)
       .map { k, _ in

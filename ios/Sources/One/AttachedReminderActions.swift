@@ -117,7 +117,9 @@
       _ task: OneTask, before: TaskSnapshot, after: TaskSnapshot, context: ModelContext,
       reminders: any ReminderService, ledger: Ledger, actor: LedgerActor, channel: LedgerChannel
     ) throws -> Receipt {
-      try persist(task, from: before, to: after, context: context, reminders: reminders)
+      try persist(
+        task, from: before, to: after, context: context, reminders: reminders,
+        alreadyVerified: true)
       let entry = ledger.record(
         before.title == after.title ? .redated : .edited, task: task, title: after.title,
         before: before.title == after.title
@@ -127,10 +129,6 @@
         beforeDate: before.due, afterDate: after.due, actor: actor, channel: channel,
         approval: actor == .you ? .userMade : .asked, context: context)
       return Receipt {
-        guard !task.isDeleted, task.modelContext === context,
-          Ledger.snapshot(of: task) == after,
-          try persistedMatches(task, expected: after, context: context)
-        else { throw Failure.changed }
         try persist(task, from: after, to: before, context: context, reminders: reminders)
         ledger.recordUndo(of: entry, task: task, channel: channel, context: context)
       }
@@ -141,9 +139,11 @@
       context: ModelContext
     ) throws -> Bool {
       let reader = ModelContext(context.container)
-      let saved = try reader.fetch(FetchDescriptor<OneTask>()).first {
-        $0.persistentModelID == task.persistentModelID
-      }
+      let targetID = task.persistentModelID
+      var descriptor = FetchDescriptor<OneTask>(
+        predicate: #Predicate { $0.persistentModelID == targetID })
+      descriptor.fetchLimit = 1
+      let saved = try reader.fetch(descriptor).first
       return saved.map { Ledger.snapshot(of: $0) == expected } ?? false
     }
 
@@ -151,10 +151,21 @@
       _ task: OneTask, from before: TaskSnapshot, to after: TaskSnapshot,
       context: ModelContext, reminders: any ReminderService
     ) throws {
-      guard !task.isDeleted, task.modelContext === context,
-        Ledger.snapshot(of: task) == before,
-        try persistedMatches(task, expected: before, context: context)
-      else { throw Failure.changed }
+      try persist(
+        task, from: before, to: after, context: context, reminders: reminders,
+        alreadyVerified: false)
+    }
+
+    private static func persist(
+      _ task: OneTask, from before: TaskSnapshot, to after: TaskSnapshot,
+      context: ModelContext, reminders: any ReminderService, alreadyVerified: Bool
+    ) throws {
+      if !alreadyVerified {
+        guard !task.isDeleted, task.modelContext === context,
+          Ledger.snapshot(of: task) == before,
+          try persistedMatches(task, expected: before, context: context)
+        else { throw Failure.changed }
+      }
       let accepted = try reminders.commitEdit(task, draft: after, expected: before)
       task.title = after.title
       task.due = after.due

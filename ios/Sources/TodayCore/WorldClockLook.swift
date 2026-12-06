@@ -1,4 +1,35 @@
 import Foundation
+import os
+
+private enum WorldClockDateFormatterCache {
+  private struct Key: Hashable, Sendable {
+    let zoneID: String
+    let localeID: String
+  }
+
+  private struct Cache: @unchecked Sendable {
+    var formatters: [Key: DateFormatter] = [:]
+  }
+
+  private static let store = OSAllocatedUnfairLock(initialState: Cache())
+
+  static func longDate(zone: TimeZone, at date: Date, locale: Locale) -> String {
+    let key = Key(zoneID: zone.identifier, localeID: locale.identifier)
+    let raw = store.withLock { state in
+      let formatter: DateFormatter
+      if let cached = state.formatters[key] {
+        formatter = cached
+      } else {
+        if state.formatters.count >= 32 { state.formatters.removeAll(keepingCapacity: true) }
+        let created = WorldClock.longDateFormatter(zone: zone, locale: locale)
+        state.formatters[key] = created
+        formatter = created
+      }
+      return formatter.string(from: date)
+    }
+    return raw.uppercased(with: locale)
+  }
+}
 
 /// The look of World Clock as plain numbers (no SwiftUI), so it can be tested: the card colors by local time of day,
 /// the "+2" and "SATURDAY, OCTOBER 17" texts, the sentence under the graph and the waves behind it.
@@ -105,7 +136,7 @@ extension WorldClock {
 
   /// "SATURDAY, OCTOBER 17" on the city's calendar, in the reader's language.
   public static func longDate(zone: TimeZone, at date: Date, locale: Locale = .current) -> String {
-    longDateFormatter(zone: zone, locale: locale).string(from: date).uppercased(with: locale)
+    WorldClockDateFormatterCache.longDate(zone: zone, at: date, locale: locale)
   }
 
   static func longDateFormatter(zone: TimeZone, locale: Locale) -> DateFormatter {
@@ -182,11 +213,11 @@ extension WorldClock {
       }
     }
     let sigma = smoothingMinutes * 60 / step
+    let radius = pad
+    let kernel = (-radius...radius).map { exp(-Double($0 * $0) / (2 * sigma * sigma)) }
+    let total = kernel.reduce(0, +)
     func smooth(_ values: [Double]) -> [Double] {
-      let radius = pad
-      let kernel = (-radius...radius).map { exp(-Double($0 * $0) / (2 * sigma * sigma)) }
-      let total = kernel.reduce(0, +)
-      return (0..<samples).map { i in
+      (0..<samples).map { i in
         var acc = 0.0
         for k in -radius...radius { acc += values[i + pad + k] * kernel[k + radius] }
         return acc / total

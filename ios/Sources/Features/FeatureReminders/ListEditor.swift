@@ -1,10 +1,10 @@
 #if os(iOS)
-  import TodayDesignSystem
   import One
-  import TodayCore
-  import TodayPlatform
-  import SwiftUI
   import SwiftData
+  import SwiftUI
+  import TodayCore
+  import TodayDesignSystem
+  import TodayPlatform
 
   /// "1 reminder", "5 reminders".
   func reminderCountText(_ n: Int) -> String { n == 1 ? "1 reminder" : "\(n) reminders" }
@@ -132,17 +132,14 @@
       _symbol = State(initialValue: list?.symbol ?? "list.bullet")
     }
 
-    private static let colorNames = [
-      "Red", "Orange", "Yellow", "Green", "Mint", "Sky blue", "Blue", "Indigo", "Purple", "Pink",
-      "Brown", "Gray",
-    ]
-
     private var color: Color { ReminderPalette.color(colorIndex) }
     private var trimmed: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var problem: String? { ListActions.nameProblem(name, existing: lists, excluding: list) }
-    private var canSave: Bool { problem == nil }
 
     package var body: some View {
+      let trimmedName = trimmed
+      let nameProblem = problem
+      let canSaveNow = nameProblem == nil
       NavigationStack {
         ScrollView {
           VStack(spacing: 20) {
@@ -176,8 +173,8 @@
                     .accessibilityLabel("Clear name")
                   }
                 }
-              if !trimmed.isEmpty, let problem {
-                Text(problem)
+              if !trimmedName.isEmpty, let nameProblem {
+                Text(nameProblem)
                   .font(.footnote)
                   .foregroundStyle(.red)
                   .frame(maxWidth: .infinity, alignment: .leading)
@@ -186,69 +183,9 @@
               }
             }
 
-            LazyVGrid(
-              columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6), spacing: 14
-            ) {
-              ForEach(ReminderPalette.colors.indices, id: \.self) { i in
-                Button {
-                  colorIndex = i
-                } label: {
-                  Circle()
-                    .fill(ReminderPalette.colors[i])
-                    .frame(width: 40, height: 40)
-                    .overlay {
-                      if i == colorIndex {
-                        Circle().strokeBorder(Color(.systemGray3), lineWidth: 3).padding(-5)
-                      }
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(
-                  i < Self.colorNames.count ? Self.colorNames[i] : "Color \(i + 1)"
-                )
-                .accessibilityAddTraits(i == colorIndex ? .isSelected : [])
-              }
-            }
-            .padding(16)
-            .background(
-              Color(.secondarySystemGroupedBackground),
-              in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            ListColorGrid(selectedIndex: colorIndex) { colorIndex = $0 }.equatable()
 
-            LazyVGrid(
-              columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 7), spacing: 10
-            ) {
-              ForEach(ReminderPalette.symbols, id: \.self) { s in
-                Button {
-                  symbol = s
-                } label: {
-                  Circle()
-                    .fill(Color(.systemGray5))
-                    .frame(width: 38, height: 38)
-                    .overlay {
-                      Image(systemName: s)
-                        .font(.system(size: 17, weight: .medium))
-                        .foregroundStyle(Color(.label).opacity(0.75))
-                    }
-                    .overlay {
-                      if s == symbol {
-                        Circle().strokeBorder(Color(.systemGray3), lineWidth: 3).padding(-4)
-                      }
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(
-                  s.replacingOccurrences(of: ".fill", with: "").replacingOccurrences(
-                    of: ".", with: " ")
-                )
-                .accessibilityAddTraits(s == symbol ? .isSelected : [])
-              }
-            }
-            .padding(16)
-            .background(
-              Color(.secondarySystemGroupedBackground),
-              in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            ListSymbolGrid(selectedSymbol: symbol) { symbol = $0 }.equatable()
 
             if let list {
               Button(role: .destructive) {
@@ -273,7 +210,7 @@
         .toolbar {
           ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
           ToolbarItem(placement: .confirmationAction) {
-            Button("Done", action: save).fontWeight(.semibold).disabled(!canSave)
+            Button("Done", action: save).fontWeight(.semibold).disabled(!canSaveNow)
           }
         }
         .onAppear { if list == nil { nameFocused = true } }
@@ -297,6 +234,99 @@
         return
       }
       dismiss()
+    }
+  }
+
+  private struct ListColorGrid: View, Equatable {
+    let selectedIndex: Int
+    let onSelect: (Int) -> Void
+
+    private static let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 6)
+    private static let colorNames = [
+      "Red", "Orange", "Yellow", "Green", "Mint", "Sky blue", "Blue", "Indigo", "Purple", "Pink",
+      "Brown", "Gray",
+    ]
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+      lhs.selectedIndex == rhs.selectedIndex
+    }
+
+    var body: some View {
+      LazyVGrid(columns: Self.columns, spacing: 14) {
+        ForEach(ReminderPalette.colors.indices, id: \.self) { i in
+          Button {
+            onSelect(i)
+          } label: {
+            Circle()
+              .fill(ReminderPalette.colors[i])
+              .frame(width: 40, height: 40)
+              .overlay {
+                if i == selectedIndex {
+                  Circle().strokeBorder(Color(.systemGray3), lineWidth: 3).padding(-5)
+                }
+              }
+              .frame(maxWidth: .infinity)
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel(i < Self.colorNames.count ? Self.colorNames[i] : "Color \(i + 1)")
+          .accessibilityAddTraits(i == selectedIndex ? .isSelected : [])
+        }
+      }
+      .padding(16)
+      .background(
+        Color(.secondarySystemGroupedBackground),
+        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+  }
+
+  private struct ListSymbolGrid: View, Equatable {
+    let selectedSymbol: String
+    let onSelect: (String) -> Void
+
+    private static let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 7)
+    private static let symbolLabels: [String: String] = Dictionary(
+      uniqueKeysWithValues: ReminderPalette.symbols.map { symbol in
+        (
+          symbol,
+          symbol.replacingOccurrences(of: ".fill", with: "").replacingOccurrences(
+            of: ".", with: " ")
+        )
+      })
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+      lhs.selectedSymbol == rhs.selectedSymbol
+    }
+
+    var body: some View {
+      LazyVGrid(columns: Self.columns, spacing: 10) {
+        ForEach(ReminderPalette.symbols, id: \.self) { s in
+          Button {
+            onSelect(s)
+          } label: {
+            Circle()
+              .fill(Color(.systemGray5))
+              .frame(width: 38, height: 38)
+              .overlay {
+                Image(systemName: s)
+                  .font(.system(size: 17, weight: .medium))
+                  .foregroundStyle(Color(.label).opacity(0.75))
+              }
+              .overlay {
+                if s == selectedSymbol {
+                  Circle().strokeBorder(Color(.systemGray3), lineWidth: 3).padding(-4)
+                }
+              }
+              .frame(maxWidth: .infinity)
+          }
+          .buttonStyle(.plain)
+          .accessibilityLabel(Self.symbolLabels[s] ?? s)
+          .accessibilityAddTraits(s == selectedSymbol ? .isSelected : [])
+        }
+      }
+      .padding(16)
+      .background(
+        Color(.secondarySystemGroupedBackground),
+        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
   }
 

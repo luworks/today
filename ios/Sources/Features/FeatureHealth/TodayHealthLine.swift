@@ -1,8 +1,8 @@
 #if os(iOS)
-  import TodayCore
-  import TodayPlatform
-  import TodayDesignSystem
   import SwiftUI
+  import TodayCore
+  import TodayDesignSystem
+  import TodayPlatform
 
   /// A presentation facade over the assembly-owned Health model. No separate values or query cache.
   @MainActor
@@ -12,19 +12,24 @@
 
     public init(model: HealthModel) { self.model = model }
 
-    package var line: String? {
-      HealthLine.text(
-        selection: model.selection, series: model.series, now: model.runtime.now(),
-        calendar: model.runtime.calendar, units: model.units, locale: model.runtime.locale)
-    }
+    package var line: String? { model.currentSummaryLine() }
 
-    package func load() async { await model.loadSummary() }
+    package func load(force: Bool = true) async { await model.loadSummary(force: force) }
+  }
+
+  private struct SummaryLoadTrigger: Equatable {
+    let enabled: Bool
+    let isToday: Bool
+    let active: Bool
+    let foregroundTick: Int
   }
 
   package struct TodayHealthSummary: View {
     @Environment(HealthLineModel.self) private var health
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(SettingsKey.healthSummary) private var enabled = true
+    @State private var foregroundTick = 0
+    @State private var lastHandledForegroundTick = 0
     let isToday: Bool
 
     package init(isToday: Bool) { self.isToday = isToday }
@@ -35,9 +40,20 @@
           TodayHealthLine(line: line)
         }
       }
-      .task(id: [enabled, isToday, scenePhase == .active]) {
+      .onChange(of: scenePhase) { oldPhase, newPhase in
+        if oldPhase != .active, newPhase == .active {
+          foregroundTick += 1
+        }
+      }
+      .task(
+        id: SummaryLoadTrigger(
+          enabled: enabled, isToday: isToday, active: scenePhase == .active,
+          foregroundTick: foregroundTick)
+      ) {
         guard enabled, isToday, scenePhase == .active else { return }
-        await health.load()
+        let isForegroundRefresh = foregroundTick != lastHandledForegroundTick
+        lastHandledForegroundTick = foregroundTick
+        await health.load(force: isForegroundRefresh)
       }
     }
   }

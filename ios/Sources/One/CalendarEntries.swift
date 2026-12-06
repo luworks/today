@@ -1,10 +1,10 @@
 #if os(iOS)
+  import SwiftData
+  import SwiftUI
   import TodayCore
-  import TodayShared
   import TodayData
   import TodayPlatform
-  import SwiftUI
-  import SwiftData
+  import TodayShared
 
   /// One thing on the Calendar tab, whatever it came from: a system event (Apple Calendar, Google, …), an event
   /// Today created itself, or a task planned for a time. The views draw these; they never care where they came from.
@@ -103,8 +103,8 @@
       for e in events {
         if e.externalID != nil, sync.usesSystemEventSnapshots { continue }
         if let id = e.externalID { mirrors.insert(id) }
-        if sync.isHidden(externalID: e.externalID) { continue }
-        let mirror = sync.calendar(forExternalID: e.externalID)
+        let mirror = e.externalID != nil ? sync.calendar(forExternalID: e.externalID) : nil
+        if let mirror, sync.hiddenCalendarIDs.contains(mirror.id) { continue }
         for start in e.occurrences(in: interval, calendar: calendar) {
           let end =
             forYearMarks
@@ -166,15 +166,32 @@
 
     /// The entries on one day, in Apple's order: all-day first, then by start time.
     package static func on(_ day: Date, in entries: [CalEntry], calendar: Calendar) -> [CalEntry] {
-      entries
-        .filter { $0.overlaps(day, calendar: calendar) }
-        .sorted {
-          let a = $0.span(on: day, calendar: calendar)
-          let b = $1.span(on: day, calendar: calendar)
-          if a.allDay != b.allDay { return a.allDay }
-          if a.start != b.start { return a.start < b.start }
-          return $0.title < $1.title
+      guard let dayInterval = calendar.dateInterval(of: .day, for: day) else { return [] }
+      var decorated: [(entry: CalEntry, start: Date, allDay: Bool)] = []
+      decorated.reserveCapacity(entries.count)
+      for entry in entries {
+        let overlaps =
+          entry.start == entry.end
+          ? (entry.start >= dayInterval.start && entry.start < dayInterval.end)
+          : (entry.start < dayInterval.end && entry.end > dayInterval.start)
+        guard overlaps else { continue }
+        let spanStart: Date
+        let spanAllDay: Bool
+        if entry.isAllDay {
+          spanStart = dayInterval.start
+          spanAllDay = true
+        } else {
+          spanStart = max(entry.start, dayInterval.start)
+          spanAllDay = entry.start <= dayInterval.start && entry.end >= dayInterval.end
         }
+        decorated.append((entry, spanStart, spanAllDay))
+      }
+      decorated.sort { a, b in
+        if a.allDay != b.allDay { return a.allDay }
+        if a.start != b.start { return a.start < b.start }
+        return a.entry.title < b.entry.title
+      }
+      return decorated.map(\.entry)
     }
   }
 

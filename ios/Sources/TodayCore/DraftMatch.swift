@@ -25,9 +25,29 @@ public enum DraftMatch {
   {
     let query = draft.trimmingCharacters(in: .whitespacesAndNewlines)
     guard query.count >= minimumLength, limit > 0 else { return [] }
+    let words = SearchMatch.words(for: query)
+    guard !words.isEmpty else { return [] }
+    if limit <= 5 {
+      var top: [(rank: (Int, Double, Int), id: Int)] = []
+      top.reserveCapacity(limit + 1)
+      for candidate in candidates {
+        guard !candidate.isDone, SearchMatch.matches(words: words, in: candidate.fields) else {
+          continue
+        }
+        let r = rank(candidate, now)
+        if top.count == limit, !(r < top[limit - 1].rank) { continue }
+        var insertAt = top.count
+        while insertAt > 0 && r < top[insertAt - 1].rank {
+          insertAt -= 1
+        }
+        top.insert((r, candidate.id), at: insertAt)
+        if top.count > limit { top.removeLast() }
+      }
+      return top.map(\.id)
+    }
     return
       candidates
-      .filter { !$0.isDone && SearchMatch.matches(query, in: $0.fields) }
+      .filter { !$0.isDone && SearchMatch.matches(words: words, in: $0.fields) }
       .sorted { rank($0, now) < rank($1, now) }
       .prefix(limit)
       .map(\.id)

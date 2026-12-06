@@ -1,10 +1,10 @@
 #if os(iOS)
   import One
+  import SwiftUI
   import TodayCore
   import TodayData
-  import TodayPlatform
   import TodayDesignSystem
-  import SwiftUI
+  import TodayPlatform
 
   /// Activity, from the sidebar: what changed, newest first, grouped by day. Each row: time · who · what, before → after,
   /// and Undo where Today can put it back. Filter chips: All / AI / You / Agents, and a search field. Read-only apart from Undo.
@@ -15,9 +15,17 @@
   /// returns to the same place.
   @MainActor
   package struct ActivityView: View {
+    private struct DaySection: Identifiable {
+      let day: Date
+      let title: String
+      let items: [LedgerItem]
+      var id: Date { day }
+    }
+
     @Environment(\.dismiss) private var dismiss
     @State private var filter: ActivityFilter = .all
     @State private var items: [LedgerItem] = []
+    @State private var sections: [DaySection] = []
     @State private var undone: Set<UUID> = []
     @State private var moreAfter: ActivityCursor?
     @State private var canLoadMore = false
@@ -26,9 +34,12 @@
     @State private var now = Date.distantPast
     @State private var search = ""
     @State private var found: [LedgerItem] = []
+    @State private var foundSections: [DaySection] = []
     @State private var foundAfter: ActivityCursor?
     @State private var canFindMore = false
     @State private var searched = ""
+    @State private var loadTask: Task<Void, Never>?
+    @State private var searchTask: Task<Void, Never>?
     @Environment(PlannerPresentation.self) private var presentation
 
     private let pageSize = 150
@@ -69,27 +80,45 @@
         .task { reload() }
         .onChange(of: filter) { reload(keepCount: false) }
         .task(id: search) {
-          guard searching else { return clearSearch() }
+          guard searching else {
+            searchTask?.cancel()
+            searchTask = nil
+            clearSearch()
+            return
+          }
           try? await Task.sleep(for: .milliseconds(200))
           guard !Task.isCancelled else { return }
           find()
         }
         .onReceive(NotificationCenter.default.publisher(for: activity.didChange, object: activity))
         { _ in reload() }
+        .onDisappear {
+          loadTask?.cancel()
+          loadTask = nil
+          searchTask?.cancel()
+          searchTask = nil
+        }
       }
     }
 
-    private func dayTitle(_ day: Date) -> String {
+    private func makeSections(_ list: [LedgerItem], now: Date) -> [DaySection] {
       let cal = presentation.calendar
-      if cal.isDate(day, inSameDayAs: now) { return "Today" }
-      if let yesterday = cal.date(byAdding: .day, value: -1, to: now),
-        cal.isDate(day, inSameDayAs: yesterday)
-      {
-        return "Yesterday"
+      let todayStart = cal.startOfDay(for: now)
+      let yesterdayStart = cal.date(byAdding: .day, value: -1, to: todayStart)
+      let dateStyle = Date.FormatStyle(
+        locale: presentation.locale, calendar: cal, timeZone: cal.timeZone
+      ).weekday(.abbreviated).month(.abbreviated).day()
+      return LedgerFormat.groupByDay(list, date: \.date, now: now, calendar: cal).map { group in
+        let title: String
+        if group.day == todayStart {
+          title = "Today"
+        } else if let yesterdayStart, group.day == yesterdayStart {
+          title = "Yesterday"
+        } else {
+          title = group.day.formatted(dateStyle)
+        }
+        return DaySection(day: group.day, title: title, items: group.items)
       }
-      return day.formatted(
-        Date.FormatStyle(locale: presentation.locale, calendar: cal, timeZone: cal.timeZone)
-          .weekday(.abbreviated).month(.abbreviated).day())
     }
 
     private var chips: some View {
@@ -110,7 +139,7 @@
           ))
       } else {
         List {
-          groups(items)
+          groups(sections)
           if canLoadMore {
             Button("Show more", action: loadMore)
               .frame(maxWidth: .infinity, minHeight: 44)
@@ -132,7 +161,7 @@
         }
       } else {
         List {
-          groups(found)
+          groups(foundSections)
           if canFindMore {
             Button("Show more", action: findMore)
               .frame(maxWidth: .infinity, minHeight: 44)
@@ -144,13 +173,10 @@
       }
     }
 
-    @ViewBuilder private func groups(_ items: [LedgerItem]) -> some View {
-      ForEach(
-        LedgerFormat.groupByDay(items, date: \.date, now: now, calendar: presentation.calendar),
-        id: \.day
-      ) { group in
+    @ViewBuilder private func groups(_ sections: [DaySection]) -> some View {
+      ForEach(sections) { section in
         Section {
-          ForEach(group.items) { item in
+          ForEach(section.items) { item in
             ActivityRow(item: item, undone: undone.contains(item.id)) {
               let failure = await undo(item)
               reload()
@@ -158,7 +184,7 @@
             }
           }
         } header: {
-          Text(dayTitle(group.day)).font(.footnote.weight(.semibold)).foregroundStyle(
+          Text(section.title).font(.footnote.weight(.semibold)).foregroundStyle(
             .secondary
           ).textCase(nil)
         }
@@ -214,17 +240,37 @@
         loaded = true
         return
       }
+      let q = query
       let want = keepCount ? max(pageSize, items.count) : pageSize
-      let page = (try? store.page(query, limit: want + 1)) ?? []
-      show(Array(page.prefix(want)), more: page.count > want, store: store, replacing: true)
+      loadTask?.cancel()
+      loadTask = Task { @MainActor in
+        let page = (try? await store.pageAsync(q, limit: want + 1)) ?? []
+        guard !Task.isCancelled else { return }
+        let slice = Array(page.prefix(want))
+        let fresh = slice.map { LedgerItem(event: $0) }
+        let undoneIDs =
+          (try? await store.undoneAsync(among: fresh.map { $0.id.uuidString })) ?? []
+        guard !Task.isCancelled else { return }
+        show(slice, fresh: fresh, undoneIDs: undoneIDs, more: page.count > want, replacing: true)
+      }
       if searching { find(keepCount: true) }
     }
 
     private func loadMore() {
       guard let store = activity.store, let after = moreAfter else { return }
-      let page = (try? store.page(query, after: after, limit: pageSize + 1)) ?? []
-      show(
-        Array(page.prefix(pageSize)), more: page.count > pageSize, store: store, replacing: false)
+      let q = query
+      let limit = pageSize
+      loadTask?.cancel()
+      loadTask = Task { @MainActor in
+        let page = (try? await store.pageAsync(q, after: after, limit: limit + 1)) ?? []
+        guard !Task.isCancelled else { return }
+        let slice = Array(page.prefix(limit))
+        let fresh = slice.map { LedgerItem(event: $0) }
+        let undoneIDs =
+          (try? await store.undoneAsync(among: fresh.map { $0.id.uuidString })) ?? []
+        guard !Task.isCancelled else { return }
+        show(slice, fresh: fresh, undoneIDs: undoneIDs, more: page.count > limit, replacing: false)
+      }
     }
 
     /// First page of matches for the search text (or as many as are shown, after Undo or a new change).
@@ -232,51 +278,107 @@
       guard let store = activity.store else { return }
       let q = query(text: search)
       let want = keepCount && searched == q.search ? max(pageSize, found.count) : pageSize
-      let page = (try? store.page(q, limit: want + 1)) ?? []
-      showFound(Array(page.prefix(want)), more: page.count > want, store: store, replacing: true)
-      searched = q.search ?? ""
+      searchTask?.cancel()
+      searchTask = Task { @MainActor in
+        let page = (try? await store.pageAsync(q, limit: want + 1)) ?? []
+        guard !Task.isCancelled else { return }
+        let slice = Array(page.prefix(want))
+        let fresh = slice.map { LedgerItem(event: $0) }
+        let undoneIDs =
+          (try? await store.undoneAsync(among: fresh.map { $0.id.uuidString })) ?? []
+        guard !Task.isCancelled else { return }
+        showFound(
+          slice, fresh: fresh, undoneIDs: undoneIDs, more: page.count > want, replacing: true)
+        searched = q.search ?? ""
+      }
     }
 
     private func findMore() {
       guard let store = activity.store, let after = foundAfter else { return }
-      let page = (try? store.page(query(text: search), after: after, limit: pageSize + 1)) ?? []
-      showFound(
-        Array(page.prefix(pageSize)), more: page.count > pageSize, store: store, replacing: false)
+      let q = query(text: search)
+      let limit = pageSize
+      searchTask?.cancel()
+      searchTask = Task { @MainActor in
+        let page = (try? await store.pageAsync(q, after: after, limit: limit + 1)) ?? []
+        guard !Task.isCancelled else { return }
+        let slice = Array(page.prefix(limit))
+        let fresh = slice.map { LedgerItem(event: $0) }
+        let undoneIDs =
+          (try? await store.undoneAsync(among: fresh.map { $0.id.uuidString })) ?? []
+        guard !Task.isCancelled else { return }
+        showFound(
+          slice, fresh: fresh, undoneIDs: undoneIDs, more: page.count > limit, replacing: false)
+      }
     }
 
     private func showFound(
-      _ events: [ActivityEvent], more: Bool, store: ActivityStore, replacing: Bool
+      _ events: [ActivityEvent], fresh: [LedgerItem], undoneIDs: Set<String>, more: Bool,
+      replacing: Bool
     ) {
-      now = presentation.now
-      let fresh = events.map { LedgerItem(event: $0) }
+      let instant = presentation.now
+      now = instant
       let all = replacing ? fresh : found + fresh
-      undone.formUnion(
-        ((try? store.undone(among: fresh.map { $0.id.uuidString })) ?? []).compactMap(
-          UUID.init(uuidString:)))
+      undone.formUnion(undoneIDs.compactMap(UUID.init(uuidString:)))
       foundAfter = ActivityCursor(after: events.last) ?? (replacing ? nil : foundAfter)
       canFindMore = more
       found = all
+      foundSections = makeSections(all, now: instant)
     }
 
     private func clearSearch() {
       found = []
+      foundSections = []
       foundAfter = nil
       canFindMore = false
       searched = ""
     }
 
-    private func show(_ events: [ActivityEvent], more: Bool, store: ActivityStore, replacing: Bool)
-    {
-      now = presentation.now
-      let fresh = events.map { LedgerItem(event: $0) }
+    private func show(
+      _ events: [ActivityEvent], fresh: [LedgerItem], undoneIDs: Set<String>, more: Bool,
+      replacing: Bool
+    ) {
+      let instant = presentation.now
+      now = instant
       let all = replacing ? fresh : items + fresh
-      undone = Set(
-        ((try? store.undone(among: all.map { $0.id.uuidString })) ?? []).compactMap(
-          UUID.init(uuidString:)))
+      let parsedUndone = undoneIDs.compactMap(UUID.init(uuidString:))
+      if replacing {
+        undone = Set(parsedUndone)
+      } else {
+        undone.formUnion(parsedUndone)
+      }
       moreAfter = ActivityCursor(after: events.last) ?? (replacing ? nil : moreAfter)
       canLoadMore = more
       loaded = true
-      withAnimation(.snappy) { items = all }
+      let grouped = makeSections(all, now: instant)
+      withAnimation(.snappy) {
+        items = all
+        sections = grouped
+      }
+    }
+  }
+
+  /// Cached short-time formatter on `@MainActor`, refreshed only when locale, calendar, or time zone changes.
+  @MainActor
+  private enum ActivityTimeFormat {
+    private static var key = ""
+    private static let formatter: DateFormatter = {
+      let formatter = DateFormatter()
+      formatter.dateStyle = .none
+      formatter.timeStyle = .short
+      return formatter
+    }()
+
+    static func string(from date: Date, presentation: PlannerPresentation) -> String {
+      let cal = presentation.calendar
+      let locale = presentation.locale
+      let nextKey = "\(locale.identifier)|\(cal.identifier)|\(cal.timeZone.identifier)"
+      if key != nextKey {
+        key = nextKey
+        formatter.locale = locale
+        formatter.calendar = cal
+        formatter.timeZone = cal.timeZone
+      }
+      return formatter.string(from: date)
     }
   }
 
@@ -350,11 +452,8 @@
     /// "09:41 · Today AI · Automatic".
     private var meta: String {
       var parts = [
-        item.date.formatted(
-          Date.FormatStyle(
-            locale: presentation.locale, calendar: presentation.calendar,
-            timeZone: presentation.calendar.timeZone
-          ).hour().minute()), actor.name,
+        ActivityTimeFormat.string(from: item.date, presentation: presentation),
+        actor.name,
       ]
       if let label = item.approvalValue.label { parts.append(label) }
       return parts.joined(separator: " · ")

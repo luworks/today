@@ -58,20 +58,20 @@
       actor: LedgerActor = .todayAI, channel: LedgerChannel = .ask,
       onCommitted: ((LedgerItem, AlarmChange) -> Void)? = nil
     ) async throws -> LedgerItem {
-      let matches = try context.fetch(FetchDescriptor<OneAlarm>()).filter {
-        $0.persistentModelID == id
-      }
-      guard matches.count == 1, let alarm = matches.first, !alarm.isDeleted,
+      let targetID = id
+      var descriptor = FetchDescriptor<OneAlarm>(
+        predicate: #Predicate { $0.persistentModelID == targetID })
+      descriptor.fetchLimit = 1
+      guard let alarm = try context.fetch(descriptor).first, !alarm.isDeleted,
         alarm.alarmKitID == systemID
       else { throw Failure.unavailable }
-      let reader = ModelContext(context.container)
-      let saved = try reader.fetch(FetchDescriptor<OneAlarm>()).filter {
-        $0.persistentModelID == id
+      guard alarm.activitySnapshot == before, alarm.createdAt == createdAt else {
+        throw Failure.changed
       }
-      guard saved.count == 1, let persisted = saved.first,
+      let reader = ModelContext(context.container)
+      guard let persisted = try reader.fetch(descriptor).first,
         persisted.alarmKitID == systemID, persisted.activitySnapshot == before,
-        persisted.createdAt == createdAt, alarm.activitySnapshot == before,
-        alarm.createdAt == createdAt
+        persisted.createdAt == createdAt
       else { throw Failure.changed }
 
       if case .delete = edit {

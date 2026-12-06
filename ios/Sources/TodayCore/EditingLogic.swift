@@ -25,7 +25,7 @@ public enum Editing {
   // MARK: Is it an edit?
 
   private static func has(_ text: String, _ pattern: String) -> Bool {
-    text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
+    RegexCache.containsMatch(pattern, in: text, caseInsensitive: true)
   }
 
   /// Questions are answered, not acted on (same test the composer uses).
@@ -61,18 +61,32 @@ public enum Editing {
   /// in the list is named by its words. Cancel / delete verbs count as an edit, move-like verbs only when the message also names an
   /// item, "it", a meeting or "everything". A clock time alone (no "to 4pm", no "the 3pm one") does not name an item.
   public static func looksLikeEdit(
-    _ text: String, items: [EditItem], now: Date = .now, calendar: Calendar = .current
+    _ text: String, items: () -> [EditItem], now: Date = .now, calendar: Calendar = .current
   ) -> Bool {
     if isQuestion(text) { return false }
+    var loaded: [EditItem]?
+    func resolvedItems() -> [EditItem] {
+      if let loaded { return loaded }
+      let value = items()
+      loaded = value
+      return value
+    }
     if Dialogue.startsNewItem(text),
-      matchingItems(text, in: items, now: now, calendar: calendar, includeTime: false).isEmpty
+      matchingItems(text, in: resolvedItems(), now: now, calendar: calendar, includeTime: false)
+        .isEmpty
     {
       return false
     }
     if has(text, deleteCue) { return true }
     guard has(text, moveCue) else { return false }
-    return !matchingItems(text, in: items, now: now, calendar: calendar).isEmpty
-      || usesPronoun(text) || mentionsEverything(text)
+    if usesPronoun(text) || mentionsEverything(text) { return true }
+    return !matchingItems(text, in: resolvedItems(), now: now, calendar: calendar).isEmpty
+  }
+
+  public static func looksLikeEdit(
+    _ text: String, items: [EditItem], now: Date = .now, calendar: Calendar = .current
+  ) -> Bool {
+    looksLikeEdit(text, items: { items }, now: now, calendar: calendar)
   }
 
   // MARK: Which item?
@@ -92,10 +106,17 @@ public enum Editing {
     ["sales", "销售"], ["quarterly", "季度"], ["rent", "租金"], ["haircut", "理发"], ["train", "火车", "高铁"],
     ["exam", "考试"],
   ]
+  private static let sortedConceptGroups: [[String]] = conceptGroups.map {
+    $0.sorted { $0.count > $1.count }
+  }
   /// Everyday words that appear in many titles say little about which item is meant; they weigh less than specific ones.
   private static let genericConcepts: Set<String> = [
     "call", "meeting", "review", "report", "email", "lunch", "dinner", "breakfast", "doctor",
   ]
+  private static let genericConceptUnits: Set<String> = Set(
+    conceptGroups.enumerated().filter { genericConcepts.contains($0.element[0]) }.map {
+      "c\($0.offset)"
+    })
 
   private static let englishStopWords: Set<String> = [
     "with", "the", "and", "for", "to", "my", "of", "in", "on", "at", "a", "an", "is", "it",
@@ -106,24 +127,24 @@ public enum Editing {
   private static func units(_ raw: String) -> Set<String> {
     var s = raw.lowercased()
     var out = Set<String>()
-    for (i, group) in conceptGroups.enumerated() {
-      for term in group.sorted(by: { $0.count > $1.count }) where s.contains(term) {
+    for (i, group) in sortedConceptGroups.enumerated() {
+      for term in group where s.contains(term) {
         out.insert("c\(i)")
         s = s.replacingOccurrences(of: term, with: " ")
       }
     }
-    if let re = try? NSRegularExpression(pattern: "[a-z0-9]{2,}") {
-      for m in re.matches(in: s, range: NSRange(s.startIndex..., in: s)) {
-        if let r = Range(m.range, in: s), !englishStopWords.contains(String(s[r])) {
-          out.insert("w" + s[r])
-        }
+    for m in RegexCache.matches("[a-z0-9]{2,}", in: s) {
+      if let r = Range(m.range, in: s), !englishStopWords.contains(String(s[r])) {
+        out.insert("w" + s[r])
       }
     }
-    let cjk = Array(s).filter {
-      $0.unicodeScalars.first.map { $0.value >= 0x4E00 && $0.value <= 0x9FFF } ?? false
-    }
-    if cjk.count >= 2 {
-      for i in 0..<(cjk.count - 1) { out.insert("g" + String(cjk[i...(i + 1)])) }
+    if !s.allSatisfy(\.isASCII) {
+      let cjk = Array(s).filter {
+        $0.unicodeScalars.first.map { $0.value >= 0x4E00 && $0.value <= 0x9FFF } ?? false
+      }
+      if cjk.count >= 2 {
+        for i in 0..<(cjk.count - 1) { out.insert("g" + String(cjk[i...(i + 1)])) }
+      }
     }
     return out
   }
@@ -139,11 +160,7 @@ public enum Editing {
     let ref =
       includeTime && timeNamesItem(text)
       ? referencedTime(in: text, now: now, calendar: calendar) : nil
-    let generic = Set(
-      conceptGroups.enumerated().filter { genericConcepts.contains($0.element[0]) }.map {
-        "c\($0.offset)"
-      })
-    func weight(_ unit: String) -> Int { generic.contains(unit) ? 1 : 2 }
+    func weight(_ unit: String) -> Int { genericConceptUnits.contains(unit) ? 1 : 2 }
     let hits = items.map { item -> (item: EditItem, matched: Set<String>) in
       var matched = units(item.title).intersection(t)
       if let ref, let s = item.start {
@@ -189,9 +206,9 @@ public enum Editing {
     hour: Int, minute: Int, day: Date?
   )? {
     var zone = text
-    if let r = text.range(
-      of: #"[改推挪调换约拖延][到成在至]|提前到|推迟到|安排[到在]|\bto\b|→|\binstead\b"#,
-      options: [.regularExpression, .caseInsensitive])
+    if let r = RegexCache.firstRange(
+      #"[改推挪调换约拖延][到成在至]|提前到|推迟到|安排[到在]|\bto\b|→|\binstead\b"#,
+      in: text, caseInsensitive: true)
     {
       zone = String(text[text.startIndex..<r.lowerBound])
     }
@@ -214,9 +231,7 @@ public enum Editing {
   static func postponeAmount(in text: String) -> Int? {
     let lower = text.lowercased()
     func first(_ pattern: String) -> [String?]? {
-      guard let re = try? NSRegularExpression(pattern: pattern),
-        let m = re.firstMatch(in: lower, range: NSRange(lower.startIndex..., in: lower))
-      else { return nil }
+      guard let m = RegexCache.firstMatch(pattern, in: lower) else { return nil }
       return (1..<m.numberOfRanges).map {
         Range(m.range(at: $0), in: lower).map { String(lower[$0]) }
       }
@@ -257,26 +272,25 @@ public enum Editing {
     let today = calendar.startOfDay(for: now)
     // Where it goes: the words after "to / 改到 / →". An item named by its clock time ("the 3pm one") has no other time in the sentence.
     var dest = text
-    if let r = text.range(
-      of: #"[改推挪调换约拖延][到成在至]|提前到|推迟到|安排[到在]|\bto\b|→|\binstead\b"#,
-      options: [.regularExpression, .caseInsensitive])
+    if let r = RegexCache.firstRange(
+      #"[改推挪调换约拖延][到成在至]|提前到|推迟到|安排[到在]|\bto\b|→|\binstead\b"#,
+      in: text, caseInsensitive: true)
     {
       dest = String(text[r.upperBound...])
       // "can we do three pm instead": the new time comes before "instead".
       if text[r].lowercased() == "instead" { dest = String(text[text.startIndex..<r.lowerBound]) }
-      if dest.range(
-        of:
-          #"^\s*(?:like\s+)?(?:\d{1,2}(?::\d{2})?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b(?!\s*(?:点|号|日|月|am|pm|a\.m|p\.m))"#,
-        options: [.regularExpression, .caseInsensitive]) != nil
+      if RegexCache.containsMatch(
+        #"^\s*(?:like\s+)?(?:\d{1,2}(?::\d{2})?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b(?!\s*(?:点|号|日|月|am|pm|a\.m|p\.m))"#,
+        in: dest, caseInsensitive: true)
       {
         dest = "at " + dest
       }
     } else if let ref = referencedTime(in: text, now: now, calendar: calendar), let s = item.start,
       calendar.dateComponents([.hour, .minute], from: s).hour == ref.hour
     {
-      dest = text.replacingOccurrences(
-        of: #"\d{1,2}(?::\d{2})?\s*(?:am|pm|点半?|点\d{0,2}分?)?|[零一二两三四五六七八九十]{1,3}点半?"#, with: " ",
-        options: [.regularExpression, .caseInsensitive])
+      dest = RegexCache.replacingMatches(
+        #"\d{1,2}(?::\d{2})?\s*(?:am|pm|点半?|点\d{0,2}分?)?|[零一二两三四五六七八九十]{1,3}点半?"#,
+        in: text, with: " ", caseInsensitive: true)
     }
     // Parse as of midnight so "move it to 8am" is not rolled to tomorrow.
     let parsed = CaptureParser.parse(dest, now: today, calendar: calendar)

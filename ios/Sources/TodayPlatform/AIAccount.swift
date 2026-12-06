@@ -2,6 +2,7 @@
   import Foundation
   import Observation
   import Security
+  import os
 
   public enum AIService {
     public static var endpoint: URL? {
@@ -24,16 +25,48 @@
         kSecAttrAccount as String: "bearer",
       ]
     }
-    public static var credentials: Session? {
+    private struct SessionCache: Sendable {
+      var loaded = false
+      var session: Session?
+      var generation: UInt64 = 0
+    }
+    private static let sessionCache = OSAllocatedUnfairLock(initialState: SessionCache())
+
+    private static func readKeychainSession() -> (cacheable: Bool, session: Session?) {
       var q = query
       q[kSecReturnData as String] = true
       q[kSecMatchLimit as String] = kSecMatchLimitOne
       var result: CFTypeRef?
-      guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess,
-        let data = result as? Data,
-        let session = try? JSONDecoder().decode(Session.self, from: data),
-        session.expires > Date.now.timeIntervalSince1970
-      else { return nil }
+      let status = SecItemCopyMatching(q as CFDictionary, &result)
+      if status == errSecItemNotFound { return (true, nil) }
+      guard status == errSecSuccess else { return (false, nil) }
+      guard let data = result as? Data,
+        let session = try? JSONDecoder().decode(Session.self, from: data)
+      else { return (true, nil) }
+      return (true, session)
+    }
+
+    public static var credentials: Session? {
+      let snapshot = sessionCache.withLock { $0 }
+      let session: Session?
+      if snapshot.loaded {
+        session = snapshot.session
+      } else {
+        let fetched = readKeychainSession()
+        if fetched.cacheable {
+          session = sessionCache.withLock { state in
+            if state.generation == snapshot.generation {
+              state.loaded = true
+              state.session = fetched.session
+              return fetched.session
+            }
+            return state.loaded ? state.session : fetched.session
+          }
+        } else {
+          session = nil
+        }
+      }
+      guard let session, session.expires > Date.now.timeIntervalSince1970 else { return nil }
       return session
     }
     public static var bearer: String? {
@@ -56,8 +89,20 @@
       } else if status != errSecSuccess {
         throw Failure.storage
       }
+      sessionCache.withLock { state in
+        state.loaded = true
+        state.session = session
+        state.generation &+= 1
+      }
     }
-    static func clear() { SecItemDelete(query as CFDictionary) }
+    static func clear() {
+      SecItemDelete(query as CFDictionary)
+      sessionCache.withLock { state in
+        state.loaded = true
+        state.session = nil
+        state.generation &+= 1
+      }
+    }
     public enum Failure: LocalizedError {
       case configuration, network, storage, server(String)
       public var errorDescription: String? {

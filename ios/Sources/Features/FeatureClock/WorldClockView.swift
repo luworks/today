@@ -22,11 +22,19 @@
     public private(set) var keys: [String]
     /// The overlap graph is open instead of the cards (not saved: World Clock opens on the cards).
     public var showsGraph = false
-    public let database: CityDatabase
+    public private(set) var database: CityDatabase
+    /// The starred first card: the city that stands for the device's time zone. Cached and updated when `database` changes.
+    public private(set) var home: CityRecord
+    /// The cities after home, in the user's order. Cached and updated only when `keys` or `database` changes.
+    public private(set) var others: [CityRecord]
+    package private(set) var isDatabaseLoaded: Bool
+
     private let defaults: UserDefaults
     private let homeZoneIdentifier: String
     /// An explicitly injected home city.
-    private var homeOverride: CityRecord?
+    private let homeOverride: CityRecord?
+    @ObservationIgnored private let citiesURL: URL?
+    @ObservationIgnored private var loadTask: Task<Void, Never>?
 
     public init(
       database: CityDatabase, defaults: UserDefaults,
@@ -34,23 +42,110 @@
       initialKeys: [String]? = nil
     ) {
       self.database = database
+      self.isDatabaseLoaded = true
+      self.citiesURL = nil
       self.defaults = defaults
       self.homeOverride = homeCity
       self.homeZoneIdentifier = homeZoneIdentifier
       let stored = initialKeys ?? defaults.stringArray(forKey: Self.defaultsKey)
-      keys = database.migrate(stored)
-      if initialKeys == nil, keys != (stored ?? []) { defaults.set(keys, forKey: Self.defaultsKey) }
-    }
-
-    /// The starred first card: the city that stands for the device's time zone.
-    public var home: CityRecord {
-      homeOverride ?? database.city(forTimeZone: homeZoneIdentifier)
+      let migrated = database.migrate(stored)
+      self.keys = migrated
+      let resolvedHome =
+        homeCity ?? database.city(forTimeZone: homeZoneIdentifier)
         ?? CityRecord(id: 0, name: homeZoneIdentifier, tz: homeZoneIdentifier)
+      self.home = resolvedHome
+      self.others = WorldClock.others(migrated, home: resolvedHome.key).compactMap {
+        database.city(forKey: $0)
+      }
+      if initialKeys == nil, migrated != (stored ?? []) {
+        defaults.set(migrated, forKey: Self.defaultsKey)
+      }
     }
 
-    /// The cities after home, in the user's order.
-    public var others: [CityRecord] {
-      WorldClock.others(keys, home: home.key).compactMap { database.city(forKey: $0) }
+    private init(deferredCitiesURL: URL?, defaults: UserDefaults, homeZoneIdentifier: String) {
+      self.database = CityDatabase(cities: [])
+      self.isDatabaseLoaded = deferredCitiesURL == nil
+      self.citiesURL = deferredCitiesURL
+      self.defaults = defaults
+      self.homeOverride = nil
+      self.homeZoneIdentifier = homeZoneIdentifier
+      self.keys = defaults.stringArray(forKey: Self.defaultsKey) ?? []
+      self.home = Self.fallbackHome(for: homeZoneIdentifier)
+      self.others = []
+      if deferredCitiesURL != nil {
+        startBackgroundLoad()
+      }
+    }
+
+    package convenience init(citiesURL: URL?, defaults: UserDefaults, homeZoneIdentifier: String) {
+      self.init(
+        deferredCitiesURL: citiesURL, defaults: defaults, homeZoneIdentifier: homeZoneIdentifier)
+    }
+
+    private static func fallbackHome(for identifier: String) -> CityRecord {
+      CityRecord(
+        id: 0, name: WorldClock.cityName(fromIdentifier: identifier) ?? identifier, tz: identifier)
+    }
+
+    private func startBackgroundLoad() {
+      guard !isDatabaseLoaded, let url = citiesURL, loadTask == nil else { return }
+      loadTask = Task.detached(priority: .utility) { [weak self] in
+        let decoded: CityDatabase
+        if let data = try? Data(contentsOf: url), let db = try? CityDatabase.decode(data) {
+          decoded = db
+        } else {
+          decoded = CityDatabase(cities: [])
+        }
+        await MainActor.run {
+          self?.finishLoading(decoded)
+        }
+      }
+    }
+
+    package func ensureLoaded() async {
+      if isDatabaseLoaded { return }
+      if let task = loadTask {
+        await task.value
+        return
+      }
+      guard let url = citiesURL else {
+        isDatabaseLoaded = true
+        rebuildCache()
+        return
+      }
+      let decoded = await Task.detached(priority: .userInitiated) {
+        guard let data = try? Data(contentsOf: url), let db = try? CityDatabase.decode(data)
+        else { return CityDatabase(cities: []) }
+        return db
+      }.value
+      finishLoading(decoded)
+    }
+
+    private func finishLoading(_ decoded: CityDatabase) {
+      guard !isDatabaseLoaded else { return }
+      database = decoded
+      isDatabaseLoaded = true
+      loadTask = nil
+      let stored = defaults.stringArray(forKey: Self.defaultsKey)
+      let migrated = database.migrate(stored)
+      if migrated != (stored ?? []) { defaults.set(migrated, forKey: Self.defaultsKey) }
+      keys = migrated
+      rebuildCache()
+    }
+
+    private func rebuildCache() {
+      let resolvedHome =
+        homeOverride
+        ?? (isDatabaseLoaded ? database.city(forTimeZone: homeZoneIdentifier) : nil)
+        ?? (isDatabaseLoaded
+          ? CityRecord(id: 0, name: homeZoneIdentifier, tz: homeZoneIdentifier)
+          : Self.fallbackHome(for: homeZoneIdentifier))
+      if home != resolvedHome { home = resolvedHome }
+      let resolvedOthers =
+        isDatabaseLoaded
+        ? WorldClock.others(keys, home: resolvedHome.key).compactMap { database.city(forKey: $0) }
+        : []
+      if others != resolvedOthers { others = resolvedOthers }
     }
 
     /// The week start chosen in Settings, for the date sheet.
@@ -61,9 +156,13 @@
     }
 
     public func reload() {
+      guard isDatabaseLoaded else { return }
       guard let stored = defaults.stringArray(forKey: Self.defaultsKey) else { return }
       let latest = database.migrate(stored)
-      if latest != keys { keys = latest }
+      if latest != keys {
+        keys = latest
+        rebuildCache()
+      }
     }
 
     public var calendarCity: CityRecord? { CalendarTimeZone.selected(defaults) }
@@ -96,6 +195,43 @@
     private func set(_ list: [String]) {
       keys = list
       defaults.set(list, forKey: Self.defaultsKey)
+      rebuildCache()
+    }
+  }
+
+  /// Main-actor display caches for localized city and country names so scrubbing and scrolling never repeat work.
+  @MainActor
+  private enum CityDisplayCache {
+    private static var localeID = ""
+    private static var names: [String: String] = [:]
+    private static var countries: [String: String] = [:]
+
+    private static func resetIfNeeded(for locale: Locale) {
+      let id = locale.identifier
+      if localeID != id {
+        localeID = id
+        names.removeAll(keepingCapacity: true)
+        countries.removeAll(keepingCapacity: true)
+      }
+    }
+
+    static func displayName(_ city: CityRecord, db: CityDatabase, locale: Locale) -> String {
+      resetIfNeeded(for: locale)
+      let cacheKey = "\(city.key)|\(city.zh ?? "")"
+      if let hit = names[cacheKey] { return hit }
+      let value = db.displayName(city, locale: locale)
+      if names.count >= 2_048 { names.removeAll(keepingCapacity: true) }
+      names[cacheKey] = value
+      return value
+    }
+
+    static func countryName(_ cc: String, locale: Locale) -> String {
+      guard !cc.isEmpty else { return "" }
+      resetIfNeeded(for: locale)
+      if let hit = countries[cc] { return hit }
+      let value = CityDatabase.countryName(cc, locale: locale)
+      countries[cc] = value
+      return value
     }
   }
 
@@ -115,6 +251,7 @@
     @State private var scrub = ScrubDriver()
     @State private var texts = WorldClock.CardTexts()
     @State private var showsDatePicker = false
+    @State private var calendarCityKey: String?
     @AppStorage(CalendarTimeZone.enabledKey) private var calendarZoneEnabled = false
     @AppStorage(CalendarTimeZone.cityKey) private var calendarZoneCity = ""
 
@@ -124,6 +261,7 @@
       showUndo: @escaping (String, @escaping () -> Void) -> Void
     ) {
       _store = State(initialValue: store)
+      _calendarCityKey = State(initialValue: store.calendarCity?.key)
       self.now = now
       self.showUndo = showUndo
     }
@@ -137,6 +275,7 @@
         let home = store.home
         let others = store.others
         let graph = store.showsGraph
+        let shownCalendarKey = calendarZoneEnabled ? calendarCityKey : nil
         ZStack {
           (colorScheme == .dark ? Color.black : Color(.systemBackground)).ignoresSafeArea()
           if graph {
@@ -151,8 +290,7 @@
               city: home, home: home, date: date, isHome: true, flat: graph, moving: scrub.isFast,
               db: db,
               texts: texts,
-              shownInCalendar: calendarZoneEnabled
-                && CalendarTimeZone.city(stored: calendarZoneCity)?.key == home.key
+              shownInCalendar: shownCalendarKey == home.key
             )
             .contextMenu { calendarMenu(home) }
             .moveDisabled(true)
@@ -164,8 +302,7 @@
                 city: city, home: home, date: date, isHome: false, flat: graph,
                 moving: scrub.isFast,
                 db: db, texts: texts,
-                shownInCalendar: calendarZoneEnabled
-                  && CalendarTimeZone.city(stored: calendarZoneCity)?.key == city.key
+                shownInCalendar: shownCalendarKey == city.key
               )
               .contextMenu { cityMenu(city) }
               .deleteDisabled(true)
@@ -187,8 +324,15 @@
           }
         }
         .animation(.snappy, value: graph)
-        .onAppear { store.reload() }
-        .onChange(of: calendarZoneCity) { _, _ in store.reload() }
+        .onAppear {
+          calendarCityKey = CalendarTimeZone.city(stored: calendarZoneCity)?.key
+          store.reload()
+        }
+        .task { await store.ensureLoaded() }
+        .onChange(of: calendarZoneCity) { _, newValue in
+          calendarCityKey = CalendarTimeZone.city(stored: newValue)?.key
+          store.reload()
+        }
         .onDisappear { scrub.touchDown() }
       }
     }
@@ -294,8 +438,8 @@
       let hm = WorldClock.hourMinute(zone: home.timeZone ?? TimeZone(secondsFromGMT: 0)!, at: date)
       let parts = texts.timeParts(hour: hm.hour, minute: hm.minute, locale: locale)
       let segments = WorldClock.overlapSegments(
-        cities: others.map { db.displayName($0, locale: locale) },
-        home: db.displayName(home, locale: locale),
+        cities: others.map { CityDisplayCache.displayName($0, db: db, locale: locale) },
+        home: CityDisplayCache.displayName(home, db: db, locale: locale),
         time: parts.time + (parts.suffix.map { " " + $0 } ?? ""), offset: scrub.offset)
       var text = AttributedString()
       for s in segments {
@@ -353,7 +497,7 @@
 
     @ViewBuilder
     private func calendarMenu(_ city: CityRecord) -> some View {
-      if calendarZoneEnabled && CalendarTimeZone.city(stored: calendarZoneCity)?.key == city.key {
+      if calendarZoneEnabled && calendarCityKey == city.key {
         Button("Hide from Calendar", systemImage: "calendar.badge.minus") {
           store.hideCalendarZone()
         }
@@ -366,7 +510,7 @@
       guard let index = store.others.firstIndex(of: city) else { return }
       let wasShown = store.calendarZoneEnabled && store.calendarCity?.key == city.key
       withAnimation(.snappy) { store.remove(city) }
-      showUndo("Removed \(db.displayName(city, locale: locale))") {
+      showUndo("Removed \(CityDisplayCache.displayName(city, db: db, locale: locale))") {
         withAnimation(.snappy) { store.insert(city, at: index) }
         if wasShown { store.showInCalendar(city) }
       }
@@ -431,7 +575,7 @@
   /// so the page redraws no more often than the time it shows actually moves.
   @MainActor
   @Observable
-  private final class ScrubDriver: NSObject {
+  private final class ScrubDriver {
     private(set) var offset = 0
     private(set) var isFast = false
 
@@ -464,12 +608,13 @@
       publish()
       guard motion.isCoasting else { return }
       releasedAt = CACurrentMediaTime()
-      let link = CADisplayLink(target: self, selector: #selector(tick))
+      let link = CADisplayLink(
+        target: ScrubLinkProxy(self), selector: #selector(ScrubLinkProxy.tick(_:)))
       link.add(to: .main, forMode: .common)
       self.link = link
     }
 
-    @objc private func tick(_ link: CADisplayLink) {
+    fileprivate func tick(_ link: CADisplayLink) {
       motion.advance(elapsed: link.targetTimestamp - releasedAt)
       publish()
       if !motion.isCoasting { stopLink() }
@@ -483,6 +628,21 @@
     private func publish() {
       if offset != motion.offset { offset = motion.offset }
       if isFast != motion.isFast { isFast = motion.isFast }
+    }
+  }
+
+  /// Weak target proxy so `CADisplayLink` never retains `ScrubDriver`.
+  @MainActor
+  private final class ScrubLinkProxy: NSObject {
+    weak var driver: ScrubDriver?
+    init(_ driver: ScrubDriver) { self.driver = driver }
+
+    @objc func tick(_ link: CADisplayLink) {
+      guard let driver else {
+        link.invalidate()
+        return
+      }
+      driver.tick(link)
     }
   }
 
@@ -569,19 +729,15 @@
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
 
-    private var zone: TimeZone { city.timeZone ?? TimeZone(secondsFromGMT: 0)! }
-    private var homeZone: TimeZone { home.timeZone ?? TimeZone(secondsFromGMT: 0)! }
-    private var name: String { db.displayName(city, locale: locale) }
-    private var colors: WorldClock.CardColors { WorldClock.Look.card(zone: zone, at: date) }
-    private var offset: String { WorldClock.offsetBadge(zone: zone, home: homeZone, at: date) }
-    private var dateText: String { texts.longDate(zone: zone, at: date, locale: locale) }
-    private var parts: (time: String, suffix: String?) {
-      let hm = WorldClock.hourMinute(zone: zone, at: date)
-      return texts.timeParts(hour: hm.hour, minute: hm.minute, locale: locale)
-    }
-
     var body: some View {
-      let c = colors
+      let zone = city.timeZone ?? TimeZone(secondsFromGMT: 0)!
+      let homeZone = home.timeZone ?? TimeZone(secondsFromGMT: 0)!
+      let name = CityDisplayCache.displayName(city, db: db, locale: locale)
+      let c = WorldClock.Look.card(zone: zone, at: date)
+      let offset = isHome ? "" : WorldClock.offsetBadge(zone: zone, home: homeZone, at: date)
+      let dateText = texts.longDate(zone: zone, at: date, locale: locale)
+      let hourMinute = WorldClock.hourMinute(zone: zone, at: date)
+      let parts = texts.timeParts(hour: hourMinute.hour, minute: hourMinute.minute, locale: locale)
       StackedCard(
         fill: LinearGradient(
           colors: [Color(c.leading), Color(c.trailing)], startPoint: .leading, endPoint: .trailing),
@@ -710,11 +866,12 @@
     public var body: some View {
       let db = store.database
       let results = db.search(query)
+      let addedKeys = Set([store.home.key] + store.keys)
       let now = self.now()
       NavigationStack {
         List {
           ForEach(results) { city in
-            let added = store.contains(city)
+            let added = addedKeys.contains(city.key)
             Button {
               store.add(city)
               dismiss()
@@ -734,8 +891,13 @@
         }
         .listStyle(.plain)
         .overlay {
-          if results.isEmpty { ContentUnavailableView.search(text: query) }
+          if !store.isDatabaseLoaded {
+            ProgressView()
+          } else if results.isEmpty {
+            ContentUnavailableView.search(text: query)
+          }
         }
+        .task { await store.ensureLoaded() }
         .performanceDestination("clock.cityPicker")
         .navigationTitle("Choose a City")
         .navigationBarTitleDisplayMode(.inline)
@@ -753,10 +915,11 @@
       let zone = city.timeZone ?? TimeZone(secondsFromGMT: 0)!
       let hm = WorldClock.hourMinute(zone: zone, at: now)
       let time = AlarmPlan.timeParts(hour: hm.hour, minute: hm.minute, locale: locale)
-      let country = CityDatabase.countryName(city.cc, locale: locale)
+      let country = CityDisplayCache.countryName(city.cc, locale: locale)
+      let cityName = CityDisplayCache.displayName(city, db: db, locale: locale)
       return HStack(spacing: 12) {
         VStack(alignment: .leading, spacing: 2) {
-          Text(db.displayName(city, locale: locale) + (country.isEmpty ? "" : ", " + country))
+          Text(cityName + (country.isEmpty ? "" : ", " + country))
             .foregroundStyle(added ? .secondary : .primary)
             .lineLimit(1)
           Text(WorldClock.utcOffsetText(zone: zone, at: now))

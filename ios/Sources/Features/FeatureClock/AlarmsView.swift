@@ -1,10 +1,10 @@
 #if os(iOS)
   import One
-  import TodayCore
-  import TodayPlatform
-  import TodayDesignSystem
-  import SwiftUI
   import SwiftData
+  import SwiftUI
+  import TodayCore
+  import TodayDesignSystem
+  import TodayPlatform
   import UserNotifications
 
   /// Clock, a sheet over Today (from the sidebar, + → Timer, the Next alarm line and a running timer row). Its Alarms
@@ -18,29 +18,13 @@
   /// The Timer section (`TimerSection`) is a copy of Apple's Timers screen: wheel picker, Recents, running timers (AlarmKit countdowns).
   package struct AlarmsView: View {
     @Binding var section: ClockSection
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.openURL) private var openURL
     @Environment(\.modelContext) private var context
-    @Query(sort: [SortDescriptor(\OneAlarm.hour), SortDescriptor(\OneAlarm.minute)]) private
-      var alarms: [OneAlarm]
-    @Query(sort: \OneEvent.start) private var events: [OneEvent]
-    @Query(sort: \OneTask.createdAt) private var tasks: [OneTask]
-    @State private var notificationStatus: UNAuthorizationStatus = .authorized
+    @Environment(PlannerPresentation.self) private var presentation
     @State private var editing: OneAlarm?
     @State private var adding = false
     @State private var addingCity = false
-    /// The one-time "Alarms live in Today" card, decided once when the tab first appears.
-    @State private var showsIntro = false
-    @State private var showsImportHelp = false
-    /// Alarms the user's Shortcut brought over from the Clock app, waiting for Add or Skip.
-    @State private var staged: [AlarmImport.Staged] = []
-    @State private var importing = false
     private let center: any AlarmService
     private let timers: any TimerService
-    @Environment(PlannerActions.self) private var actions
-    @Environment(PlannerPresentation.self) private var presentation
-    @Environment(UndoToast.self) private var toast
     private let notifications: any NotificationService
     private let soundPreview: any SoundPreviewing
     private let worldClock: WorldClockStore
@@ -83,7 +67,10 @@
         .padding(.bottom, 6)
         Group {
           switch section {
-          case .alarms: alarmsList
+          case .alarms:
+            AlarmsSectionView(
+              center: center, notifications: notifications, now: now, defaults: defaults,
+              arguments: arguments, onAlarmCreated: onAlarmCreated, onEdit: { editing = $0 })
           case .worldClock: WorldClockView(store: worldClock, now: now, showUndo: showUndo)
           case .stopwatch: StopwatchView(model: stopwatch)
           case .timer: TimerSection(controller: timers, alarms: center, soundPreview: soundPreview)
@@ -108,14 +95,6 @@
         CityPicker(store: worldClock, now: now)
       }
       .task { await center.watch(context: context) }
-      .onAppear(perform: decideIntro)
-      .task(id: scenePhase) {
-        guard scenePhase == .active else { return }
-        loadStaged()
-        await FirstRun.alarms(center, notifications: notifications, arguments: arguments)
-        notificationStatus = await notifications.authorizationStatus()
-        await center.sync(context)
-      }
     }
 
     /// + beside the switcher: a new alarm on Alarms, a city on World Clock, nothing on Stopwatch or Timer.
@@ -134,8 +113,53 @@
       case .stopwatch, .timer: return nil
       }
     }
+  }
 
-    private var alarmsList: some View {
+  private struct RingingItem: Identifiable {
+    let id: String
+    let title: String
+    let fire: Date
+  }
+
+  /// Mounted only when `section == .alarms`, so World Clock / Stopwatch / Timer load zero SwiftData alarm/task/event queries.
+  private struct AlarmsSectionView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
+    @Environment(\.modelContext) private var context
+    @Environment(PlannerActions.self) private var actions
+    @Environment(PlannerPresentation.self) private var presentation
+    @Environment(UndoToast.self) private var toast
+
+    @Query(sort: [SortDescriptor(\OneAlarm.hour), SortDescriptor(\OneAlarm.minute)])
+    private var alarms: [OneAlarm]
+    @Query(
+      filter: #Predicate<OneEvent> { $0.ringsAsAlarm },
+      sort: [SortDescriptor(\OneEvent.start)])
+    private var events: [OneEvent]
+    @Query(
+      filter: #Predicate<OneTask> { $0.ringsAsAlarm && !$0.isDone },
+      sort: [SortDescriptor(\OneTask.createdAt)])
+    private var tasks: [OneTask]
+
+    @State private var notificationStatus: UNAuthorizationStatus = .authorized
+    /// The one-time "Alarms live in Today" card, decided once when the tab first appears.
+    @State private var showsIntro = false
+    @State private var showsImportHelp = false
+    /// Alarms the user's Shortcut brought over from the Clock app, waiting for Add or Skip.
+    @State private var staged: [AlarmImport.Staged] = []
+    @State private var importing = false
+
+    let center: any AlarmService
+    let notifications: any NotificationService
+    let now: () -> Date
+    let defaults: UserDefaults
+    let arguments: [String]
+    let onAlarmCreated: (OneAlarm, ModelContext) -> Void
+    let onEdit: (OneAlarm) -> Void
+
+    var body: some View {
+      let ringingItems = ringing
       List {
         if showsIntro { introCard }
         importSection
@@ -145,11 +169,11 @@
           if alarms.isEmpty { emptyState }
           ForEach(alarms) { alarm in
             AlarmRow(alarm: alarm, state: center.state(of: alarm), alarms: center) {
-              editing = alarm
+              onEdit(alarm)
             }
             .contextMenu {
               Button {
-                editing = alarm
+                onEdit(alarm)
               } label: {
                 Label("Edit", systemImage: "pencil")
               }
@@ -163,9 +187,9 @@
           .onDelete { offsets in offsets.map { alarms[$0] }.forEach(delete) }
         }
 
-        if !ringing.isEmpty {
+        if !ringingItems.isEmpty {
           Section {
-            ForEach(ringing) { item in
+            ForEach(ringingItems) { item in
               ItemAlarmRow(item: item)
             }
           } header: {
@@ -174,6 +198,14 @@
         }
       }
       .listStyle(.plain)
+      .onAppear(perform: decideIntro)
+      .task(id: scenePhase) {
+        guard scenePhase == .active else { return }
+        loadStaged()
+        await FirstRun.alarms(center, notifications: notifications, arguments: arguments)
+        notificationStatus = await notifications.authorizationStatus()
+        await center.sync(context)
+      }
     }
 
     // MARK: Alarms live in Today (once)
@@ -390,26 +422,24 @@
 
     // MARK: Data
 
-    fileprivate struct Ringing: Identifiable {
-      let id: String
-      let title: String
-      let fire: Date
-    }
-
     /// Items that will ring as an alarm, soonest first.
-    private var ringing: [Ringing] {
+    private var ringing: [RingingItem] {
       let now = presentation.now
-      let t = tasks.filter { $0.ringsAsAlarm && !$0.isDone }.compactMap { task in
-        plannerReminderDate(task, runtime: presentation.runtime).map {
-          Ringing(id: "t\(task.persistentModelID.hashValue)", title: task.title, fire: $0)
+      var out: [RingingItem] = []
+      for task in tasks where task.ringsAsAlarm && !task.isDone {
+        if let fire = plannerReminderDate(task, runtime: presentation.runtime), fire > now {
+          out.append(
+            RingingItem(id: "t\(task.persistentModelID.hashValue)", title: task.title, fire: fire))
         }
       }
-      let e = events.filter(\.ringsAsAlarm).compactMap { event in
-        plannerReminderDate(event, runtime: presentation.runtime).map {
-          Ringing(id: "e\(event.persistentModelID.hashValue)", title: event.title, fire: $0)
+      for event in events where event.ringsAsAlarm {
+        if let fire = plannerReminderDate(event, runtime: presentation.runtime), fire > now {
+          out.append(
+            RingingItem(id: "e\(event.persistentModelID.hashValue)", title: event.title, fire: fire)
+          )
         }
       }
-      return (t + e).filter { $0.fire > now }.sorted { $0.fire < $1.fire }
+      return out.sorted { $0.fire < $1.fire }
     }
 
     /// "Next alarm in 7 hr 12 min" while at least one alarm is on.
@@ -603,7 +633,7 @@
   /// A task or event that rings as an alarm: read-only, it is edited where it lives.
   private struct ItemAlarmRow: View {
     @Environment(PlannerPresentation.self) private var presentation
-    let item: AlarmsView.Ringing
+    let item: RingingItem
 
     var body: some View {
       HStack(spacing: 12) {

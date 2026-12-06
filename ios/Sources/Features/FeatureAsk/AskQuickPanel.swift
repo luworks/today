@@ -48,12 +48,15 @@
     }
 
     private var bar: some View {
-      Button {
+      let currentNow = now
+      let titleText = title(now: currentNow)
+      let detailText = detail(now: currentNow)
+      return Button {
         withAnimation(.snappy) { picking.toggle() }
       } label: {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-          Text(title).font(.headline.monospacedDigit())
-          Text(detail).font(.subheadline).opacity(0.8)
+          Text(titleText).font(.headline.monospacedDigit())
+          Text(detailText).font(.subheadline).opacity(0.8)
           Spacer(minLength: 0)
         }
         .foregroundStyle(Color.white)
@@ -64,7 +67,7 @@
             ? Color(red: 0.58, green: 0.16, blue: 0.16) : Color(red: 0.53, green: 0.09, blue: 0.09))
       }
       .buttonStyle(.plain)
-      .accessibilityLabel("\(title), \(detail)")
+      .accessibilityLabel("\(titleText), \(detailText)")
       .accessibilityHint("Shows a date and time picker.")
       .accessibilityIdentifier("ask-quick-when")
     }
@@ -113,40 +116,79 @@
       .accessibilityIdentifier("ask-quick-repeat")
     }
 
-    private func format(_ date: Date, _ style: Date.FormatStyle) -> String {
-      var f = style
-      f.locale = runtime.locale
-      f.calendar = calendar
-      f.timeZone = calendar.timeZone
-      return date.formatted(f)
-    }
-
     private func clock(_ date: Date) -> String {
-      format(date, Date.FormatStyle(date: .omitted, time: .shortened))
+      AskQuickFormatCache.clock(date, locale: runtime.locale, calendar: calendar)
     }
-    private var day: Date.FormatStyle { .dateTime.weekday(.abbreviated).month(.abbreviated).day() }
 
-    private var title: String {
+    private func day(_ date: Date) -> String {
+      AskQuickFormatCache.day(date, locale: runtime.locale, calendar: calendar)
+    }
+
+    private func title(now: Date) -> String {
       switch draft.kind {
       case .reminder:
-        return "\(format(draft.when, day)) at \(clock(draft.when))"
+        return "\(day(draft.when)) at \(clock(draft.when))"
       case .event:
-        guard !draft.isAllDay else { return "\(format(draft.when, day)) · All-day" }
+        guard !draft.isAllDay else { return "\(day(draft.when)) · All-day" }
         let end = draft.when.addingTimeInterval(TimeInterval(draft.durationMinutes * 60))
-        return "\(format(draft.when, day)) · \(clock(draft.when))–\(clock(end))"
+        return "\(day(draft.when)) · \(clock(draft.when))–\(clock(end))"
       case .alarm:
         let today = calendar.isDate(draft.when, inSameDayAs: now)
         return "\(clock(draft.when)) \(today ? "today" : "tomorrow")"
       }
     }
 
-    private var detail: String {
+    private func detail(now: Date) -> String {
       switch draft.kind {
       case .event:
         draft.isAllDay ? "" : AskQuickDraft.lengthLabel(draft.durationMinutes)
       case .reminder, .alarm:
         QuickTime.relative(draft.when, now: now)
       }
+    }
+  }
+
+  @MainActor
+  private enum AskQuickFormatCache {
+    private struct Key: Hashable {
+      let localeID: String
+      let calendarID: Calendar.Identifier
+      let timeZoneID: String
+    }
+
+    private static var cachedKey: Key?
+    private static var cachedClockStyle: Date.FormatStyle?
+    private static var cachedDayStyle: Date.FormatStyle?
+
+    private static func styles(locale: Locale, calendar: Calendar) -> (
+      clock: Date.FormatStyle, day: Date.FormatStyle
+    ) {
+      let key = Key(
+        localeID: locale.identifier, calendarID: calendar.identifier,
+        timeZoneID: calendar.timeZone.identifier)
+      if key == cachedKey, let clock = cachedClockStyle, let day = cachedDayStyle {
+        return (clock, day)
+      }
+      var clock = Date.FormatStyle(date: .omitted, time: .shortened)
+      clock.locale = locale
+      clock.calendar = calendar
+      clock.timeZone = calendar.timeZone
+      var day = Date.FormatStyle.dateTime.weekday(.abbreviated).month(.abbreviated).day()
+      day.locale = locale
+      day.calendar = calendar
+      day.timeZone = calendar.timeZone
+      cachedKey = key
+      cachedClockStyle = clock
+      cachedDayStyle = day
+      return (clock, day)
+    }
+
+    static func clock(_ date: Date, locale: Locale, calendar: Calendar) -> String {
+      date.formatted(styles(locale: locale, calendar: calendar).clock)
+    }
+
+    static func day(_ date: Date, locale: Locale, calendar: Calendar) -> String {
+      date.formatted(styles(locale: locale, calendar: calendar).day)
     }
   }
 
@@ -157,9 +199,9 @@
       if let quickList, capture.kind == .task, !capture.ringsAsAlarm, capture.listName == nil {
         capture.listName = quickList
       }
-      self.quick = nil
+      composer.quick = nil
       followsTail = true
-      draft = ""
+      composer.draft = ""
       captureTask?.cancel()
       thinking = false
       let shown = typed.isEmpty ? quick.kind.request(alarmLabel(capture)) : typed
@@ -168,8 +210,8 @@
       openSystemEvent = false
       recordTurn("capture", quick.kind.request(typed))
       clearPreviews()
-      show([capture], chinese: AgentReply.isChinese(typed))
-      recordFastLaneReceipt(typed: shown)
+      show([capture], chinese: AgentReply.isChinese(typed), save: false)
+      recordFastLaneReceipt(typed: shown, save: true)
     }
 
     private func alarmLabel(_ capture: Capture) -> String {

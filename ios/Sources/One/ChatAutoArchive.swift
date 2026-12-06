@@ -1,27 +1,43 @@
 #if os(iOS)
-  import TodayCore
-  import TodayShared
-  import TodayData
-  import TodayPlatform
   import Foundation
   import SwiftData
+  import TodayCore
+  import TodayData
+  import TodayPlatform
+  import TodayShared
 
   /// Archives conversations that are finished (rule: `ConversationHistory.shouldAutoArchive`). Runs when the sidebar opens.
   /// Off in Settings ("Archive finished chats").
   @MainActor
   package enum ChatAutoArchive {
-    package static func run(_ context: ModelContext, now: Date = .now) {
+    private static var lastRunAt: Date?
+    private static var lastRunContext: ObjectIdentifier?
+
+    package static func run(_ context: ModelContext, now: Date = .now, force: Bool = false) {
       guard UserDefaults.standard.object(forKey: SettingsKey.autoArchiveChats) as? Bool ?? true
       else { return }
+      let contextID = ObjectIdentifier(context)
+      if !force, lastRunContext == contextID, let lastRunAt {
+        let elapsed = now.timeIntervalSince(lastRunAt)
+        if elapsed >= 0, elapsed < 60 { return }
+      }
+      lastRunAt = now
+      lastRunContext = contextID
       let open =
         (try? context.fetch(FetchDescriptor<ChatThread>(predicate: #Predicate { !$0.archived })))
         ?? []
+      let idleLimit = Double(ConversationHistory.autoArchiveIdleDays) * 86_400
       var changed = false
       for thread in open {
-        let settled = thread.items.map { isSettled($0, in: context, now: now) }
-        if ConversationHistory.shouldAutoArchive(
-          updatedAt: thread.updatedAt, settled: settled, now: now)
-        {
+        let idle = now.timeIntervalSince(thread.updatedAt)
+        if idle >= idleLimit {
+          thread.archived = true
+          changed = true
+          continue
+        }
+        if idle < 3600 || thread.itemsData.isEmpty { continue }
+        let items = thread.items
+        if !items.isEmpty, items.allSatisfy({ isSettled($0, in: context, now: now) }) {
           thread.archived = true
           changed = true
         }
@@ -35,17 +51,23 @@
     {
       switch id.entityName {
       case "OneTask":
-        let found = try? context.fetch(
-          FetchDescriptor<OneTask>(predicate: #Predicate { $0.persistentModelID == id }))
+        var descriptor = FetchDescriptor<OneTask>(
+          predicate: #Predicate { $0.persistentModelID == id })
+        descriptor.fetchLimit = 1
+        let found = try? context.fetch(descriptor)
         return found?.first.map(\.isDone) ?? true
       case "OneEvent":
-        let found = try? context.fetch(
-          FetchDescriptor<OneEvent>(predicate: #Predicate { $0.persistentModelID == id }))
+        var descriptor = FetchDescriptor<OneEvent>(
+          predicate: #Predicate { $0.persistentModelID == id })
+        descriptor.fetchLimit = 1
+        let found = try? context.fetch(descriptor)
         guard let e = found?.first else { return true }
         return e.repeatRule == nil && e.start.addingTimeInterval(e.duration) < now
       case "OneAlarm":
-        let found = try? context.fetch(
-          FetchDescriptor<OneAlarm>(predicate: #Predicate { $0.persistentModelID == id }))
+        var descriptor = FetchDescriptor<OneAlarm>(
+          predicate: #Predicate { $0.persistentModelID == id })
+        descriptor.fetchLimit = 1
+        let found = try? context.fetch(descriptor)
         return found?.first.map { !$0.isOn } ?? true
       default:
         return false

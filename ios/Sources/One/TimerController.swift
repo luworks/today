@@ -1,10 +1,10 @@
 #if os(iOS)
+  import AppIntents
+  import SwiftUI
   import TodayCore
-  import TodayShared
   import TodayData
   import TodayPlatform
-  import SwiftUI
-  import AppIntents
+  import TodayShared
   #if canImport(AlarmKit)
     import AlarmKit
   #endif
@@ -36,11 +36,12 @@
 
     private static let soundKey = "timer.sound"
 
-    private let defaults: UserDefaults
-    private let runtime: PlannerRuntime
-    private let driver: Ringer
-    private let donate: (Int) -> Void
-    private var starting = false
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let runtime: PlannerRuntime
+    @ObservationIgnored private let driver: Ringer
+    @ObservationIgnored private let donate: (Int) -> Void
+    @ObservationIgnored private var starting = false
+    @ObservationIgnored private var refreshTask: Task<Void, Never>?
 
     package init(
       defaults: UserDefaults, runtime: PlannerRuntime, driver: Ringer,
@@ -180,15 +181,26 @@
     /// (stopped from the Lock Screen while the app was closed). Gone early means cancelled: no round.
     package func refresh() {
       guard !starting else { return }
+      refreshTask?.cancel()
+      refreshTask = Task { @MainActor [weak self] in
+        await self?.refreshAsync()
+      }
+    }
+
+    private func refreshAsync() async {
+      guard !starting else { return }
       setLog { _ in }  // midnight reset
       #if canImport(AlarmKit)
+        let fetched = await driver.fetchLiveAlarms()
+        guard !starting, !Task.isCancelled else { return }
         let stored = TimerStore.load(defaults)
         var live: [UUID: LiveTimerState] = [:]
-        for alarm in (try? driver.manager.alarms) ?? [] {
-          switch alarm.state {
-          case .alerting: live[alarm.id] = .ringing
-          case .paused: live[alarm.id] = .paused
-          default: live[alarm.id] = .running
+        live.reserveCapacity(fetched.count)
+        for (id, state) in fetched {
+          switch state {
+          case .ringing: live[id] = .ringing
+          case .paused: live[id] = .paused
+          case .scheduled, .snoozing: live[id] = .running
           }
         }
         let result = TimerList.reconcile(local: stored, live: live, now: runtime.now())
@@ -203,11 +215,11 @@
     /// Follows AlarmKit until the calling task is cancelled (attach it to a view with `.task`), so a timer that ends,
     /// or is paused on the Lock Screen, shows up on whatever tab is open.
     package func watch() async {
-      refresh()
+      await refreshAsync()
       #if canImport(AlarmKit)
         for await _ in driver.manager.alarmUpdates {
           guard !Task.isCancelled else { return }
-          refresh()
+          await refreshAsync()
         }
       #endif
     }

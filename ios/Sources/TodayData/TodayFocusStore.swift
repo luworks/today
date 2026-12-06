@@ -85,12 +85,44 @@ public final class TodayFocusStore {
   private struct Payload: Codable {
     let version: Int
     let records: [FocusRecord]
+
+    enum CodingKeys: String, CodingKey {
+      case version
+      case records
+    }
+
+    init(version: Int, records: [FocusRecord]) {
+      self.version = version
+      self.records = records
+    }
+
+    init(from decoder: Decoder) throws {
+      let container = try decoder.container(keyedBy: CodingKeys.self)
+      let version = try container.decode(Int.self, forKey: .version)
+      guard version == 1 || version == 2 else {
+        throw TodayFocusStoreError.unsupportedVersion(version)
+      }
+      self.version = version
+      self.records = try container.decode([FocusRecord].self, forKey: .records)
+    }
+  }
+
+  private struct DayCache {
+    let dayStart: Date
+    let timeZoneID: String
+    let revision: UInt64
+    let activeRecords: [FocusRecord]
+    let settledIdentities: Set<FocusIdentity>
   }
 
   public let location: Location
   private let lock = NSLock()
   private var persisted: Data?
   private var storedRecords: [FocusRecord]
+  private var byIdentity: [FocusIdentity: [FocusRecord]] = [:]
+  private var byLocalReference: [String: [FocusRecord]] = [:]
+  private var revision: UInt64 = 0
+  private var dayCache: DayCache?
 
   public init(location: Location) throws {
     self.location = location
@@ -99,6 +131,7 @@ public final class TodayFocusStore {
     let raw = try Self.read(location)
     storedRecords = try Self.decode(raw)
     persisted = raw
+    rebuildIndexes()
   }
 
   private static func read(_ location: Location) throws -> Data? {
@@ -138,14 +171,27 @@ public final class TodayFocusStore {
   {
     lock.lock()
     defer { lock.unlock() }
-    return storedRecords.first {
-      $0.identity == identity && calendar.isDate($0.agendaDay(calendar: calendar), inSameDayAs: day)
-    }
-      ?? storedRecords.first {
-        guard $0.identity == identity else { return false }
-        if case .snoozed = $0.state { return true }
-        return false
-      }
+    return matchingRecord(for: identity, on: day, calendar: calendar)
+  }
+
+  public func records(forLocalReference reference: String) -> [FocusRecord] {
+    lock.lock()
+    defer { lock.unlock() }
+    return byLocalReference[reference] ?? []
+  }
+
+  public func activeRecords(on day: Date, calendar: Calendar = .current) -> [FocusRecord] {
+    lock.lock()
+    defer { lock.unlock() }
+    return resolveDayCache(on: day, calendar: calendar).activeRecords
+  }
+
+  public func activeSettledIdentities(on day: Date, calendar: Calendar = .current)
+    -> Set<FocusIdentity>
+  {
+    lock.lock()
+    defer { lock.unlock() }
+    return resolveDayCache(on: day, calendar: calendar).settledIdentities
   }
 
   public func set(
@@ -160,8 +206,7 @@ public final class TodayFocusStore {
     let selectedDay = calendar.startOfDay(for: day ?? now)
     lock.lock()
     defer { lock.unlock() }
-    let reference =
-      localReference ?? storedRecords.first(where: { $0.identity == identity })?.localReference
+    let reference = localReference ?? byIdentity[identity]?.first?.localReference
     var next = storedRecords.filter {
       $0.identity != identity
         || !calendar.isDate($0.agendaDay(calendar: calendar), inSameDayAs: selectedDay)
@@ -173,6 +218,32 @@ public final class TodayFocusStore {
           settledDay: day == nil ? nil : selectedDay,
           settledTimeZone: day == nil ? nil : calendar.timeZone.identifier))
     }
+    if next.count > 200,
+      let cutoff = calendar.date(byAdding: .day, value: -2, to: calendar.startOfDay(for: now))
+    {
+      next.removeAll { record in
+        guard case .settled = record.state else { return false }
+        let agendaDay = calendar.startOfDay(for: record.agendaDay(calendar: calendar))
+        return agendaDay < cutoff && agendaDay < selectedDay
+      }
+    }
+    try commit(next)
+  }
+
+  /// Drops `.settled` records whose agenda day is strictly more than two days before `now`.
+  public func pruneExpired(before now: Date, calendar: Calendar = .current) throws {
+    guard now.timeIntervalSinceReferenceDate.isFinite else {
+      throw TodayFocusStoreError.invalidTime
+    }
+    guard let cutoff = calendar.date(byAdding: .day, value: -2, to: calendar.startOfDay(for: now))
+    else { return }
+    lock.lock()
+    defer { lock.unlock() }
+    let next = storedRecords.filter { record in
+      guard case .settled = record.state else { return true }
+      return calendar.startOfDay(for: record.agendaDay(calendar: calendar)) >= cutoff
+    }
+    guard next.count != storedRecords.count else { return }
     try commit(next)
   }
 
@@ -187,9 +258,8 @@ public final class TodayFocusStore {
     lock.lock()
     defer { lock.unlock() }
     guard
-      storedRecords.contains(where: {
-        $0.localReference == reference && !$0.identity.sameItem(as: identity)
-      })
+      let anchored = byLocalReference[reference],
+      anchored.contains(where: { !$0.identity.sameItem(as: identity) })
     else { return }
     let next = storedRecords.map { record in
       guard record.localReference == reference, !record.identity.sameItem(as: identity) else {
@@ -200,6 +270,68 @@ public final class TodayFocusStore {
         settledDay: record.settledDay, settledTimeZone: record.settledTimeZone)
     }
     try commit(next)
+  }
+
+  private func rebuildIndexes() {
+    var identityIndex: [FocusIdentity: [FocusRecord]] = [:]
+    identityIndex.reserveCapacity(storedRecords.count)
+    var referenceIndex: [String: [FocusRecord]] = [:]
+    for record in storedRecords {
+      identityIndex[record.identity, default: []].append(record)
+      if let ref = record.localReference {
+        referenceIndex[ref, default: []].append(record)
+      }
+    }
+    byIdentity = identityIndex
+    byLocalReference = referenceIndex
+    revision &+= 1
+    dayCache = nil
+  }
+
+  private func matchingRecord(
+    for identity: FocusIdentity, on day: Date, calendar: Calendar
+  ) -> FocusRecord? {
+    guard let matching = byIdentity[identity] else { return nil }
+    return matching.first {
+      calendar.isDate($0.agendaDay(calendar: calendar), inSameDayAs: day)
+    }
+      ?? matching.first {
+        if case .snoozed = $0.state { return true }
+        return false
+      }
+  }
+
+  private func resolveDayCache(on day: Date, calendar: Calendar) -> DayCache {
+    let dayStart = calendar.startOfDay(for: day)
+    let timeZoneID = calendar.timeZone.identifier
+    if let dayCache, dayCache.dayStart == dayStart, dayCache.timeZoneID == timeZoneID,
+      dayCache.revision == revision
+    {
+      return dayCache
+    }
+    var active: [FocusRecord] = []
+    var settled = Set<FocusIdentity>()
+    var seen = Set<FocusIdentity>()
+    seen.reserveCapacity(byIdentity.count)
+    for record in storedRecords {
+      guard seen.insert(record.identity).inserted else { continue }
+      guard let winning = matchingRecord(for: record.identity, on: day, calendar: calendar) else {
+        continue
+      }
+      switch winning.state {
+      case .active: break
+      case .settled:
+        active.append(winning)
+        settled.insert(winning.identity)
+      case .snoozed:
+        active.append(winning)
+      }
+    }
+    let computed = DayCache(
+      dayStart: dayStart, timeZoneID: timeZoneID, revision: revision, activeRecords: active,
+      settledIdentities: settled)
+    dayCache = computed
+    return computed
   }
 
   private func commit(_ next: [FocusRecord]) throws {
@@ -219,7 +351,7 @@ public final class TodayFocusStore {
       let temporary = url.deletingLastPathComponent().appendingPathComponent(
         ".focus-\(UUID().uuidString).tmp")
       defer { try? fm.removeItem(at: temporary) }
-      try encoded.write(to: temporary, options: .atomic)
+      try encoded.write(to: temporary)
       guard try Data(contentsOf: temporary) == encoded else {
         throw TodayFocusStoreError.corruptPayload
       }
@@ -231,19 +363,14 @@ public final class TodayFocusStore {
     }
     persisted = encoded
     storedRecords = next
+    rebuildIndexes()
   }
 
   private static func decode(_ raw: Data?) throws -> [FocusRecord] {
     guard let raw else { return [] }
     do {
-      let data = raw
-      // Read the version first so even an otherwise unfamiliar newer payload remains untouched.
-      struct Version: Decodable { let version: Int }
-      let version = try JSONDecoder().decode(Version.self, from: data).version
-      guard version == 1 || version == 2 else {
-        throw TodayFocusStoreError.unsupportedVersion(version)
-      }
-      let payload = try JSONDecoder().decode(Payload.self, from: data)
+      let payload = try JSONDecoder().decode(Payload.self, from: raw)
+      let version = payload.version
       struct RecordKey: Hashable {
         let identity: FocusIdentity
         let day: Date

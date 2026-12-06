@@ -294,25 +294,50 @@
         try Task.checkCancellation()
         switch family {
         case .categories:
+          let descriptors = availableCategoryTypes().map(\.1)
+          let start = window.start
           var events: [(Date, HealthRecord)] = []
-          for (type, descriptor) in availableCategoryTypes() {
+          for offset in stride(
+            from: 0, to: descriptors.count, by: HealthCatalog.maximumConcurrentQueries)
+          {
             try Task.checkCancellation()
-            let query = HKSampleQueryDescriptor(
-              predicates: [.categorySample(type: type, predicate: predicate)],
-              sortDescriptors: [SortDescriptor(\.startDate, order: .reverse)],
-              limit: HealthRecordLimits.maximumRecordsPerType)
-            for sample in try await query.result(for: store) {
-              guard let value = descriptor.values[sample.value] else { continue }
-              guard sample.endDate >= sample.startDate else { continue }
-              events.append(
-                (
-                  sample.startDate,
-                  .category(
-                    .init(
-                      identifier: descriptor.identifier, title: descriptor.title,
-                      value: value, start: sample.startDate, end: sample.endDate))
-                ))
+            let batch = descriptors[
+              offset..<min(offset + HealthCatalog.maximumConcurrentQueries, descriptors.count)]
+            let batchEvents = try await withThrowingTaskGroup(of: [(Date, HealthRecord)].self) {
+              group in
+              for descriptor in batch {
+                group.addTask { [self] in
+                  try Task.checkCancellation()
+                  guard
+                    let type = HKObjectType.categoryType(
+                      forIdentifier: .init(rawValue: descriptor.identifier))
+                  else { return [] }
+                  let samplePredicate = HKQuery.predicateForSamples(withStart: start, end: now)
+                  let query = HKSampleQueryDescriptor(
+                    predicates: [.categorySample(type: type, predicate: samplePredicate)],
+                    sortDescriptors: [SortDescriptor(\.startDate, order: .reverse)],
+                    limit: HealthRecordLimits.maximumRecordsPerType)
+                  var loaded: [(Date, HealthRecord)] = []
+                  for sample in try await query.result(for: store) {
+                    guard let value = descriptor.values[sample.value] else { continue }
+                    guard sample.endDate >= sample.startDate else { continue }
+                    loaded.append(
+                      (
+                        sample.startDate,
+                        .category(
+                          .init(
+                            identifier: descriptor.identifier, title: descriptor.title,
+                            value: value, start: sample.startDate, end: sample.endDate))
+                      ))
+                  }
+                  return loaded
+                }
+              }
+              var collected: [(Date, HealthRecord)] = []
+              for try await items in group { collected.append(contentsOf: items) }
+              return collected
             }
+            events.append(contentsOf: batchEvents)
           }
           result[family] = events.sorted { $0.0 > $1.0 }.prefix(
             HealthRecordLimits.maximumRecordsPerType

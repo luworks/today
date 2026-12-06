@@ -1,13 +1,19 @@
 #if os(iOS)
   import One
+  import SwiftUI
   import TodayData
   import TodayPlatform
-  import SwiftUI
 
   /// Settings → Activity → Activity data: what Today records about your use, where it lives, and the basics: pause, switch a
   /// category off, how long changes are kept, export (JSON Lines or CSV) and clear. Everything stays on this iPhone.
   @MainActor
   package struct ActivityDataView: View {
+    private static let byteFormatter: ByteCountFormatter = {
+      let formatter = ByteCountFormatter()
+      formatter.countStyle = .file
+      return formatter
+    }()
+
     @AppStorage(ActivitySettings.pausedKey) private var paused = false
     @AppStorage(ActivitySettings.retentionKey) private var retentionRaw = ActivityRetention.default
       .rawValue
@@ -18,6 +24,7 @@
     @AppStorage(ActivitySettings.tierKey(.system)) private var keepSystem = true
 
     @State private var summary = ActivityCenter.Summary()
+    @State private var refreshTask: Task<Void, Never>?
     @State private var askingClear = false
     @State private var exporting = false
     @State private var exported: ExportedFile?
@@ -27,7 +34,6 @@
 
     private let activity: ActivityCenter
     private let exportDestination: @MainActor (ActivityExportFormat) throws -> URL
-    private let readSummary: @MainActor () -> ActivityCenter.Summary
     private let clear: @MainActor () -> Void
     private let exportFile: @MainActor (ActivityExportFormat, URL) async throws -> URL
 
@@ -38,9 +44,9 @@
       clear: @escaping @MainActor () -> Void,
       export: @escaping @MainActor (ActivityExportFormat, URL) async throws -> URL
     ) {
+      _ = summary
       self.activity = activity
       self.exportDestination = exportDestination
-      self.readSummary = summary
       self.clear = clear
       self.exportFile = export
     }
@@ -99,7 +105,7 @@
             }
           }
           LabeledContent("Size") {
-            Text(ByteCountFormatter.string(fromByteCount: summary.fileBytes, countStyle: .file))
+            Text(Self.byteFormatter.string(fromByteCount: summary.fileBytes))
               .foregroundStyle(.secondary)
           }
         } header: {
@@ -181,6 +187,10 @@
       .onReceive(NotificationCenter.default.publisher(for: activity.didChange, object: activity)) {
         _ in refresh()
       }
+      .onDisappear {
+        refreshTask?.cancel()
+        refreshTask = nil
+      }
       .confirmationDialog(
         "Clear activity history?", isPresented: $askingClear, titleVisibility: .visible
       ) {
@@ -210,7 +220,12 @@
     }
 
     private func refresh() {
-      summary = readSummary()
+      refreshTask?.cancel()
+      refreshTask = Task { @MainActor in
+        let next = await activity.summaryAsync()
+        guard !Task.isCancelled else { return }
+        summary = next
+      }
     }
 
     private func export(_ format: ActivityExportFormat) {

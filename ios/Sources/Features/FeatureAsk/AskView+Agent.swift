@@ -27,6 +27,7 @@
         proposals.append(proposal)
         let n = proposals.filter { $0.batch == batch }.count
         for i in proposals.indices where proposals[i].batch == batch { proposals[i].batchSize = n }
+        proposalStatusRevision += 1
       }
       session.onReviseCreate = { card in
         guard case .create(let capture) = card.body,
@@ -60,7 +61,7 @@
         text: text, chinese: chinese, runID: runID,
         previewFirst: previewsFirst || FastLane.hasMaterialCorrection(text))
       if session.tools.history.needsCompaction || session.tools.history.items.isEmpty {
-        compactAgentHistory(session)
+        compactAgentHistory(session, save: false)
       }
       var attached: String?
       if let subject {
@@ -101,7 +102,7 @@
           history: history, message: message, runID: runID, chinese: chinese)
         // A replay OpenAI can't verify (e.g. after a model update): compact to text and retry once.
         if result.failed == .replayRejected, !history.isEmpty, !Task.isCancelled {
-          compactAgentHistory(session)
+          compactAgentHistory(session, save: false)
           let remaining = AgentContract.maxSteps - result.steps
           if remaining > 0 {
             result = await AgentRunner(client: client, toolbox: session.tools, maxSteps: remaining)
@@ -114,9 +115,9 @@
         guard !Task.isCancelled else { return }
         thinking = false
         session.tools.history.items += result.items
-        saveAgentHistory()
         // The AI couldn't be reached before any card: the rules take over (§4.7 #3).
         if let error = result.failed, result.cards == 0 {
+          saveAgentHistory(save: false)
           runLocally(text, typed: typed, error: error)
           return
         }
@@ -135,8 +136,9 @@
         let own = !result.modelText.isEmpty && text == result.modelText
         messages.append(
           ChatMessage(role: .ai, text: text, timestamp: now(), carriesContent: own ? true : nil))
-        persist()
-        persistCards()
+        persist(save: false)
+        persistCards(save: false)
+        saveAgentHistory(save: true)
       }
     }
 
@@ -155,7 +157,7 @@
           receipt.waiting += 1
           continue
         }
-        if let written = commit(p.id, reportFailure: false) {
+        if let written = commit(p.id, reportFailure: false, save: false) {
           receipt.added.append(
             AgentReply.label(kind: written.policyKind, title: written.title, chinese: chinese))
         } else {
@@ -194,7 +196,6 @@
           receipt.waiting += 1
         }
       }
-      saveAgentHistory()
       return receipt
     }
 
@@ -206,71 +207,100 @@
         recordTurn("tidy", text, route: "offline")
         clearPreviews()
         tidyOverdue()
+        persist(save: true)
         return
       }
       let chinese = AgentReply.isChinese(typed)
       if let capture = FastLane.localPreview(
-        text, items: editItems(), now: now(), calendar: runtime.calendar)
+        text, items: { editItems() }, now: now(), calendar: runtime.calendar)
       {
         recordTurn("capture", text, route: "offline")
         clearPreviews()
         let scheduled =
           capture.timeWindow == nil ? capture : agentSession().tools.suggestCaptureTime(capture)
-        show([scheduled], lead: AgentReply.localRules(error, chinese: chinese), chinese: chinese)
-        recordFastLaneReceipt(typed: typed)
+        show(
+          [scheduled], lead: AgentReply.localRules(error, chinese: chinese), chinese: chinese,
+          save: false)
+        recordFastLaneReceipt(typed: typed, save: true)
         return
       }
       recordTurn("unavailable", text, route: "offline")
       messages.append(
         reply(AgentReply.unavailable(error, previewFirst: previewsFirst, chinese: chinese)))
-      if draft.isEmpty { draft = typed }
+      if composer.draft.isEmpty { composer.draft = typed }
+      persist(save: true)
     }
 
     /// Text plus card receipts in place of replayable items (§1.5): version change, size, or a rejected replay.
-    func compactAgentHistory(_ session: AskAgentSession) {
+    func compactAgentHistory(_ session: AskAgentSession, save: Bool = true) {
       let transcript = messages.dropLast().map { (isUser: $0.role == .user, text: $0.text) }
       let captures = proposals.filter { $0.agentID == nil && $0.status != .open }.map {
         "card “\($0.capture.title)” \($0.status.rawValue)"
       }
       session.tools.history.compact(
         transcript: Array(transcript), receipts: session.tools.receipts + captures, now: now())
-      saveAgentHistory()
+      saveAgentHistory(save: save)
     }
 
-    func saveAgentHistory() {
-      guard let agent else { return }
-      if thread == nil { persist() }
+    func saveAgentHistory(save: Bool = true) {
+      guard let agent else {
+        if save { persistence.flush(context) }
+        return
+      }
+      if thread == nil { persist(save: false) }
       guard let thread else { return }
       agent.tools.history.nextProposalNumber = agent.tools.book.next
       let data = agent.tools.history.encoded
-      guard thread.agentItemsData != data else { return }
-      thread.agentItemsData = data
-      try? context.save()
+      if persistence.savedAgentData != data {
+        thread.agentItemsData = data
+        persistence.savedAgentData = data
+        persistence.needsSave = true
+      }
+      if save { persistence.flush(context) }
     }
 
     /// What FastLane added goes into the agent's history as a receipt with its item id (§1.5),
     /// so a follow-up like "其实是4点" can find it.
-    func recordFastLaneReceipt(typed: String) {
+    func recordFastLaneReceipt(typed: String, save: Bool = true) {
       guard let p = proposals.last, p.agentID == nil, p.status == .added, let ref = p.itemRef
-      else { return }
-      let session = agentSession()
+      else {
+        if save { persistence.flush(context) }
+        return
+      }
       let kind = p.capture.policyKind
       let prefix = kind == .event ? "e" : (kind == .alarm ? "a" : "t")
-      let id = session.tools.history.shortID(for: Ledger.comparisonKey(ref), prefix: prefix)
+      let key = Ledger.comparisonKey(ref)
       let due = p.capture.taskTiming(calendar: runtime.calendar).due
       let when = due.map { plannerDayLabel($0, runtime: runtime) } ?? "no date"
-      session.tools.history.appendReceipt(
-        user: typed,
-        receipt:
-          "Receipt from the app (rules, no model): added \(kind.rawValue) \(id) “\(p.capture.title)”, \(when), "
-          + "from the user's own words. The user can Undo it on its card.")
-      saveAgentHistory()
+      let receiptText = { (id: String) in
+        "Receipt from the app (rules, no model): added \(kind.rawValue) \(id) "
+          + "“\(p.capture.title)”, \(when), "
+          + "from the user's own words. The user can Undo it on its card."
+      }
+      if let agent {
+        let id = agent.tools.history.shortID(for: key, prefix: prefix)
+        agent.tools.history.appendReceipt(user: typed, receipt: receiptText(id))
+        saveAgentHistory(save: save)
+      } else {
+        if thread == nil { persist(save: false) }
+        guard let thread else { return }
+        var history = AgentHistory.restore(thread.agentItemsData, now: now())
+        let id = history.shortID(for: key, prefix: prefix)
+        history.appendReceipt(user: typed, receipt: receiptText(id))
+        let data = history.encoded
+        if persistence.savedAgentData != data {
+          thread.agentItemsData = data
+          persistence.savedAgentData = data
+          persistence.needsSave = true
+        }
+        if save { persistence.flush(context) }
+      }
     }
 
     @ViewBuilder
-    func agentChanges(under anchor: UUID) -> some View {
+    func agentChanges(_ changes: [AskAgentSession.Change]) -> some View {
       if let agent {
-        ForEach(agent.changes.filter { $0.anchor == anchor }) { change in
+        ForEach(changes) { change in
           AgentChangeCardView(
             change: change,
             onApply: {

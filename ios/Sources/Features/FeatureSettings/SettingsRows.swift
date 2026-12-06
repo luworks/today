@@ -1,14 +1,64 @@
 #if os(iOS)
-  import TodayCore
-  import TodayShared
-  import TodayData
-  import TodayPlatform
-  import TodayDesignSystem
-  import SwiftUI
-  import SwiftData
+  import FeatureHealth
   import One
+  import SwiftData
+  import SwiftUI
+  import TodayCore
+  import TodayData
+  import TodayDesignSystem
+  import TodayPlatform
+  import TodayShared
 
   // MARK: - Today
+
+  /// Isolated Settings > Today section so toggling any Today switch only re-renders this section.
+  struct TodaySettingsSection: View {
+    @Environment(WeatherModel.self) private var weather
+    @AppStorage(SettingsKey.showAlarms) private var showAlarms = true
+    @AppStorage(SettingsKey.travelTime) private var travelTime = true
+    @AppStorage(SettingsKey.healthSummary) private var healthSummary = true
+    @AppStorage(Preferences.weatherSummaryKey) private var weatherSummary = Preferences
+      .weatherSummary
+
+    let upNextChanged: @MainActor (Bool) -> Void
+    let upNextOptionChanged: @MainActor (String, String) -> Void
+    let settingChanged: @MainActor (String, String) -> Void
+    let rewriteWidgets: @MainActor () -> Void
+
+    var body: some View {
+      Section {
+        Toggle("Show alarms in Today and Calendar", isOn: $showAlarms)
+        TodayTimelineSettings(
+          upNextChanged: upNextChanged,
+          upNextOptionChanged: upNextOptionChanged,
+          settingChanged: settingChanged)
+        ExplainedToggle(
+          title: "Travel time", isOn: $travelTime,
+          caption:
+            "Shows the drive time and when to leave for events with a location today and tomorrow. Your location and the event's address go to Apple Maps only; nothing else leaves your iPhone."
+        )
+        .onChange(of: travelTime) { _, _ in
+          rewriteWidgets()  // add or drop "Leave by" on the widget
+        }
+        ExplainedToggle(
+          title: "Health summary", isOn: $healthSummary,
+          caption:
+            "Shows one line from Apple Health on Today: your steps and last night's sleep, or the first metrics you chose. Today only reads them."
+        )
+        HealthMetricsLink()
+        OpenHealthButton()
+        if weather.isAvailable {
+          ExplainedToggle(
+            title: "Weather summary", isOn: $weatherSummary,
+            caption:
+              "Shows current weather and an hourly forecast on Today. When enabled, your location is sent to Apple Weather to obtain the forecast."
+          )
+        }
+      } header: {
+        Text("Today")
+      }
+    }
+  }
 
   /// Settings > Today: the timeline's extras. Rows only; they sit inside the Today section.
   package struct TodayTimelineSettings: View {
@@ -411,6 +461,111 @@
     }
   }
 
-// MARK: - AI
+  // MARK: - Smart Lists
+
+  /// Isolated Reminders Smart Lists section so toggling or reordering a smart list never re-renders other Settings sections.
+  struct SmartListsSettingsSection: View {
+    @AppStorage(SmartListLayout.orderKey) private var smartOrder = ""
+    @AppStorage(SmartListLayout.hiddenKey) private var smartHidden = ""
+
+    var body: some View {
+      let layout = SmartListLayout(order: smartOrder, hidden: smartHidden)
+      Section {
+        ForEach(layout.order) { smart in
+          Toggle(
+            isOn: Binding(
+              get: { !layout.hidden.contains(smart) },
+              set: { shown in
+                var l = SmartListLayout(order: smartOrder, hidden: smartHidden)
+                if shown { l.hidden.remove(smart) } else { l.hidden.insert(smart) }
+                smartHidden = l.hiddenString
+              }
+            )
+          ) {
+            HStack(spacing: 12) {
+              ListGlyph(color: smart.color, symbol: smart.symbol, size: 28)
+              Text(smart.title)
+            }
+          }
+          .accessibilityIdentifier("smartToggle.\(smart.rawValue)")
+        }
+        .onMove { from, to in
+          var l = SmartListLayout(order: smartOrder, hidden: smartHidden)
+          l.order.move(fromOffsets: from, toOffset: to)
+          smartOrder = l.orderString
+        }
+      } header: {
+        Text("Reminders Smart Lists")
+      } footer: {
+        Text("Shown at the top of Reminders. Press and hold one, then drag, to change the order.")
+      }
+    }
+  }
+
+  // MARK: - AI
+
+  /// Isolated Settings > AI section so toggling AI options never re-renders other Settings sections.
+  struct AISettingsSection: View {
+    @AppStorage(SettingsKey.autoArchiveChats) private var autoArchiveChats = true
+    @AppStorage(Preferences.aiChangesKey) private var aiChanges = Preferences.aiChanges
+    let settingChanged: @MainActor (String, String) -> Void
+
+    var body: some View {
+      Section {
+        NavigationLink("Luna AI") { AIAccountView() }
+        NavigationLink {
+          AIChangesSettings(settingChanged: settingChanged)
+        } label: {
+          LabeledContent("AI Changes", value: Preferences.aiChanges(stored: aiChanges).title)
+        }
+        .accessibilityIdentifier("settings.aiChanges")
+        ExplainedToggle(
+          title: "Archive finished chats", isOn: $autoArchiveChats,
+          caption:
+            "A chat moves to Archived a week after its last message, or an hour after everything it added is done. Archived chats stay in the sidebar under Archived."
+        )
+      } header: {
+        Text("AI")
+      }
+    }
+  }
+
+  // MARK: - Activity
+
+  /// Isolated Settings > Activity section so toggling Activity pause never re-renders other Settings sections.
+  struct ActivitySettingsSection: View {
+    @AppStorage(ActivitySettings.pausedKey) private var activityPaused = false
+    let activityData: @MainActor () -> AnyView
+
+    var body: some View {
+      Section {
+        NavigationLink {
+          activityData()
+        } label: {
+          HStack {
+            Label("Activity data", systemImage: "clock.arrow.circlepath")
+            Spacer()
+            Text(activityPaused ? "Paused" : "On").foregroundStyle(.secondary)
+          }
+        }
+        .performanceControlledNavigation("settings.activityData") {
+          activityData()
+        } label: {
+          HStack {
+            Label("Activity data", systemImage: "clock.arrow.circlepath")
+            Spacer()
+            Text(activityPaused ? "Paused" : "On").foregroundStyle(.secondary)
+          }
+        }
+        .accessibilityIdentifier("settings.activityData")
+      } header: {
+        Text("Activity")
+      } footer: {
+        Text(
+          "Today keeps a record of changes and AI decisions, only on this iPhone. See what is recorded, pause it, export it or clear it."
+        )
+      }
+    }
+  }
 
 #endif

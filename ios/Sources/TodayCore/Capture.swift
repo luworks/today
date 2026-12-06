@@ -207,16 +207,17 @@ public enum CaptureParser {
     "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
   ]
 
+  private static let leadingMonthPattern =
+    #"^(?:(明年|今年|[0-9]{4}年)\s*([0-9]{1,2})月(?!\s*[0-9])|next\s+(January|February|March|April|May|June|July|August|September|October|November|December)\b(?!\s*[0-9]))\s*[,，:]?\s*"#
+
   /// A month is context, not an exact due date. Keep it in the title and notes instead of
   /// inventing a day. The remaining action also supplies the new-message routing boundary.
   public static func leadingMonth(
     _ raw: String, now: Date = .now, calendar: Calendar = .current
   ) -> (action: String, label: String)? {
     let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    let pattern =
-      #"^(?:(明年|今年|[0-9]{4}年)\s*([0-9]{1,2})月(?!\s*[0-9])|next\s+(January|February|March|April|May|June|July|August|September|October|November|December)\b(?!\s*[0-9]))\s*[,，:]?\s*"#
-    guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
-      let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+    guard
+      let match = RegexCache.firstMatch(leadingMonthPattern, in: text, caseInsensitive: true),
       let prefix = Range(match.range, in: text)
     else { return nil }
     func group(_ n: Int) -> String? {
@@ -245,14 +246,59 @@ public enum CaptureParser {
     return (action, label)
   }
 
+  private static let bookingActionPattern =
+    #"^(?:(?:please|can you|could you)\s+|请|帮我)?(?:book\s+(?:(?:a|an|the|my)\s+)?(?:doctor|dentist|appointment|annual\s+check)|预约(?!了|好|过)\S)"#
+
   /// Booking is a personal action, even when its object is an appointment or meeting.
   public static func isBookingAction(_ raw: String) -> Bool {
     let text = leadingMonth(raw)?.action ?? raw
-    return text.range(
-      of:
-        #"^(?:(?:please|can you|could you)\s+|请|帮我)?(?:book\s+(?:(?:a|an|the|my)\s+)?(?:doctor|dentist|appointment|annual\s+check)|预约(?!了|好|过)\S)"#,
-      options: [.regularExpression, .caseInsensitive]) != nil
+    return RegexCache.containsMatch(bookingActionPattern, in: text, caseInsensitive: true)
   }
+
+  private static let repeatPatterns: [(String, RepeatRule)] = [
+    (#"\bevery\s+weekday\b|\bweekdays\b|每(?:个)?工作日|工作日"#, .weekdays),
+    (#"\bevery\s+weekends?\b|\bweekends\b|每(?:个)?周末"#, .weeklyOn([1, 7])),
+    (#"\bevery\s*day\b|\bdaily\b|每天|每日"#, .daily),
+    (#"\bevery\s*week\b|\bweekly\b|每周|每星期"#, .weekly),
+    (#"\bevery\s*month\b|\bmonthly\b|每月|每个月"#, .monthly),
+    (#"\bevery\s*year\b|\byearly\b|\bannually\b|每年"#, .yearly),
+  ]
+
+  private static let dayWordPatterns: [(String, Int, String?, Bool)] = [
+    (lead + #"\bday\s+after\s+tomorrow\b"#, 2, nil, false),
+    (lead + "大后天", 3, nil, true), (lead + "后天", 2, nil, true),
+    (lead + "后儿个", 2, nil, true), (lead + "后儿", 2, nil, true),
+    (lead + "明天", 1, nil, true), (lead + "明儿个", 1, nil, true),
+    (lead + "明儿", 1, nil, true), (lead + "今天", 0, nil, true),
+    (lead + "今儿个", 0, nil, true), (lead + "今儿", 0, nil, true),
+    (lead + "明早", 1, "上午", true), (lead + "明晚", 1, "晚上", true),
+    (lead + "今早", 0, "上午", true), (lead + "今晚", 0, "晚上", true),
+    (lead + #"\b(?:tomorrow|tomorow|tommorow|tmrw|tmr|2morrow|2mrw)\b"#, 1, nil, false),
+    (lead + #"\btonight\b"#, 0, "晚上", false), (lead + #"\btoday\b"#, 0, nil, false),
+  ]
+
+  private static let englishWeekdayAlternation = weekdayNames.map(\.0).joined(separator: "|")
+  private static let nextEnglishWeekdayPattern =
+    lead + #"\bnext\s+("# + englishWeekdayAlternation + #")\b"#
+  private static let englishWeekdayPattern = lead + #"\b("# + englishWeekdayAlternation + #")\b"#
+  private static let englishMonthDatePattern =
+    lead + #"\b("# + months.joined(separator: "|") + #")[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b"#
+  private static let rangeENPattern =
+    lead
+    + #"(?<![:：.\d])\b(\d{1,2})(?:[:：](\d{2}))?\s*(am|pm)?\s*(?:-|–|to|~)\s*(\d{1,2})(?:[:：](\d{2}))?\s*(am|pm)\b"#
+  private static let bareRangePattern =
+    lead
+    + #"(?<![:：.\d])\b(\d{1,2})(?:[:：](\d{2}))?\s*(?:to|-|–|until|till)\s*(\d{1,2})(?:[:：](\d{2}))?\b(?!\s*(?:am|pm|%|\d|:|分|个|人|天|号|月|日))"#
+  private static let rangeZHPattern =
+    #"(?:从\s*)?(凌晨|清晨|早晨|上午|早上|中午|下午|傍晚|晚上)?\s*(?:从\s*)?(?<![:：.\d])(\d{1,2})(?:[:：](\d{2})|点(半)?)?\s*(?:到|至|-|~)\s*(\d{1,2})(?:[:：](\d{2})|点(半)?)"#
+  private static let clockColonPattern =
+    lead + #"(凌晨|清晨|早晨|上午|早上|中午|下午|傍晚|晚上)?\s*(\d{1,2})[:：](\d{2})\s*(am|pm)?(?![a-z0-9])"#
+  private static let clockAmPmPattern = lead + #"\b(\d{1,2})\s*(am|pm)\b"#
+  private static let clockChinesePattern =
+    #"(凌晨|清晨|早晨|上午|早上|中午|下午|傍晚|晚上)?\s*(\d{1,2})\s*点\s*(半|(\d{1,2})\s*分?)?\s*整?\s*(?:左右|前后)?\s*(之?前)?"#
+  private static let noonPattern = lead + #"\bnoon\b|中午"#
+  private static let midnightPattern = lead + #"\bmidnight\b"#
+  private static let titleEdgePunct = CharacterSet(charactersIn: " ,，。.、")
 
   /// `alarm` says the words are an alarm's time even when they don't say so ("6:15 tomorrow" handed
   /// over by the agent): an ambiguous hour is then in the morning, as in Apple Clock.
@@ -287,15 +333,7 @@ public enum CaptureParser {
     }
 
     // Repeat ("every day", "weekly", "每天"…). Weekday first so "every weekday" isn't read as "every week".
-    let repeats: [(String, RepeatRule)] = [
-      (#"\bevery\s+weekday\b|\bweekdays\b|每(?:个)?工作日|工作日"#, .weekdays),
-      (#"\bevery\s+weekends?\b|\bweekends\b|每(?:个)?周末"#, .weeklyOn([1, 7])),
-      (#"\bevery\s*day\b|\bdaily\b|每天|每日"#, .daily),
-      (#"\bevery\s*week\b|\bweekly\b|每周|每星期"#, .weekly),
-      (#"\bevery\s*month\b|\bmonthly\b|每月|每个月"#, .monthly),
-      (#"\bevery\s*year\b|\byearly\b|\bannually\b|每年"#, .yearly),
-    ]
-    for (pattern, rule) in repeats where take(pattern, from: &text) != nil {
+    for (pattern, rule) in repeatPatterns where take(pattern, from: &text) != nil {
       repeatRule = rule.rawValue
       if rule == .weekdays {
         setDay(
@@ -325,28 +363,24 @@ public enum CaptureParser {
       setDay(target)
     }
 
+    let isASCII = text.allSatisfy(\.isASCII)
+
     // Relative day words.
     // Some day words also say which half of the day a bare hour means ("今晚8点" is 20:00, "明早6点" is 06:00).
-    let dayWords: [(String, Int, String?)] = [
-      (#"\bday\s+after\s+tomorrow\b"#, 2, nil), ("大后天", 3, nil), ("后天", 2, nil), ("后儿个", 2, nil),
-      ("后儿", 2, nil), ("明天", 1, nil), ("明儿个", 1, nil), ("明儿", 1, nil),
-      ("今天", 0, nil), ("今儿个", 0, nil), ("今儿", 0, nil),
-      ("明早", 1, "上午"), ("明晚", 1, "晚上"), ("今早", 0, "上午"), ("今晚", 0, "晚上"),
-      (#"\b(?:tomorrow|tomorow|tommorow|tmrw|tmr|2morrow|2mrw)\b"#, 1, nil),
-      (#"\btonight\b"#, 0, "晚上"), (#"\btoday\b"#, 0, nil),
-    ]
     var impliedPeriod: String?
-    for (word, n, period) in dayWords where take(lead + word, from: &text) != nil {
-      setDay(offset(n))
-      impliedPeriod = period
-      break
+    for (pattern, n, period, chineseOnly) in dayWordPatterns {
+      if chineseOnly && isASCII { continue }
+      if take(pattern, from: &text) != nil {
+        setDay(offset(n))
+        impliedPeriod = period
+        break
+      }
     }
     // An alarm request means a morning hour unless it says otherwise ("wake me at 6:30" is 06:30, not 18:30).
     let isAlarm =
       alarm
-      || raw.range(
-        of: #"wake\s+me|\balarm\b|\btimer\b|计时|闹钟|起床|叫醒"#,
-        options: [.regularExpression, .caseInsensitive]) != nil
+      || RegexCache.containsMatch(
+        #"wake\s+me|\balarm\b|\btimer\b|计时|闹钟|起床|叫醒"#, in: raw, caseInsensitive: true)
     let defaultPeriod = impliedPeriod ?? (isAlarm ? "上午" : nil)
 
     // "by end of day" / EOD: no clock time.
@@ -354,7 +388,7 @@ public enum CaptureParser {
 
     // Weekend (= Saturday), end of month, "下个月3号", "下下周一".
     if !hasDay {
-      if let m = take(#"下下(?:周|星期|礼拜)([一二三四五六日天])"#, from: &text) {
+      if !isASCII, let m = take(#"下下(?:周|星期|礼拜)([一二三四五六日天])"#, from: &text) {
         setDay(
           nextWeek(chinese(m[0]), today: today, calendar: calendar).flatMap {
             calendar.date(byAdding: .day, value: 7, to: $0)
@@ -374,39 +408,37 @@ public enum CaptureParser {
         from: &text) != nil
       {
         setDay(monthEnd(offset: 0, today: today, calendar: calendar))
-      } else if let m = take(#"下个?月\s*(\d{1,2})\s*[号日]"#, from: &text), let d = Int(m[0] ?? "") {
+      } else if !isASCII, let m = take(#"下个?月\s*(\d{1,2})\s*[号日]"#, from: &text),
+        let d = Int(m[0] ?? "")
+      {
         setDay(dayInMonth(d, offset: 1, today: today, calendar: calendar))
       }
     }
 
     // Weekdays: "next Monday" / 下周一 = next week's; "Friday" / 周五 = the next one after today.
     if !hasDay {
-      let english = weekdayNames.map(\.0).joined(separator: "|")
-      if let m = take(lead + #"\bnext\s+("# + english + #")\b"#, from: &text) {
+      if let m = take(nextEnglishWeekdayPattern, from: &text) {
         setDay(nextWeek(weekday(m[0]), today: today, calendar: calendar))
-      } else if let m = take(#"(?<!一)下(?:周|星期|礼拜)([一二三四五六日天])"#, from: &text) {
+      } else if !isASCII, let m = take(#"(?<!一)下(?:周|星期|礼拜)([一二三四五六日天])"#, from: &text) {
         setDay(nextWeek(chinese(m[0]), today: today, calendar: calendar))
-      } else if let m = take(lead + #"\b("# + english + #")\b"#, from: &text) {
+      } else if let m = take(englishWeekdayPattern, from: &text) {
         setDay(upcoming(weekday(m[0]), today: today, calendar: calendar))
-      } else if let m = take(#"(?:这个?|本)(?:周|星期|礼拜)([一二三四五六日天])"#, from: &text) {
+      } else if !isASCII, let m = take(#"(?:这个?|本)(?:周|星期|礼拜)([一二三四五六日天])"#, from: &text) {
         setDay(upcoming(chinese(m[0]), today: today, calendar: calendar, allowToday: true))
-      } else if let m = take(#"(?:周|星期|礼拜)([一二三四五六日天])"#, from: &text) {
+      } else if !isASCII, let m = take(#"(?:周|星期|礼拜)([一二三四五六日天])"#, from: &text) {
         setDay(upcoming(chinese(m[0]), today: today, calendar: calendar))
       }
     }
 
     // Calendar dates: "Oct 20", "October 20th", "10/20", "10月20日".
     if !hasDay {
-      let monthPattern =
-        lead + #"\b("# + months.joined(separator: "|")
-        + #")[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b"#
-      if let m = take(monthPattern, from: &text),
+      if let m = take(englishMonthDatePattern, from: &text),
         let mi = months.firstIndex(of: String((m[0] ?? "").lowercased().prefix(3))),
         let d = Int(m[1] ?? "")
       {
         setDay(date(month: mi + 1, day: d, today: today, calendar: calendar))
-      } else if let m = take(#"(\d{1,2})月(\d{1,2})[日号]?"#, from: &text), let mo = Int(m[0] ?? ""),
-        let d = Int(m[1] ?? "")
+      } else if !isASCII, let m = take(#"(\d{1,2})月(\d{1,2})[日号]?"#, from: &text),
+        let mo = Int(m[0] ?? ""), let d = Int(m[1] ?? "")
       {
         setDay(date(month: mo, day: d, today: today, calendar: calendar))
       } else if let m = take(lead + #"\b(\d{1,2})/(\d{1,2})\b"#, from: &text),
@@ -419,7 +451,7 @@ public enum CaptureParser {
       {
         // "the 22nd", "on the 1st": this month if it hasn't passed, else next month.
         setDay(dayInMonth(d, offset: nil, today: today, calendar: calendar))
-      } else if let m = take(#"(?<![\d月])(\d{1,2})\s*[号日](?![楼线门口店])"#, from: &text),
+      } else if !isASCII, let m = take(#"(?<![\d月])(\d{1,2})\s*[号日](?![楼线门口店])"#, from: &text),
         let d = Int(m[0] ?? "")
       {
         setDay(dayInMonth(d, offset: nil, today: today, calendar: calendar))
@@ -430,12 +462,7 @@ public enum CaptureParser {
     var hour: Int? = relativeHour
     var minute = relativeMinute
     var duration: Int?
-    let rangeEN =
-      lead
-      + #"(?<![:：.\d])\b(\d{1,2})(?:[:：](\d{2}))?\s*(am|pm)?\s*(?:-|–|to|~)\s*(\d{1,2})(?:[:：](\d{2}))?\s*(am|pm)\b"#
-    let rangeZH =
-      #"(?:从\s*)?(凌晨|清晨|早晨|上午|早上|中午|下午|傍晚|晚上)?\s*(?:从\s*)?(?<![:：.\d])(\d{1,2})(?:[:：](\d{2})|点(半)?)?\s*(?:到|至|-|~)\s*(\d{1,2})(?:[:：](\d{2})|点(半)?)"#
-    if let m = take(rangeEN, from: &text) {
+    if let m = take(rangeENPattern, from: &text) {
       let endPeriod = m[5]
       let endH = adjust(Int(m[3] ?? ""), period: endPeriod)
       let endM = Int(m[4] ?? "") ?? 0
@@ -445,26 +472,20 @@ public enum CaptureParser {
       hour = startH
       minute = Int(m[1] ?? "") ?? 0
       if let h = hour, let e = endH { duration = (e * 60 + endM) - (h * 60 + minute) }
-    } else if let g = peek(
-      lead
-        + #"(?<![:：.\d])\b(\d{1,2})(?:[:：](\d{2}))?\s*(?:to|-|–|until|till)\s*(\d{1,2})(?:[:：](\d{2}))?\b(?!\s*(?:am|pm|%|\d|:|分|个|人|天|号|月|日))"#,
-      in: text),
+    } else if let g = peek(bareRangePattern, in: text),
       let a = Int(g[0] ?? ""), let b = Int(g[2] ?? ""), (1...12).contains(a), (1...12).contains(b),
       g[1] != nil || g[3] != nil || b != a,
       let startH = adjust(a, period: nil), let endH = adjust(b, period: nil),
       endH > startH
         || (endH * 60 + (Int(g[3] ?? "") ?? 0)) > (startH * 60 + (Int(g[1] ?? "") ?? 0)),
       endH - startH <= 8,
-      take(
-        lead
-          + #"(?<![:：.\d])\b(\d{1,2})(?:[:：](\d{2}))?\s*(?:to|-|–|until|till)\s*(\d{1,2})(?:[:：](\d{2}))?\b(?!\s*(?:am|pm|%|\d|:|分|个|人|天|号|月|日))"#,
-        from: &text) != nil
+      take(bareRangePattern, from: &text) != nil
     {
       // "10 to 11", "wed 10 to 12" with no am / pm: same rules as a single bare hour.
       hour = startH
       minute = Int(g[1] ?? "") ?? 0
       duration = (endH * 60 + (Int(g[3] ?? "") ?? 0)) - (startH * 60 + minute)
-    } else if let m = take(rangeZH, from: &text) {
+    } else if !isASCII, let m = take(rangeZHPattern, from: &text) {
       hour = adjust(Int(m[1] ?? ""), period: m[0] ?? defaultPeriod)
       minute = m[3] != nil ? 30 : Int(m[2] ?? "") ?? 0
       let endH = adjust(Int(m[4] ?? ""), period: m[0] ?? defaultPeriod)
@@ -477,25 +498,19 @@ public enum CaptureParser {
     if duration == nil, let d = takeDurationMinutes(from: &text) { duration = d }
     if hour != nil {
       // already set by a range
-    } else if let m = take(
-      lead + #"(凌晨|清晨|早晨|上午|早上|中午|下午|傍晚|晚上)?\s*(\d{1,2})[:：](\d{2})\s*(am|pm)?(?![a-z0-9])"#,
-      from: &text)
-    {
+    } else if let m = take(clockColonPattern, from: &text) {
       hour = adjust(Int(m[1] ?? ""), period: m[0] ?? m[3] ?? defaultPeriod)
       minute = Int(m[2] ?? "") ?? 0
-    } else if let m = take(lead + #"\b(\d{1,2})\s*(am|pm)\b"#, from: &text) {
+    } else if let m = take(clockAmPmPattern, from: &text) {
       hour = adjust(Int(m[0] ?? ""), period: m[1])
-    } else if let m = take(
-      #"(凌晨|清晨|早晨|上午|早上|中午|下午|傍晚|晚上)?\s*(\d{1,2})\s*点\s*(半|(\d{1,2})\s*分?)?\s*整?\s*(?:左右|前后)?\s*(之?前)?"#,
-      from: &text)
-    {
+    } else if !isASCII, let m = take(clockChinesePattern, from: &text) {
       hour = adjust(Int(m[1] ?? ""), period: m[0] ?? defaultPeriod)
       minute = m[2] == "半" ? 30 : Int(m[3] ?? "") ?? 0
       // "下午5点前" with no day is a deadline today.
       if m[4] != nil, !hasDay { setDay(today) }
-    } else if take(lead + #"\bnoon\b|中午"#, from: &text) != nil {
+    } else if take(noonPattern, from: &text) != nil {
       hour = 12
-    } else if take(lead + #"\bmidnight\b"#, from: &text) != nil {
+    } else if take(midnightPattern, from: &text) != nil {
       hour = 0
     } else if let m = take(#"\bat\s+(\d{1,2})\b(?![:/])"#, from: &text) {
       hour = adjust(Int(m[0] ?? ""), period: defaultPeriod)
@@ -533,7 +548,7 @@ public enum CaptureParser {
       .components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(
         separator: " "
       )
-      .trimmingCharacters(in: CharacterSet(charactersIn: " ,，。.、"))
+      .trimmingCharacters(in: titleEdgePunct)
     var connectors: Set<String> = ["at", "on", "by", "due", "before", "this", "next", "every"]
     // The time-range parser removes the hours in "review from 2pm to 3pm".
     if hour != nil, duration != nil { connectors.insert("from") }
@@ -542,8 +557,7 @@ public enum CaptureParser {
     while let first = words.first, connectors.contains(first.lowercased()), words.count > 1 {
       words.removeFirst()
     }
-    title = words.joined(separator: " ").trimmingCharacters(
-      in: CharacterSet(charactersIn: " ,，。.、"))
+    title = words.joined(separator: " ").trimmingCharacters(in: titleEdgePunct)
 
     title = cleanTitle(title, raw: raw)
     let finalTitle = title.isEmpty ? raw : title
@@ -567,15 +581,16 @@ public enum CaptureParser {
   /// True when the sentence is about time to work on something ("work on the report for 2 hours", "专注写方案"), not a
   /// reminder. Words that ask to be reminded win: "remind me to work on X at 3" is a reminder.
   static func isWorkTime(_ raw: String, hasLength: Bool) -> Bool {
-    let remind = #"\bremind(?:er)?\b|\balert\s+me\b|\bping\s+me\b|\bnotify\s+me\b|提醒|通知我|叫我"#
-    if raw.range(of: remind, options: [.regularExpression, .caseInsensitive]) != nil {
+    if RegexCache.containsMatch(
+      #"\bremind(?:er)?\b|\balert\s+me\b|\bping\s+me\b|\bnotify\s+me\b|提醒|通知我|叫我"#,
+      in: raw, caseInsensitive: true)
+    {
       return false
     }
     if hasLength { return true }
-    return raw.range(
-      of:
-        #"\bwork(?:ing)?\s+on\b|\bfocus\s+(?:on|time)\b|\btime\s*block\b|\bblock\s+(?:out\s+)?(?:time|my)\b|专注|集中精力|安排时间"#,
-      options: [.regularExpression, .caseInsensitive]) != nil
+    return RegexCache.containsMatch(
+      #"\bwork(?:ing)?\s+on\b|\bfocus\s+(?:on|time)\b|\btime\s*block\b|\bblock\s+(?:out\s+)?(?:time|my)\b|专注|集中精力|安排时间"#,
+      in: raw, caseInsensitive: true)
   }
 
   private static let eventWords = [
@@ -604,10 +619,14 @@ public enum CaptureParser {
   static let englishWeeklyDays =
     #"\bevery\s+"# + englishDay + #"(?:\s*(?:,\s*(?:and\s+)?|and\s+|&\s*)(?:every\s+)?"#
     + englishDay + #")*"#
+  private static let weeklyDaysPattern = chineseWeeklyDays + "|" + englishWeeklyDays
+  private static let englishWeekdayWordPatterns: [(String, Int)] = weekdayNames.map {
+    ("\\b" + $0.0 + "s?\\b", $0.1)
+  }
 
   private static func takeWeeklyDays(from text: inout String) -> [Int] {
-    let pattern = chineseWeeklyDays + "|" + englishWeeklyDays
-    guard let range = text.range(of: pattern, options: [.regularExpression, .caseInsensitive])
+    guard
+      let range = RegexCache.firstRange(weeklyDaysPattern, in: text, caseInsensitive: true)
     else { return [] }
     let phrase = String(text[range])
     text.replaceSubrange(range, with: " ")
@@ -617,8 +636,8 @@ public enum CaptureParser {
     let lower = phrase.lowercased()
     return Array(
       Set(
-        weekdayNames.compactMap { name, day in
-          lower.range(of: "\\b" + name + "s?\\b", options: .regularExpression) == nil ? nil : day
+        englishWeekdayWordPatterns.compactMap { pattern, day in
+          RegexCache.containsMatch(pattern, in: lower) ? day : nil
         })
     ).sorted()
   }
@@ -666,9 +685,9 @@ public enum CaptureParser {
 
   /// Capture groups of the first match, without removing it.
   private static func peek(_ pattern: String, in text: String) -> [String?]? {
-    guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
-      let m = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))
-    else { return nil }
+    guard let m = RegexCache.firstMatch(pattern, in: text, caseInsensitive: true) else {
+      return nil
+    }
     return (1..<max(m.numberOfRanges, 1)).map { i in
       Range(m.range(at: i), in: text).map { String(text[$0]) }
     }
@@ -690,14 +709,28 @@ public enum CaptureParser {
     #"\s*提醒我$"#,
     #"[,，\s]+remind me[.!]*$"#,
   ]
+  private static let requestBodyPattern =
+    #"^(?:(?:请|麻烦(?:你)?|帮我)\s*)*提醒(?:我|一下|(?=\s))\s*|^(?:(?:can|could|would|will)\s+(?:you|u)\s+)?(?:please\s+|pls\s+)?remind\s+me\b\s*(?:to\b\s*)?"#
+  private static let titleAbbreviations: [(String, String)] = [
+    (#"\bappts?\b"#, "appointment"), (#"\bmtg\b"#, "meeting"), (#"\bw/"#, "with"),
+  ]
+  private static let fillerTokens: Set<String> = ["那个", "就是", "嗯", "呃", "uh", "um", "like"]
+  private static let standaloneConnectors: Set<String> = [
+    "然后", "的时候", "时候", "then", "and", "and then", "接着",
+  ]
+  private static let edgeConnectorPatterns = [
+    #"^(?:然后|接着)[，,]?\s*(?=\S)"#, #"(?<=\S)[，,]?\s*(?:然后|接着)$"#,
+    #"(?i)^(?:and\s+then|then|and)\s+(?=\S)"#, #"(?i)(?<=\S)\s+(?:and\s+then|then|and)$"#,
+  ]
 
   /// Clean request syntax without rewriting the requested action or its modality.
   /// Also accepts model titles whose time words have already been removed.
   public static func cleanRequestTitle(_ title: String) -> String {
     var text = title
     // Generated Chinese wrappers describe the request, not the task itself.
-    if let start = text.range(of: #"^(?:请|帮我)?(?:设置|设定|创建|添加)"#, options: .regularExpression),
-      let end = text.range(of: #"的提醒(?:事项)?[。.!！]*$"#, options: .regularExpression),
+    if !text.allSatisfy(\.isASCII),
+      let start = RegexCache.firstRange(#"^(?:请|帮我)?(?:设置|设定|创建|添加)"#, in: text),
+      let end = RegexCache.firstRange(#"的提醒(?:事项)?[。.!！]*$"#, in: text),
       start.upperBound < end.lowerBound
     {
       text = String(text[start.upperBound..<end.lowerBound])
@@ -717,15 +750,15 @@ public enum CaptureParser {
   private static func stripTemporalConnector(_ title: String) -> String {
     // A removed clock time can leave "的时候提醒我…" at the start. Do not remove
     // a condition inside the action ("下雨的时候带伞") or "时候到了检查烤箱".
-    title.replacingOccurrences(
-      of: #"^的时候(?:吧)?[，,\s]*(?:就\s*(?=提醒))?"#, with: "", options: .regularExpression)
+    guard title.hasPrefix("的时候") else { return title }
+    return RegexCache.replacingMatches(
+      #"^的时候(?:吧)?[，,\s]*(?:就\s*(?=提醒))?"#, in: title, with: "")
   }
 
   private static func requestBody(_ title: String) -> String? {
     if let body = CaptureLeadIn.strip(title) { return body }
-    let pattern =
-      #"^(?:(?:请|麻烦(?:你)?|帮我)\s*)*提醒(?:我|一下|(?=\s))\s*|^(?:(?:can|could|would|will)\s+(?:you|u)\s+)?(?:please\s+|pls\s+)?remind\s+me\b\s*(?:to\b\s*)?"#
-    guard let range = title.range(of: pattern, options: [.regularExpression, .caseInsensitive])
+    guard
+      let range = RegexCache.firstRange(requestBodyPattern, in: title, caseInsensitive: true)
     else { return nil }
     let body = title[range.upperBound...].trimmingCharacters(in: titleBoundary)
     return body.isEmpty ? nil : body
@@ -733,32 +766,30 @@ public enum CaptureParser {
 
   /// What is left of a line once date, time and repeat words are gone: no filler words, no deadline leftovers, no emoji.
   private static func cleanTitle(_ title: String, raw: String) -> String {
-    var t = String(
-      title.unicodeScalars.filter {
-        !($0.properties.isEmojiPresentation || $0.value == 0xFE0F || $0.value == 0x200D)
-      })
-    t = t.replacingOccurrences(
-      of: #"\b(?:sometime|kind of|sort of)\b"#, with: " ",
-      options: [.regularExpression, .caseInsensitive])
-    for (abbr, full) in [
-      (#"\bappts?\b"#, "appointment"), (#"\bmtg\b"#, "meeting"), (#"\bw/"#, "with"),
-    ] {
-      t = t.replacingOccurrences(
-        of: abbr, with: full, options: [.regularExpression, .caseInsensitive])
+    var t =
+      title.allSatisfy(\.isASCII)
+      ? title
+      : String(
+        title.unicodeScalars.filter {
+          !($0.properties.isEmojiPresentation || $0.value == 0xFE0F || $0.value == 0x200D)
+        })
+    t = RegexCache.replacingMatches(
+      #"\b(?:sometime|kind of|sort of)\b"#, in: t, with: " ", caseInsensitive: true)
+    for (abbr, full) in titleAbbreviations {
+      t = RegexCache.replacingMatches(abbr, in: t, with: full, caseInsensitive: true)
     }
     // A part of the day with no clock time is not part of the thing itself.
-    t = t.replacingOccurrences(
-      of: #"\b(?:in the |this )?(?:morning|afternoon|evening|tonight)\b"#, with: " ",
-      options: [.regularExpression, .caseInsensitive])
-    t = t.replacingOccurrences(
-      of: #"(?:^|\s)(?:早上|上午|下午|晚上|中午|大概|左右|差不多)(?=\s|$)"#, with: " ", options: .regularExpression)
-    t = t.replacingOccurrences(
-      of: #"\s(?:左右|大概|ish)(?=\s|$)|^(?:左右|大概)\s"#, with: " ",
-      options: [.regularExpression, .caseInsensitive])
-    let deadlineWord =
-      raw.range(
-        of: #"[周号日天点底末礼拜\d](?:之?前|以前)|\bby\b|\bbefore\b|之前"#,
-        options: [.regularExpression, .caseInsensitive]) != nil
+    t = RegexCache.replacingMatches(
+      #"\b(?:in the |this )?(?:morning|afternoon|evening|tonight)\b"#, in: t, with: " ",
+      caseInsensitive: true)
+    if !t.allSatisfy(\.isASCII) {
+      t = RegexCache.replacingMatches(
+        #"(?:^|\s)(?:早上|上午|下午|晚上|中午|大概|左右|差不多)(?=\s|$)"#, in: t, with: " ")
+    }
+    t = RegexCache.replacingMatches(
+      #"\s(?:左右|大概|ish)(?=\s|$)|^(?:左右|大概)\s"#, in: t, with: " ", caseInsensitive: true)
+    let deadlineWord = RegexCache.containsMatch(
+      #"[周号日天点底末礼拜\d](?:之?前|以前)|\bby\b|\bbefore\b|之前"#, in: raw, caseInsensitive: true)
     var changed = true
     // "帮我增加一个 reminder 吧：我需要…": the lead-in goes, and what the user wrote after it is kept as it is.
     var hadLeadIn = false
@@ -775,17 +806,18 @@ public enum CaptureParser {
         hadLeadIn = true
         changed = true
       }
-      for pattern in leadingFillers where !hadLeadIn && !isBookingAction(t) {
-        if let r = t.range(of: pattern, options: [.regularExpression, .caseInsensitive]),
-          !r.isEmpty, r.lowerBound == t.startIndex
-        {
-          t.removeSubrange(r)
-          changed = true
+      if !hadLeadIn && !isBookingAction(t) {
+        for pattern in leadingFillers {
+          if let r = RegexCache.firstRange(pattern, in: t, caseInsensitive: true),
+            !r.isEmpty, r.lowerBound == t.startIndex
+          {
+            t.removeSubrange(r)
+            changed = true
+          }
         }
       }
       for pattern in trailingFillers {
-        if let r = t.range(of: pattern, options: [.regularExpression, .caseInsensitive]), !r.isEmpty
-        {
+        if let r = RegexCache.firstRange(pattern, in: t, caseInsensitive: true), !r.isEmpty {
           t.removeSubrange(r)
           changed = true
         }
@@ -812,9 +844,8 @@ public enum CaptureParser {
           changed = true
         }
       }
-      t = t.split(separator: " ").filter {
-        !["那个", "就是", "嗯", "呃", "uh", "um", "like"].contains($0.lowercased())
-      }.joined(separator: " ")
+      t = t.split(separator: " ").filter { !fillerTokens.contains($0.lowercased()) }.joined(
+        separator: " ")
       let trimmed = trimConnectors(t)
       if trimmed != t {
         t = trimmed
@@ -828,12 +859,15 @@ public enum CaptureParser {
   /// "Call mom and", "then buy milk". Only words at the ends of the title, or at the start of a word that follows the gap
   /// a removed time left, so "下雨的时候带伞" keeps its own "的时候".
   private static func trimConnectors(_ title: String) -> String {
-    let alone: Set<String> = ["然后", "的时候", "时候", "then", "and", "and then", "接着"]
     var tokens = title.split(separator: " ").map(String.init)
-    while let first = tokens.first, tokens.count > 1, alone.contains(first.lowercased()) {
+    while let first = tokens.first, tokens.count > 1,
+      standaloneConnectors.contains(first.lowercased())
+    {
       tokens.removeFirst()
     }
-    while let last = tokens.last, tokens.count > 1, alone.contains(last.lowercased()) {
+    while let last = tokens.last, tokens.count > 1,
+      standaloneConnectors.contains(last.lowercased())
+    {
       tokens.removeLast()
     }
     func isCJKEnd(_ s: String) -> Bool {
@@ -857,13 +891,10 @@ public enum CaptureParser {
       }
     }
     var result = out.joined(separator: " ")
-    for p in [
-      #"^(?:然后|接着)[，,]?\s*(?=\S)"#, #"(?<=\S)[，,]?\s*(?:然后|接着)$"#,
-      #"(?i)^(?:and\s+then|then|and)\s+(?=\S)"#, #"(?i)(?<=\S)\s+(?:and\s+then|then|and)$"#,
-    ] {
-      result = result.replacingOccurrences(of: p, with: "", options: .regularExpression)
+    for p in edgeConnectorPatterns {
+      result = RegexCache.replacingMatches(p, in: result, with: "")
     }
-    return result.trimmingCharacters(in: CharacterSet(charactersIn: " ,，。.、"))
+    return result.trimmingCharacters(in: titleEdgePunct)
   }
 
   // MARK: Chinese numerals, month days, relative times
@@ -872,31 +903,38 @@ public enum CaptureParser {
     "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
     "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
   ]
+  private static let englishHourWords = englishHours.keys.sorted().joined(separator: "|")
+  private static let englishMinutes: [String: String] = [
+    "thirty": ":30", "fifteen": ":15", "forty five": ":45", "forty-five": ":45", "o'clock": "",
+    "oclock": "",
+  ]
+  private static let halfQuarterPattern =
+    #"\b(?:at|around|about|by|until|till)?\s*(?:like\s+)?(half|quarter)\s+(past|to)\s+("#
+    + englishHourWords + #"|\d{1,2})\b"#
+  private static let militaryTimePattern =
+    #"(?:(?<![\d:/.,$-])(?:(?:at|by|alarm|before|until|@)\s*)(?:[01]\d|2[0-3])[0-5]\d(?!\d))|(?:(?<![\d:/.,$-])(?:[01]\d|2[0-3])[0-5]\d(?=前))"#
+  private static let englishWordAmPmPattern =
+    #"\b("# + englishHourWords + #")\s*(a\.?m\.?|p\.?m\.?)(?![a-z])"#
+  private static let englishAtWordPattern =
+    #"\b(?:at|to|by|around|about|until|till)\s+(?:(?:like|uh|um|er)\s+)*("# + englishHourWords
+    + #")(?:\s+(thirty|fifteen|forty[- ]five|o'?clock))?"#
+    + #"(?=\s*(?:$|[,.!?;:)]|(?:am|pm|on|tomorrow|today|tonight|instead|please|thanks|then|and|for|with|in|i|ish)\b))"#
 
   /// "three pm" → "3 pm"; "to like four thirty" → "at 4:30"; "at five" → "at 5". Only after a time preposition or before am/pm,
   /// so "one more thing" and "at one point" stay words.
   private static func normalizeEnglishClock(_ text: String) -> String {
-    let words = englishHours.keys.joined(separator: "|")
-    let minutes = [
-      "thirty": ":30", "fifteen": ":15", "forty five": ":45", "forty-five": ":45", "o'clock": "",
-      "oclock": "",
-    ]
     var s = text
     func rewrite(_ pattern: String, _ build: (NSTextCheckingResult, NSString) -> String) {
-      guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
-        return
-      }
+      let found = RegexCache.matches(pattern, in: s, caseInsensitive: true)
+      guard !found.isEmpty else { return }
       var ns = s as NSString
-      for m in re.matches(in: s, range: NSRange(location: 0, length: ns.length)).reversed() {
+      for m in found.reversed() {
         ns = ns.replacingCharacters(in: m.range, with: build(m, ns)) as NSString
       }
       s = ns as String
     }
     // "half past six", "quarter past four", "quarter to eight"
-    rewrite(
-      #"\b(?:at|around|about|by|until|till)?\s*(?:like\s+)?(half|quarter)\s+(past|to)\s+("# + words
-        + #"|\d{1,2})\b"#
-    ) { m, ns in
+    rewrite(halfQuarterPattern) { m, ns in
       let kind = ns.substring(with: m.range(at: 1)).lowercased()
       let dir = ns.substring(with: m.range(at: 2)).lowercased()
       let hs = ns.substring(with: m.range(at: 3)).lowercased()
@@ -905,30 +943,23 @@ public enum CaptureParser {
       return "at \((h + 10) % 12 + 1):" + (kind == "half" ? "30" : "45")
     }
     // Military time: "1700前", "alarm 0545", "at 1830".
-    rewrite(
-      #"(?:(?<![\d:/.,$-])(?:(?:at|by|alarm|before|until|@)\s*)(?:[01]\d|2[0-3])[0-5]\d(?!\d))|(?:(?<![\d:/.,$-])(?:[01]\d|2[0-3])[0-5]\d(?=前))"#
-    ) { m, ns in
+    rewrite(militaryTimePattern) { m, ns in
       let raw = ns.substring(with: m.range)
       let digits = raw.filter(\.isNumber)
       let prefix = raw.hasPrefix(digits) ? "" : String(raw.prefix(raw.count - digits.count))
       return prefix + String(digits.prefix(2)) + ":" + String(digits.suffix(2))
     }
     // "three pm"
-    rewrite(#"\b("# + words + #")\s*(a\.?m\.?|p\.?m\.?)(?![a-z])"#) { m, ns in
+    rewrite(englishWordAmPmPattern) { m, ns in
       "\(englishHours[ns.substring(with: m.range(at: 1)).lowercased()] ?? 0) "
         + ns.substring(with: m.range(at: 2))
     }
     // "at five", "to like four thirty", "around six o'clock"
-    let after =
-      #"(?=\s*(?:$|[,.!?;:)]|(?:am|pm|on|tomorrow|today|tonight|instead|please|thanks|then|and|for|with|in|i|ish)\b))"#
-    rewrite(
-      #"\b(?:at|to|by|around|about|until|till)\s+(?:(?:like|uh|um|er)\s+)*("# + words
-        + #")(?:\s+(thirty|fifteen|forty[- ]five|o'?clock))?"# + after
-    ) { m, ns in
+    rewrite(englishAtWordPattern) { m, ns in
       let h = englishHours[ns.substring(with: m.range(at: 1)).lowercased()] ?? 0
       let mm =
         m.range(at: 2).location == NSNotFound
-        ? "" : (minutes[ns.substring(with: m.range(at: 2)).lowercased()] ?? "")
+        ? "" : (englishMinutes[ns.substring(with: m.range(at: 2)).lowercased()] ?? "")
       return "at \(h)\(mm)"
     }
     // "6:30 in the morning" → "6:30 am"; "at 7 in the evening" → "at 7 pm"
@@ -943,6 +974,9 @@ public enum CaptureParser {
 
   private static let digits: [Character: Int] = [
     "零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9,
+  ]
+  private static let allowedBeforeOne = [
+    "上午", "下午", "中午", "晚上", "凌晨", "早上", "清晨", "早晨", "傍晚", "到", "至", "在", "约", "于", "改到", "提前到",
   ]
 
   /// 0–99: 九, 十, 十二, 二十, 二十三.
@@ -963,14 +997,17 @@ public enum CaptureParser {
   /// 七点半 → 7点半, 十点十分 → 10点10分, 下个月三号 → 下个月3号, 十月二十日 → 10月20日. "一点" only counts as a clock time after a period word or 到/至/在/约/于
   /// (so "晚一点" stays a phrase).
   private static func normalizeChinese(_ text: String) -> String {
+    guard !text.allSatisfy(\.isASCII) else { return text }
     var s = text.replacingOccurrences(of: "点一刻", with: "点15分").replacingOccurrences(
       of: "点三刻", with: "点45分"
     )
     .replacingOccurrences(of: "点钟", with: "点")
     // 早八 / 晚七 = 早上8点 / 晚上7点
-    if let re = try? NSRegularExpression(pattern: #"([早晚])([五六七八九十]|十一|十二)(?![点分一二三四五六七八九十])"#) {
+    let earlyLateMatches = RegexCache.matches(
+      #"([早晚])([五六七八九十]|十一|十二)(?![点分一二三四五六七八九十])"#, in: s)
+    if !earlyLateMatches.isEmpty {
       var ns = s as NSString
-      for m in re.matches(in: s, range: NSRange(location: 0, length: ns.length)).reversed() {
+      for m in earlyLateMatches.reversed() {
         let n = chineseNumber(ns.substring(with: m.range(at: 2))) ?? 0
         ns =
           ns.replacingCharacters(
@@ -980,20 +1017,16 @@ public enum CaptureParser {
       s = ns as String
     }
     func replace(_ pattern: String, _ transform: (NSString, NSTextCheckingResult) -> String?) {
-      guard let re = try? NSRegularExpression(pattern: pattern) else { return }
+      let found = RegexCache.matches(pattern, in: s)
+      guard !found.isEmpty else { return }
       var result = s as NSString
-      for m in re.matches(in: s, range: NSRange(location: 0, length: (s as NSString).length))
-        .reversed()
-      {
+      for m in found.reversed() {
         if let r = transform(result, m) {
           result = result.replacingCharacters(in: m.range(at: 1), with: r) as NSString
         }
       }
       s = result as String
     }
-    let allowedBeforeOne = [
-      "上午", "下午", "中午", "晚上", "凌晨", "早上", "清晨", "早晨", "傍晚", "到", "至", "在", "约", "于", "改到", "提前到",
-    ]
     replace(#"([零一二两三四五六七八九十]{1,3})(?:点|号|月)"#) { str, m in
       let numeral = str.substring(with: m.range(at: 1))
       let end = m.range.location + m.range.length
@@ -1026,9 +1059,10 @@ public enum CaptureParser {
       chineseNumber(str.substring(with: m.range(at: 1))).map(String.init)
     }
     // 差一刻三点 = 2点45分, 差五分八点 = 7点55分
-    if let re = try? NSRegularExpression(pattern: #"差(一刻|\d{1,2}分|[五十]分)\s*(\d{1,2})\s*点"#) {
+    let missingMatches = RegexCache.matches(#"差(一刻|\d{1,2}分|[五十]分)\s*(\d{1,2})\s*点"#, in: s)
+    if !missingMatches.isEmpty {
       var ns = s as NSString
-      for m in re.matches(in: s, range: NSRange(location: 0, length: ns.length)).reversed() {
+      for m in missingMatches.reversed() {
         let what = ns.substring(with: m.range(at: 1))
         let missing =
           what == "一刻" ? 15 : (Int(what.filter(\.isNumber)) ?? (what.hasPrefix("五") ? 5 : 10))
@@ -1058,12 +1092,46 @@ public enum CaptureParser {
     return takeRelativeMinutes(from: &text) != nil
   }
 
+  private static let chineseNumToken = #"\d+|[零一二两三四五六七八九十]{1,3}"#
+  private static let relativeHalfHourZH = "(" + chineseNumToken + #")\s*个半小时\s*(?:以后|之后|后)"#
+  private static let relativeUnitZH =
+    "(" + chineseNumToken + #"|半)\s*(?:个)?\s*(小时|钟头|分钟)\s*(?:以后|之后|后)"#
+  private static let relativeWordsEN =
+    "a|an|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|forty|forty-five"
+  private static let relativeInEN =
+    #"\b(?:in|after)\s+(\d+|"# + relativeWordsEN + #")\s*(hours?|hrs?|minutes?|mins?)\b"#
+  private static let relativeLaterEN =
+    #"\b(\d+|"# + relativeWordsEN + #")\s*(hours?|hrs?|minutes?|mins?)\s+(?:later|from\s+now)\b"#
+  private static let durationHalfHourZH =
+    "(" + chineseNumToken + #")\s*个半(?:小时|钟头)(?!\s*(?:以后|之后|后))"#
+  private static let durationUnitZH =
+    "(" + chineseNumToken + #"|半)\s*(?:个)?\s*(小时|钟头|分钟)(?!\s*(?:以后|之后|后))(?:的)?"#
+  private static let durationWordsEN =
+    "a|an|one|two|three|four|five|six|ten|fifteen|twenty|thirty|forty-five|ninety"
+  private static let durationEN =
+    #"\b(?:for\s+)?(\d+|"# + durationWordsEN + #")[\s-]*(hours?|hrs?|minutes?|mins?)\b"#
+  private static let alarmLabelPatterns = [
+    #"\b(?:please\s+)?(?:add(?:ing)?|set(?:ting)?|create|make|start)\s+(?:an?\s+|the\s+)?(?:alarm|timer)\b(?:\s+(?:for|to|at|that))?"#,
+    #"\b(?:alarm|timer)\s+(?:for|to|at)\b"#, #"\bremind\s+me\s+(?:to|about|of)?\b"#,
+    #"\bwake\s+me(?:\s+up)?\b"#,
+    #"\b(?:alarm|timer|after|later|from\s+now)\b"#,
+    #"(?:帮我)?(?:设(?:置)?|定|订|加)(?:一?个)?闹钟"#, "闹钟", #"提醒(?:我|一下|(?=\s))\s*"#, "叫醒我", "叫我(?=起床)",
+  ]
+  private static let alarmLabelTrimChars = CharacterSet(charactersIn: " ,，.。:：-")
+  private static let amountWords: [String: Int] = [
+    "a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
+    "eight": 8,
+    "nine": 9, "ten": 10, "fifteen": 15, "twenty": 20, "thirty": 30, "forty": 40,
+    "forty-five": 45,
+  ]
+
   /// Minutes from now for "30分钟后", "半小时后", "一个半小时后", "in 2 hours", "in an hour", "in half an hour". Removes the match.
   private static func takeRelativeMinutes(from text: inout String) -> Int? {
-    let num = #"\d+|[零一二两三四五六七八九十]{1,3}"#
-    if let m = take(
-      #"(?<![0-9A-Za-z])(\d+)\s*(hours?|hrs?|h|minutes?|mins?|m)\s*(?:以后|之后|后)"#, from: &text),
-      let n = Int(m[0] ?? ""), n <= 525600
+    let isASCII = text.allSatisfy(\.isASCII)
+    if !isASCII,
+      let m = take(
+        #"(?<![0-9A-Za-z])(\d+)\s*(hours?|hrs?|h|minutes?|mins?|m)\s*(?:以后|之后|后)"#, from: &text),
+      let n = Int(m[0] ?? ""), n <= 525_600
     {
       return n * ((m[1] ?? "").lowercased().hasPrefix("h") ? 60 : 1)
     }
@@ -1073,23 +1141,16 @@ public enum CaptureParser {
     {
       return n * ((m[1] ?? "").hasPrefix("h") ? 60 : 1)
     }
-    if let m = take("(" + num + #")\s*个半小时\s*(?:以后|之后|后)"#, from: &text), let n = amount(m[0]) {
+    if !isASCII, let m = take(relativeHalfHourZH, from: &text), let n = amount(m[0]) {
       return n * 60 + 30
     }
-    if let m = take("(" + num + #"|半)\s*(?:个)?\s*(小时|钟头|分钟)\s*(?:以后|之后|后)"#, from: &text) {
+    if !isASCII, let m = take(relativeUnitZH, from: &text) {
       let unit = (m[1] ?? "").hasPrefix("分") ? 1 : 60
       if m[0] == "半" { return unit == 60 ? 30 : nil }
       return amount(m[0]).map { $0 * unit }
     }
-    let words =
-      "a|an|one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|forty|forty-five"
     if take(#"\bin\s+half\s+an?\s+hour\b"#, from: &text) != nil { return 30 }
-    if let m = take(
-      #"\b(?:in|after)\s+(\d+|"# + words + #")\s*(hours?|hrs?|minutes?|mins?)\b"#, from: &text)
-      ?? take(
-        #"\b(\d+|"# + words + #")\s*(hours?|hrs?|minutes?|mins?)\s+(?:later|from\s+now)\b"#,
-        from: &text)
-    {
+    if let m = take(relativeInEN, from: &text) ?? take(relativeLaterEN, from: &text) {
       let unit = (m[1] ?? "").hasPrefix("h") ? 60 : 1
       return amount(m[0]).map { $0 * unit }
     }
@@ -1100,23 +1161,13 @@ public enum CaptureParser {
   /// "Adding alarm after remind me to walking" → "Walking"; "叫我起床" → "起床". Empty → "Alarm".
   static func alarmLabel(_ title: String) -> String {
     var t = " " + title + " "
-    let patterns = [
-      #"\b(?:please\s+)?(?:add(?:ing)?|set(?:ting)?|create|make|start)\s+(?:an?\s+|the\s+)?(?:alarm|timer)\b(?:\s+(?:for|to|at|that))?"#,
-      #"\b(?:alarm|timer)\s+(?:for|to|at)\b"#, #"\bremind\s+me\s+(?:to|about|of)?\b"#,
-      #"\bwake\s+me(?:\s+up)?\b"#,
-      #"\b(?:alarm|timer|after|later|from\s+now)\b"#,
-      #"(?:帮我)?(?:设(?:置)?|定|订|加)(?:一?个)?闹钟"#, "闹钟", #"提醒(?:我|一下|(?=\s))\s*"#, "叫醒我", "叫我(?=起床)",
-    ]
-    for p in patterns {
-      t = t.replacingOccurrences(of: p, with: " ", options: [.regularExpression, .caseInsensitive])
+    for p in alarmLabelPatterns {
+      t = RegexCache.replacingMatches(p, in: t, with: " ", caseInsensitive: true)
     }
-    t = t.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-      .trimmingCharacters(in: CharacterSet(charactersIn: " ,，.。:：-"))
+    t = RegexCache.replacingMatches(#"\s+"#, in: t, with: " ")
+      .trimmingCharacters(in: alarmLabelTrimChars)
     // Only the request's own words are left ("设一个明天早上6点的闹钟" → "设一个 的"): no label.
-    if t.range(
-      of: #"^(?:帮我)?(?:设(?:置)?|定|订|加)?\s*(?:一?个)?\s*的?$"#, options: .regularExpression)
-      != nil
-    {
+    if RegexCache.containsMatch(#"^(?:帮我)?(?:设(?:置)?|定|订|加)?\s*(?:一?个)?\s*的?$"#, in: t) {
       return "Alarm"
     }
     guard let first = t.first else { return "Alarm" }
@@ -1125,23 +1176,18 @@ public enum CaptureParser {
 
   /// "两个小时", "半小时", "一个半小时", "90分钟", "for 2 hours", "2-hour", "half an hour" → minutes. Not "...后" (that is a relative time).
   private static func takeDurationMinutes(from text: inout String) -> Int? {
-    let num = #"\d+|[零一二两三四五六七八九十]{1,3}"#
-    if let m = take("(" + num + #")\s*个半(?:小时|钟头)(?!\s*(?:以后|之后|后))"#, from: &text),
-      let n = amount(m[0])
-    {
-      return n * 60 + 30
-    }
-    if let m = take("(" + num + #"|半)\s*(?:个)?\s*(小时|钟头|分钟)(?!\s*(?:以后|之后|后))(?:的)?"#, from: &text)
-    {
-      let unit = (m[1] ?? "").hasPrefix("分") ? 1 : 60
-      if m[0] == "半" { return unit == 60 ? 30 : nil }
-      return amount(m[0]).map { $0 * unit }
+    if !text.allSatisfy(\.isASCII) {
+      if let m = take(durationHalfHourZH, from: &text), let n = amount(m[0]) {
+        return n * 60 + 30
+      }
+      if let m = take(durationUnitZH, from: &text) {
+        let unit = (m[1] ?? "").hasPrefix("分") ? 1 : 60
+        if m[0] == "半" { return unit == 60 ? 30 : nil }
+        return amount(m[0]).map { $0 * unit }
+      }
     }
     if take(#"\b(?:for\s+)?half\s+an?\s+hour\b"#, from: &text) != nil { return 30 }
-    let words = "a|an|one|two|three|four|five|six|ten|fifteen|twenty|thirty|forty-five|ninety"
-    if let m = take(
-      #"\b(?:for\s+)?(\d+|"# + words + #")[\s-]*(hours?|hrs?|minutes?|mins?)\b"#, from: &text)
-    {
+    if let m = take(durationEN, from: &text) {
       let unit = (m[1] ?? "").hasPrefix("h") ? 60 : 1
       return amount(m[0]).map { $0 * unit }
     }
@@ -1152,13 +1198,7 @@ public enum CaptureParser {
     guard let s else { return nil }
     if let n = Int(s) { return n }
     if let n = chineseNumber(s) { return n }
-    let words: [String: Int] = [
-      "a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
-      "eight": 8,
-      "nine": 9, "ten": 10, "fifteen": 15, "twenty": 20, "thirty": 30, "forty": 40,
-      "forty-five": 45,
-    ]
-    return words[s.lowercased()]
+    return amountWords[s.lowercased()]
   }
 
   /// The `n`th of this month if it hasn't passed (offset nil) or of the month `offset` months ahead; nil if the month is too short.
@@ -1198,8 +1238,7 @@ public enum CaptureParser {
 
   /// Finds the first match, removes it from `text`, and returns its capture groups.
   private static func take(_ pattern: String, from text: inout String) -> [String?]? {
-    guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
-      let m = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+    guard let m = RegexCache.firstMatch(pattern, in: text, caseInsensitive: true),
       let whole = Range(m.range, in: text)
     else { return nil }
     let groups = (1..<max(m.numberOfRanges, 1)).map { i -> String? in
@@ -1212,21 +1251,26 @@ public enum CaptureParser {
 
 /// Title-only content cleanup by rules (the parser's last step). No model.
 public enum CaptureTitleRefinement {
+  private static let noteLabelPattern =
+    #"[，,;；]\s*(?:备注(?:写|为|是)?\s*[:：]?|(?i:notes?)\s*[:：])\s*"#
+  private static let motivePattern =
+    #"[，,。;；]\s*(?:因为|我需要|我想|这样|以便|(?i:because\b|so that\b|I need to\b|I want to\b|I am allergic\b))"#
+  private static let chinesePeriod = CharacterSet(charactersIn: "。")
+
   public static func fallback(_ capture: Capture, source: String) -> Capture {
     var result = capture
     var title = CaptureParser.cleanRequestTitle(capture.title)
     // Explicit notes use the same content path as motivation, preserving existing notes.
     // Read the note from the original request so scheduling extraction cannot alter its text.
-    let noteLabel = #"[，,;；]\s*(?:备注(?:写|为|是)?\s*[:：]?|(?i:notes?)\s*[:：])\s*"#
-    if let marker = source.range(of: noteLabel, options: .regularExpression),
+    if let marker = RegexCache.firstRange(noteLabelPattern, in: source),
       !insideQuotedText(source, at: marker.lowerBound)
     {
       let note = String(source[marker.upperBound...]).trimmingCharacters(
         in: .whitespacesAndNewlines
       )
-      .trimmingCharacters(in: CharacterSet(charactersIn: "。"))
+      .trimmingCharacters(in: chinesePeriod)
       if !note.isEmpty {
-        if let label = title.range(of: noteLabel, options: .regularExpression) {
+        if let label = RegexCache.firstRange(noteLabelPattern, in: title) {
           let action = String(title[..<label.lowerBound]).trimmingCharacters(
             in: .whitespacesAndNewlines)
           if !action.isEmpty { title = action }
@@ -1238,9 +1282,7 @@ public enum CaptureTitleRefinement {
         }
       }
     }
-    let motive =
-      #"[，,。;；]\s*(?:因为|我需要|我想|这样|以便|(?i:because\b|so that\b|I need to\b|I want to\b|I am allergic\b))"#
-    if let range = title.range(of: motive, options: .regularExpression) {
+    if let range = RegexCache.firstRange(motivePattern, in: title) {
       let action = String(title[..<range.lowerBound]).trimmingCharacters(
         in: .whitespacesAndNewlines)
       if !action.isEmpty {
@@ -1250,16 +1292,15 @@ public enum CaptureTitleRefinement {
     } else {
       result.title = title
     }
-    result.title = result.title.replacingOccurrences(
-      of: #"^not to\s+"#, with: "Do not ", options: [.regularExpression, .caseInsensitive])
+    result.title = RegexCache.replacingMatches(
+      #"^not to\s+"#, in: result.title, with: "Do not ", caseInsensitive: true)
     // A narrow offline normalization for an explicit watch + sleep purpose, not a general semantic model.
     // We describe the requested action, never promise a score or a device capability.
     if source.localizedCaseInsensitiveContains("Apple Watch"),
-      source.range(of: "(?:测量|记录|监测|追踪).{0,12}睡眠", options: .regularExpression) != nil,
-      source.range(of: "不|别|禁止|关闭|停止", options: .regularExpression) == nil,
-      result.title.range(
-        of: #"^(?:带上|戴上|佩戴)\s*Apple\s*Watch$"#, options: [.regularExpression, .caseInsensitive])
-        != nil
+      RegexCache.containsMatch("(?:测量|记录|监测|追踪).{0,12}睡眠", in: source),
+      !RegexCache.containsMatch("不|别|禁止|关闭|停止", in: source),
+      RegexCache.containsMatch(
+        #"^(?:带上|戴上|佩戴)\s*Apple\s*Watch$"#, in: result.title, caseInsensitive: true)
     {
       result.title = "佩戴Apple Watch记录睡眠"
       result.notes = retainedNotes(result.notes, source: source)

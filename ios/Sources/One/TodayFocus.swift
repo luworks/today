@@ -12,10 +12,20 @@
     @ObservationIgnored private let ledger: Ledger
     @ObservationIgnored private let runtime: PlannerRuntime
     @ObservationIgnored private var invalidatedReferences: Set<String> = []
+    @ObservationIgnored private var pendingDetachedAnchors: [String: FocusIdentity] = [:]
+    @ObservationIgnored private var scheduledDetachReferences: Set<String> = []
     /// Runs after every committed change, Undo included, so what depends on Settle off-screen can recompute.
     @ObservationIgnored package var onChange: (@MainActor () -> Void)?
     package private(set) var revision = 0
     package private(set) var errorMessage: String?
+
+    private static var referenceCache: [PersistentIdentifier: String] = [:]
+    private static let referenceCacheLimit = 2048
+    private static let referenceEncoder: JSONEncoder = {
+      let encoder = JSONEncoder()
+      encoder.outputFormatting = [.sortedKeys]
+      return encoder
+    }()
 
     package init(ledger: Ledger, runtime: PlannerRuntime) {
       self.ledger = ledger
@@ -63,27 +73,44 @@
         guard let localReference, !invalidatedReferences.contains(localReference) else {
           return nil
         }
-        return records.first {
-          $0.localReference == localReference && $0.identity.occurrence == occurrence
+        _ = revision
+        let detachedFor = pendingDetachedAnchors[localReference]
+        return store?.records(forLocalReference: localReference).first { record in
+          if let detachedFor, !record.identity.sameItem(as: detachedFor) { return false }
+          return record.identity.occurrence == occurrence
         }?.identity
       case .notFound: return nil
       }
     }
 
     /// Invalidate only an opaque association, preserving the user's decision as a recoverable orphan.
-    /// The store is not Observable: read-only source resolution does not mutate SwiftUI view state.
+    /// The store is not Observable: read-only source resolution never blocks view rendering on disk I/O.
     private func reconcileAnchor(_ reference: String?, with identity: FocusIdentity) {
-      guard let reference, let store,
-        store.records.contains(where: {
-          $0.localReference == reference && !$0.identity.sameItem(as: identity)
-        })
-      else { return }
-      do {
-        try store.detachReference(reference, except: identity)
-      } catch {
-        if invalidatedReferences.insert(reference).inserted {
-          Task { @MainActor [weak self] in
-            self?.errorMessage =
+      guard let reference, let store else { return }
+      let anchored = store.records(forLocalReference: reference)
+      guard anchored.contains(where: { !$0.identity.sameItem(as: identity) }) else { return }
+      pendingDetachedAnchors[reference] = identity
+      guard scheduledDetachReferences.insert(reference).inserted else { return }
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        self.scheduledDetachReferences.remove(reference)
+        let currentIdentity = self.pendingDetachedAnchors[reference] ?? identity
+        guard
+          self.store?.records(forLocalReference: reference).contains(where: {
+            !$0.identity.sameItem(as: currentIdentity)
+          }) == true
+        else {
+          self.pendingDetachedAnchors.removeValue(forKey: reference)
+          return
+        }
+        do {
+          try self.store?.detachReference(reference, except: currentIdentity)
+          if self.pendingDetachedAnchors[reference] == currentIdentity {
+            self.pendingDetachedAnchors.removeValue(forKey: reference)
+          }
+        } catch {
+          if self.invalidatedReferences.insert(reference).inserted {
+            self.errorMessage =
               "Couldn't reconcile saved Focus identities. Saved choices were kept; reconnect and retry."
           }
         }
@@ -130,8 +157,30 @@
       return store?.state(for: identity, now: now, on: day, calendar: runtime.calendar)
     }
 
+    package func activeSettledIdentities(on day: Date, calendar: Calendar = .current)
+      -> Set<FocusIdentity>
+    {
+      _ = revision
+      return store?.activeSettledIdentities(on: day, calendar: calendar) ?? []
+    }
+
+    package func activeRecords(on day: Date, calendar: Calendar = .current) -> [FocusRecord] {
+      _ = revision
+      return store?.activeRecords(on: day, calendar: calendar) ?? []
+    }
+
     package static func reference(_ id: PersistentIdentifier) -> String? {
-      Ledger.ref(id).map(Ledger.comparisonKey)
+      if let cached = referenceCache[id] { return cached }
+      guard let data = try? referenceEncoder.encode(id),
+        let encoded = String(data: data, encoding: .utf8)
+      else { return nil }
+      if id.storeIdentifier != nil {
+        if referenceCache.count >= referenceCacheLimit {
+          referenceCache.removeAll(keepingCapacity: true)
+        }
+        referenceCache[id] = encoded
+      }
+      return encoded
     }
 
     @discardableResult

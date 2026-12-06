@@ -115,10 +115,9 @@ public enum AgentRouting {
   /// The user's own words ask to move or reschedule something (principle 2: meetings move only
   /// when asked). Read from the typed text by rules, never from the model's call.
   public static func userAskedToMove(_ text: String) -> Bool {
-    text.range(
-      of:
-        #"(?i)[改推挪调换移延提][到成在至前后]|推迟|延后|提前|改期|改时间|换个时间|\b(move|moved|reschedule|push|postpone|bring forward|shift|change)\b|其实是"#,
-      options: .regularExpression) != nil
+    RegexCache.containsMatch(
+      #"(?i)[改推挪调换移延提][到成在至前后]|推迟|延后|提前|改期|改时间|换个时间|\b(move|moved|reschedule|push|postpone|bring forward|shift|change)\b|其实是"#,
+      in: text)
   }
 }
 
@@ -141,8 +140,24 @@ public struct AgentHistory: Codable, Equatable, Sendable {
   public var meta: Meta
   public var items: [JSONValue]
   /// Short id ("t3", "e1", "a2") → stable item reference.
-  public var ids: [String: String]
+  public var ids: [String: String] {
+    didSet {
+      if !updatingIndex { indexValid = false }
+    }
+  }
   public var nextProposalNumber: Int?
+
+  private var refToShortID: [String: String] = [:]
+  private var nextByPrefix: [String: Int] = [:]
+  private var indexValid = true
+  private var updatingIndex = false
+
+  enum CodingKeys: String, CodingKey {
+    case meta
+    case items
+    case ids
+    case nextProposalNumber
+  }
 
   /// Replayed history above this size is compacted (the Worker accepts 256 KB per step).
   public static let maxBytes = 160_000
@@ -153,6 +168,20 @@ public struct AgentHistory: Codable, Equatable, Sendable {
       model: AgentContract.model, toolsVersion: AgentContract.toolsVersion, created: now)
     items = []
     ids = [:]
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    meta = try container.decode(Meta.self, forKey: .meta)
+    items = try container.decode([JSONValue].self, forKey: .items)
+    ids = try container.decode([String: String].self, forKey: .ids)
+    nextProposalNumber = try container.decodeIfPresent(Int.self, forKey: .nextProposalNumber)
+    rebuildIndex()
+  }
+
+  public static func == (lhs: AgentHistory, rhs: AgentHistory) -> Bool {
+    lhs.meta == rhs.meta && lhs.items == rhs.items && lhs.ids == rhs.ids
+      && lhs.nextProposalNumber == rhs.nextProposalNumber
   }
 
   public static func restore(_ data: Data, now: Date) -> AgentHistory {
@@ -173,20 +202,51 @@ public struct AgentHistory: Codable, Equatable, Sendable {
   }
 
   public var needsCompaction: Bool {
-    !isCurrent || items.count > Self.maxItems
-      || items.reduce(0) { $0 + $1.text.utf8.count } > Self.maxBytes
+    if !isCurrent || items.count > Self.maxItems { return true }
+    var totalBytes = 0
+    for item in items {
+      totalBytes += item.utf8ByteCount
+      if totalBytes > Self.maxBytes { return true }
+    }
+    return false
   }
 
   // MARK: Short ids
 
+  private mutating func rebuildIndex() {
+    refToShortID = Dictionary(minimumCapacity: ids.count)
+    nextByPrefix = [:]
+    for (shortID, ref) in ids {
+      refToShortID[ref] = shortID
+      if let split = shortID.lastIndex(where: { !($0.isASCII && $0.isNumber) }) {
+        let digitsStart = shortID.index(after: split)
+        if digitsStart < shortID.endIndex, let n = Int(shortID[digitsStart...]) {
+          let prefix = String(shortID[..<digitsStart])
+          if n > (nextByPrefix[prefix] ?? 0) { nextByPrefix[prefix] = n }
+        }
+      }
+    }
+    indexValid = true
+  }
+
   /// The short id for an item, assigned once per conversation so earlier turns keep meaning the same item.
   public mutating func shortID(for ref: String, prefix: String) -> String {
-    if let known = ids.first(where: { $0.value == ref })?.key { return known }
-    let n =
-      (ids.keys.filter { $0.hasPrefix(prefix) }.compactMap { Int($0.dropFirst(prefix.count)) }
-        .max() ?? 0) + 1
+    if !indexValid { rebuildIndex() }
+    if let known = refToShortID[ref] { return known }
+    let n: Int
+    if let last = prefix.last, !(last.isASCII && last.isNumber) {
+      n = (nextByPrefix[prefix] ?? 0) + 1
+      nextByPrefix[prefix] = n
+    } else {
+      n =
+        (ids.keys.filter { $0.hasPrefix(prefix) }.compactMap { Int($0.dropFirst(prefix.count)) }
+          .max() ?? 0) + 1
+    }
     let id = "\(prefix)\(n)"
+    updatingIndex = true
     ids[id] = ref
+    updatingIndex = false
+    refToShortID[ref] = id
     return id
   }
 

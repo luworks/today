@@ -1,15 +1,15 @@
 #if os(iOS)
-  import TodayCore
-  import TodayShared
-  import TodayData
-  import TodayPlatform
-  import TodayDesignSystem
   import FeatureHealth
   import One
-  import SwiftUI
   import SwiftData
-  import UserNotifications
+  import SwiftUI
+  import TodayCore
+  import TodayData
+  import TodayDesignSystem
+  import TodayPlatform
+  import TodayShared
   import UIKit
+  import UserNotifications
 
   /// Settings is its own screen (opened from the sidebar). Each screen's options live here, not in the sidebar;
   /// the destructive "Delete All Data" is the last row and needs two confirmations.
@@ -72,27 +72,17 @@
       self.shareDiagnostics = shareDiagnostics
       self.reset = reset
       self.wheelLab = wheelLab
+      _systemColorScheme = State(initialValue: Self.currentSystemColorScheme())
       _calendarOn = State(initialValue: calendar.isOn)
       _remindersOn = State(initialValue: reminders.isConnected)
     }
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(PlannerPresentation.self) private var presentation
-    @Environment(WeatherModel.self) private var weather
     @Environment(\.modelContext) private var context
 
     @AppStorage(Appearance.storageKey) private var appearance = Appearance.default.rawValue
-    @AppStorage(SettingsKey.showAlarms) private var showAlarms = true
-    @AppStorage(SettingsKey.autoArchiveChats) private var autoArchiveChats = true
-    @AppStorage(Preferences.aiChangesKey) private var aiChanges = Preferences.aiChanges
-    @AppStorage(SmartListLayout.orderKey) private var smartOrder = ""
-    @AppStorage(SmartListLayout.hiddenKey) private var smartHidden = ""
-    @AppStorage(SettingsKey.travelTime) private var travelTime = true
-    @AppStorage(SettingsKey.healthSummary) private var healthSummary = true
-    @AppStorage(Preferences.weatherSummaryKey) private var weatherSummary = Preferences
-      .weatherSummary
 
-    @State private var systemColorScheme: ColorScheme = .light
+    @State private var systemColorScheme: ColorScheme
     @State private var systemAppearanceObservation: (UIWindowScene, any UITraitChangeRegistration)?
     @State private var calendarOn: Bool
     @State private var remindersOn: Bool
@@ -102,14 +92,25 @@
     @State private var diagnosticExportFailed = false
     @State private var askingFirst = false
     @State private var askingSecond = false
-    @AppStorage(ActivitySettings.pausedKey) private var activityPaused = false
 
     package var body: some View {
       NavigationStack {
         Form {
           if includes(.appearance) { appearanceSection }
           if includes(.apple) { appleSection }
-          if includes(.today) { todaySection }
+          if includes(.today) {
+            TodaySettingsSection(
+              upNextChanged: { on in
+                ledger.activity.record(ActivityEvents.upNextSetting(on: on))
+                rewriteWidgets()
+              },
+              upNextOptionChanged: { key, value in
+                recordSetting(key, value)
+                rewriteWidgets()
+              },
+              settingChanged: recordSetting,
+              rewriteWidgets: rewriteWidgets)
+          }
           if includes(.calendar) {
             CalendarSettingsSection(
               calendars: calendar.calendars(), settingChanged: recordSetting,
@@ -123,11 +124,11 @@
                 Task { await notifications.resync() }
               }, soundChosen: soundChosen)
           }
-          if includes(.smartLists) { smartListsSection }
+          if includes(.smartLists) { SmartListsSettingsSection() }
           if includes(.alarms) { AlarmsSettingsSection(soundChosen: soundChosen) }
           if includes(.holidays) { holidaysSection }
-          if includes(.ai) { aiSection }
-          if includes(.activity) { activitySection }
+          if includes(.ai) { AISettingsSection(settingChanged: recordSetting) }
+          if includes(.activity) { ActivitySettingsSection(activityData: activityData) }
           if selection == .all { BackupSettingsSection() }
           #if DEBUG
             if selection == .all, let wheelLab { developerSection(wheelLab) }
@@ -149,9 +150,6 @@
             await calendar.setEnabled(on)
             calendarOn = calendar.isOn  // stays off if access was refused
           }
-        }
-        .onChange(of: travelTime) { _, _ in
-          rewriteWidgets()  // add or drop "Leave by" on the widget
         }
         .onChange(of: remindersOn) { _, on in
           guard on != reminders.isConnected else { return }
@@ -191,11 +189,10 @@
       // Update the open sheet without retaining a presentation-level override when returning to System.
       .environment(\.colorScheme, Appearance(stored: appearance).colorScheme ?? systemColorScheme)
       .onAppear {
-        guard
-          let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-            .first
-        else { return }
-        systemColorScheme = scene.traitCollection.userInterfaceStyle == .dark ? .dark : .light
+        guard let scene = Self.activeWindowScene() else { return }
+        let latest: ColorScheme =
+          scene.traitCollection.userInterfaceStyle == .dark ? .dark : .light
+        if systemColorScheme != latest { systemColorScheme = latest }
         let registration = scene.registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
           (scene: UIWindowScene, _: UITraitCollection) in
           systemColorScheme = scene.traitCollection.userInterfaceStyle == .dark ? .dark : .light
@@ -209,6 +206,15 @@
           systemAppearanceObservation = nil
         }
       }
+    }
+
+    private static func activeWindowScene() -> UIWindowScene? {
+      let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+      return scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+    }
+
+    private static func currentSystemColorScheme() -> ColorScheme {
+      activeWindowScene()?.traitCollection.userInterfaceStyle == .dark ? .dark : .light
     }
 
     private func soundChosen(_ key: String, _ name: String) {
@@ -277,43 +283,6 @@
       }
     }
 
-    private var todaySection: some View {
-      Section {
-        Toggle("Show alarms in Today and Calendar", isOn: $showAlarms)
-        TodayTimelineSettings(
-          upNextChanged: { on in
-            ledger.activity.record(ActivityEvents.upNextSetting(on: on))
-            rewriteWidgets()
-          },
-          upNextOptionChanged: { key, value in
-            recordSetting(key, value)
-            rewriteWidgets()
-          },
-          settingChanged: recordSetting)
-        explainedToggle(
-          "Travel time", isOn: $travelTime,
-          caption:
-            "Shows the drive time and when to leave for events with a location today and tomorrow. Your location and the event's address go to Apple Maps only; nothing else leaves your iPhone."
-        )
-        explainedToggle(
-          "Health summary", isOn: $healthSummary,
-          caption:
-            "Shows one line from Apple Health on Today: your steps and last night's sleep, or the first metrics you chose. Today only reads them."
-        )
-        HealthMetricsLink()
-        OpenHealthButton()
-        if weather.isAvailable {
-          explainedToggle(
-            "Weather summary", isOn: $weatherSummary,
-            caption:
-              "Shows current weather and an hourly forecast on Today. When enabled, your location is sent to Apple Weather to obtain the forecast."
-          )
-        }
-      } header: {
-        Text("Today")
-      }
-    }
-
     private var holidaysSection: some View {
       Section {
         NavigationLink {
@@ -331,55 +300,6 @@
         Text("Calendar")
       } footer: {
         Text("Which holidays and festivals the Year view marks.")
-      }
-    }
-
-    private var aiSection: some View {
-      Section {
-        NavigationLink("Luna AI") { AIAccountView() }
-        NavigationLink {
-          AIChangesSettings(settingChanged: recordSetting)
-        } label: {
-          LabeledContent("AI Changes", value: Preferences.aiChanges(stored: aiChanges).title)
-        }
-        .accessibilityIdentifier("settings.aiChanges")
-        explainedToggle(
-          "Archive finished chats", isOn: $autoArchiveChats,
-          caption:
-            "A chat moves to Archived a week after its last message, or an hour after everything it added is done. Archived chats stay in the sidebar under Archived."
-        )
-      } header: {
-        Text("AI")
-      }
-    }
-
-    private var activitySection: some View {
-      Section {
-        NavigationLink {
-          activityData()
-        } label: {
-          HStack {
-            Label("Activity data", systemImage: "clock.arrow.circlepath")
-            Spacer()
-            Text(activityPaused ? "Paused" : "On").foregroundStyle(.secondary)
-          }
-        }
-        .performanceControlledNavigation("settings.activityData") {
-          activityData()
-        } label: {
-          HStack {
-            Label("Activity data", systemImage: "clock.arrow.circlepath")
-            Spacer()
-            Text(activityPaused ? "Paused" : "On").foregroundStyle(.secondary)
-          }
-        }
-        .accessibilityIdentifier("settings.activityData")
-      } header: {
-        Text("Activity")
-      } footer: {
-        Text(
-          "Today keeps a record of changes and AI decisions, only on this iPhone. See what is recorded, pause it, export it or clear it."
-        )
       }
     }
 
@@ -434,53 +354,6 @@
           "Clears what Today stores on this device. Your Apple Calendar and Apple Reminders are not changed."
         )
       }
-    }
-
-    /// Which smart lists show at the top of Reminders: a switch per list, press, hold and drag to reorder (no Edit mode).
-    private var smartListsSection: some View {
-      let layout = SmartListLayout(order: smartOrder, hidden: smartHidden)
-      return Section {
-        ForEach(layout.order) { smart in
-          Toggle(
-            isOn: Binding(
-              get: { !layout.hidden.contains(smart) },
-              set: { shown in
-                var l = SmartListLayout(order: smartOrder, hidden: smartHidden)
-                if shown { l.hidden.remove(smart) } else { l.hidden.insert(smart) }
-                smartHidden = l.hiddenString
-              }
-            )
-          ) {
-            HStack(spacing: 12) {
-              ListGlyph(color: smart.color, symbol: smart.symbol, size: 28)
-              Text(smart.title)
-            }
-          }
-          .accessibilityIdentifier("smartToggle.\(smart.rawValue)")
-        }
-        .onMove { from, to in
-          var l = SmartListLayout(order: smartOrder, hidden: smartHidden)
-          l.order.move(fromOffsets: from, toOffset: to)
-          smartOrder = l.orderString
-        }
-      } header: {
-        Text("Reminders Smart Lists")
-      } footer: {
-        Text("Shown at the top of Reminders. Press and hold one, then drag, to change the order.")
-      }
-    }
-
-    /// A switch with its own short explanation right under it (a Section footer can only describe the whole group).
-    private func explainedToggle(_ title: String, isOn: Binding<Bool>, caption: String) -> some View
-    {
-      VStack(alignment: .leading, spacing: 4) {
-        Toggle(title, isOn: isOn)
-        Text(caption)
-          .font(.footnote)
-          .foregroundStyle(.secondary)
-          .fixedSize(horizontal: false, vertical: true)
-      }
-      .padding(.vertical, 2)
     }
 
     private func statusRow(

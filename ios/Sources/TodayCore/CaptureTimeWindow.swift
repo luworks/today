@@ -14,24 +14,32 @@ public enum CaptureTimeWindow: String, Codable, Sendable {
     }
   }
 
-  public static func detect(in text: String) -> Self? {
+  private static let windowPatterns: [(Self, String)] = {
     let day =
       #"(?:this|today|tomorrow|in the|on the|monday|tuesday|wednesday|thursday|friday|saturday|sunday)"#
     let chineseDay = #"今天|明天|后天|(?:周|星期|礼拜)[一二三四五六日天]|提醒我|^"#
-    let matches: [(Self, String, String)] = [
+    let specs: [(Self, String, String)] = [
       (.morning, "早上|上午", "今早|明早"),
       (.afternoon, "下午", "今午|明午"),
       (.evening, "晚上", #"今晚|明晚|\btonight\b"#),
     ]
-    let found = matches.filter { window, chinese, relative in
+    return specs.map { window, chinese, relative in
       let part = window.rawValue
       let pattern =
         relative + "|(?:" + chineseDay + ")(?:" + chinese + ")|(?:"
         + chinese + #")[。.!?？]?\s*$|\b"# + day + " " + part + #"\b|^"# + part + "$"
-      return text.range(
-        of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
+      return (window, pattern)
     }
-    return found.count == 1 ? found.first?.0 : nil
+  }()
+
+  public static func detect(in text: String) -> Self? {
+    var matched: Self?
+    for (window, pattern) in windowPatterns
+    where RegexCache.containsMatch(pattern, in: text, caseInsensitive: true) {
+      if matched != nil { return nil }
+      matched = window
+    }
+    return matched
   }
 
   /// Prefer a familiar clock time if it still fits. Otherwise find the first whole-minute slot.

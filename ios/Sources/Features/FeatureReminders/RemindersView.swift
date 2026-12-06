@@ -1,11 +1,11 @@
 #if os(iOS)
   import One
-  import TodayPlannerUI
-  import TodayCore
-  import TodayPlatform
-  import TodayDesignSystem
-  import SwiftUI
   import SwiftData
+  import SwiftUI
+  import TodayCore
+  import TodayDesignSystem
+  import TodayPlannerUI
+  import TodayPlatform
 
   /// Where a row or pill in Reminders leads. Lists are referenced by id so a rename or delete can't leave a stale model behind.
   package enum ReminderTarget: Hashable {
@@ -41,10 +41,6 @@
     @State private var pendingDelete: PendingListDeletion?
     @State private var renaming: OneList?
     @State private var renameText = ""
-    /// A pill is being dragged (its token), the pill it hovers over, and a counter that fires the drop haptic.
-    @State private var dragging: String?
-    @State private var dropTarget: String?
-    @State private var reorderTick = 0
 
     private let sync: any ReminderService
     private let actions: PlannerActions
@@ -93,14 +89,37 @@
     private var layout: SmartListLayout { SmartListLayout(order: smartOrder, hidden: smartHidden) }
 
     package var body: some View {
-      let stats = Stats(
+      let stats = RemindersStats(
         tasks: tasks.filter { !$0.isDeleted }, now: presentation.now,
         calendar: presentation.calendar)
+      let orderedLists = sortedLists
+      let pinnedLists = orderedLists.filter(\.pinned)
+      let smartLayout = layout
+      let smarts = smartLayout.visible
       NavigationStack(path: $path) {
         VStack(spacing: 0) {
-          pills(stats)
+          RemindersPillStrip(
+            smarts: smarts,
+            pinned: pinnedLists,
+            stats: stats,
+            onOpenSmart: { path.append(.smart($0)) },
+            onOpenList: { path.append(.list($0.persistentModelID)) },
+            onMoveSmart: { smart, offset in
+              reorderSmart(PillOrder.move(smarts, smart, by: offset))
+            },
+            onReorderSmart: reorderSmart,
+            onHideSmart: hide,
+            onMovePinned: { list, offset in
+              reorderPinned(
+                PillOrder.move(pinnedLists, list, by: offset), orderedLists: orderedLists)
+            },
+            onReorderPinned: { reorderPinned($0, orderedLists: orderedLists) },
+            onRenameList: startRename,
+            onEditList: { editing = $0 },
+            onTogglePinList: togglePinned,
+            onDeleteList: askDelete)
           List {
-            myLists(stats)
+            myLists(stats, orderedLists: orderedLists)
             if showsAccessOff {
               Section {
                 Button {
@@ -172,202 +191,22 @@
       .defaultAppStorage(presentation.defaults)
     }
 
-    // MARK: Pills
-
-    /// The smart lists that are shown, then pinned lists, as the app's shared pills (`PillChip`): one left-aligned row
-    /// that scrolls sideways when it doesn't fit, like the Calendar and Alarms switchers. They sit above the List, not
-    /// in it: inside a List (a row or a section header) a pill's own long-press menu never opens.
-    /// Press, hold and drag a pill to reorder it within its kind (smart lists among themselves, pinned lists among
-    /// themselves), as My Lists rows do; the long-press menu has Move Left / Move Right for the same thing.
-    @ViewBuilder
-    private func pills(_ stats: Stats) -> some View {
-      let pinned = sortedLists.filter(\.pinned)
-      let smarts = layout.visible
-      if !smarts.isEmpty || !pinned.isEmpty {
-        PillChipRow {
-          ForEach(smarts) { smart in
-            reorderable(token: "smart:\(smart.rawValue)") {
-              smartChip(smart, stats, id: "smart.\(smart.rawValue)") { path.append(.smart(smart)) }
-            } preview: {
-              smartChip(smart, stats, id: nil) {}
-            } menu: {
-              moveButtons(canLeft: smart != smarts.first, canRight: smart != smarts.last) {
-                moveSmart(smart, by: $0)
-              }
-              Button {
-                hide(smart)
-              } label: {
-                Label("Hide “\(smart.title)”", systemImage: "eye.slash")
-              }
-            } drop: { dragged in
-              guard dragged.hasPrefix("smart:"),
-                let from = SmartList(rawValue: String(dragged.dropFirst(6)))
-              else { return false }
-              reorderSmart(PillOrder.move(smarts, from, onto: smart))
-              return true
-            }
-          }
-          ForEach(pinned) { list in
-            reorderable(token: "list:\(list.name)") {
-              pinnedChip(list, stats, id: "pinned.\(list.name)") {
-                path.append(.list(list.persistentModelID))
-              }
-            } preview: {
-              pinnedChip(list, stats, id: nil) {}
-            } menu: {
-              moveButtons(canLeft: list !== pinned.first, canRight: list !== pinned.last) {
-                movePinned(list, by: $0)
-              }
-              Divider()
-              listMenu(list)
-            } drop: { dragged in
-              guard dragged.hasPrefix("list:"),
-                let from = pinned.first(where: { $0.name == String(dragged.dropFirst(5)) })
-              else { return false }
-              reorderPinned(PillOrder.move(pinned, from, onto: list))
-              return true
-            }
-          }
-        }
-        .sensoryFeedback(.impact(weight: .medium), trigger: reorderTick)
-        // The same breathing room as the Alarms and Calendar sub-row under the tab pills.
-        .padding(.top, 2)
-        .padding(.bottom, 6)
-      }
-    }
-
-    private func smartChip(
-      _ smart: SmartList, _ stats: Stats, id: String?, action: @escaping () -> Void
-    ) -> some View {
-      let n = stats.smart[smart] ?? 0
-      return PillChip(
-        title: smart.title, count: n, accessibilityText: "\(smart.title), \(reminderCountText(n))",
-        identifier: id, leading: { smartMark(smart) }, action: action)
-    }
-
-    private func pinnedChip(
-      _ list: OneList, _ stats: Stats, id: String?, action: @escaping () -> Void
-    ) -> some View {
-      let n = stats.open[list.name] ?? 0
-      let name = ListName.display(list.name)
-      return PillChip(
-        title: name, count: n, accessibilityText: "\(name), \(reminderCountText(n))",
-        identifier: id, leading: { listMark(list) }, action: action)
-    }
-
-    /// A pill that can be picked up: long-press shows its menu, and moving the finger after the lift drags it (the same
-    /// way My Lists rows do). While a pill of the same kind hovers over another, a bar shows where it will land.
-    private func reorderable<Chip: View, Preview: View, Menu: View>(
-      token: String,
-      @ViewBuilder chip: () -> Chip,
-      @ViewBuilder preview: @escaping () -> Preview,
-      @ViewBuilder menu: () -> Menu,
-      drop: @escaping (String) -> Bool
-    ) -> some View {
-      let kind = token.prefix(while: { $0 != ":" })
-      let sameKind = dragging.map { $0.prefix(while: { $0 != ":" }) == kind } ?? false
-      let after = (dragging.flatMap(pillIndex) ?? 0) < (pillIndex(token) ?? 0)
-      return chip()
-        .overlay(alignment: after ? .trailing : .leading) {
-          if dropTarget == token, sameKind, dragging != token {
-            Capsule().fill(Color.accentColor)
-              .frame(width: 3, height: PillStyle.Control.height - 8)
-              .offset(x: after ? PillStyle.spacing / 2 + 1.5 : -(PillStyle.spacing / 2 + 1.5))
-              .allowsHitTesting(false)
-              .transition(.opacity)
-          }
-        }
-        .contextMenu { menu() }
-        .draggable(token) {
-          preview().environment(presentation).onAppear {
-            dragging = token
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-          }
-        }
-        .dropDestination(for: String.self) { items, _ in
-          defer {
-            dragging = nil
-            dropTarget = nil
-          }
-          guard let dragged = items.first else { return false }
-          return drop(dragged)
-        } isTargeted: { targeted in
-          withAnimation(.snappy(duration: 0.15)) {
-            if targeted { dropTarget = token } else if dropTarget == token { dropTarget = nil }
-          }
-        }
-    }
-
-    /// Where a token sits in the whole row (smart lists, then pinned lists), to tell which side a drop will land on.
-    private func pillIndex(_ token: String) -> Int? {
-      let all =
-        layout.visible.map { "smart:\($0.rawValue)" }
-        + sortedLists.filter(\.pinned).map { "list:\($0.name)" }
-      return all.firstIndex(of: token)
-    }
-
-    @ViewBuilder
-    private func moveButtons(canLeft: Bool, canRight: Bool, move: @escaping (Int) -> Void)
-      -> some View
-    {
-      if canLeft {
-        Button {
-          move(-1)
-        } label: {
-          Label("Move Left", systemImage: "arrow.left")
-        }
-      }
-      if canRight {
-        Button {
-          move(1)
-        } label: {
-          Label("Move Right", systemImage: "arrow.right")
-        }
-      }
-    }
-
-    private func moveSmart(_ smart: SmartList, by offset: Int) {
-      reorderSmart(PillOrder.move(layout.visible, smart, by: offset))
-    }
+    // MARK: Actions
 
     private func reorderSmart(_ newVisible: [SmartList]) {
       var l = layout
       l.reorderVisible(newVisible)
       withAnimation(.snappy) { smartOrder = l.orderString }
-      reorderTick += 1
-    }
-
-    private func movePinned(_ list: OneList, by offset: Int) {
-      reorderPinned(PillOrder.move(sortedLists.filter(\.pinned), list, by: offset))
     }
 
     /// Pinned lists have no order of their own: they show in My Lists order, so moving a pill moves the list among the
     /// pinned ones in My Lists too (unpinned lists keep their places).
-    private func reorderPinned(_ newPinned: [OneList]) {
-      let full = PillOrder.merge(visible: newPinned, into: sortedLists)
+    private func reorderPinned(_ newPinned: [OneList], orderedLists: [OneList]) {
+      let full = PillOrder.merge(visible: newPinned, into: orderedLists)
       withAnimation(.snappy) {
         ListActions.reorder(full, in: context)
         listsReordered = true
       }
-      reorderTick += 1
-    }
-
-    /// The small tinted mark of a smart list's pill: its symbol, or for Today the day of the month in a calendar outline.
-    @ViewBuilder
-    private func smartMark(_ smart: SmartList) -> some View {
-      if smart == .today {
-        DayMark(color: smart.color)
-      } else {
-        Image(systemName: smart.symbol)
-          .font(.system(size: 15, weight: .semibold))
-          .foregroundStyle(smart.color)
-      }
-    }
-
-    private func listMark(_ list: OneList) -> some View {
-      Image(systemName: list.symbol)
-        .font(.system(size: 15, weight: .semibold))
-        .foregroundStyle(list.color)
     }
 
     private func hide(_ smart: SmartList) {
@@ -376,42 +215,20 @@
       withAnimation(.snappy) { smartHidden = l.hiddenString }
     }
 
-    /// A list's long-press menu, the same on its row and on its pill.
-    @ViewBuilder
-    private func listMenu(_ list: OneList) -> some View {
-      Button {
-        renameText = list.name
-        renaming = list
-      } label: {
-        Label("Rename", systemImage: "pencil")
-      }
-      Button {
-        editing = list
-      } label: {
-        Label("Color & Icon", systemImage: "paintpalette")
-      }
-      Button {
-        withAnimation(.snappy) { ListActions.togglePinned(list, in: context) }
-      } label: {
-        if list.pinned {
-          Label("Unpin", systemImage: "pin.slash")
-        } else {
-          Label("Pin", systemImage: "pin")
-        }
-      }
-      Divider()
-      Button(role: .destructive) {
-        askDelete(list)
-      } label: {
-        Label("Delete", systemImage: "trash")
-      }
+    private func startRename(_ list: OneList) {
+      renameText = list.name
+      renaming = list
+    }
+
+    private func togglePinned(_ list: OneList) {
+      withAnimation(.snappy) { ListActions.togglePinned(list, in: context) }
     }
 
     // MARK: My Lists
 
-    private func myLists(_ stats: Stats) -> some View {
+    private func myLists(_ stats: RemindersStats, orderedLists: [OneList]) -> some View {
       Section {
-        if showsDefaultList(stats) {
+        if showsDefaultList(stats, orderedLists: orderedLists) {
           Button {
             path.append(.defaultList)
           } label: {
@@ -427,19 +244,20 @@
         }
         // .onMove lets a row be pressed, held and dragged with no edit mode (iOS 16+), like Apple Reminders:
         // a long press opens the row's menu, and moving the finger without lifting picks the row up instead.
-        let ordered = sortedLists
-        ForEach(ordered) { list in
+        ForEach(orderedLists) { list in
           listRow(list, stats: stats)
         }
         .onMove { from, to in
-          var reordered = ordered
+          var reordered = orderedLists
           reordered.move(fromOffsets: from, toOffset: to)
           ListActions.reorder(reordered, in: context)
           listsReordered = true
         }
         // The system Delete swipe is replaced by the row's own swipe actions; this stays as the List's delete hook.
         .onDelete { offsets in
-          if let i = offsets.first, ordered.indices.contains(i) { askDelete(ordered[i]) }
+          if let i = offsets.first, orderedLists.indices.contains(i) {
+            askDelete(orderedLists[i])
+          }
         }
 
         // An inline row at the end of the list, not a floating button: the app's own bottom bar owns
@@ -472,13 +290,15 @@
       }
     }
 
-    private func listRow(_ list: OneList, stats: Stats) -> some View {
-      Button {
+    private func listRow(_ list: OneList, stats: RemindersStats) -> some View {
+      let displayName = ListName.display(list.name)
+      let openCount = stats.open[list.name] ?? 0
+      return Button {
         path.append(.list(list.persistentModelID))
       } label: {
         ListRow(
-          name: ListName.display(list.name), color: list.color, symbol: list.symbol,
-          count: stats.open[list.name] ?? 0, pinned: list.pinned)
+          name: displayName, color: list.color, symbol: list.symbol,
+          count: openCount, pinned: list.pinned)
       }
       .buttonStyle(.plain)
       .stackedCardRow()
@@ -489,12 +309,17 @@
         RowAction.pin(list.pinned) { ListActions.togglePinned(list, in: context) }
       }
       .contextMenu {
-        listMenu(list)
+        ReminderListMenu(
+          list: list,
+          onRename: { startRename(list) },
+          onEdit: { editing = list },
+          onTogglePin: { togglePinned(list) },
+          onDelete: { askDelete(list) })
       } preview: {
         // Keep the presented card a drag source after the context menu opens.
         ListRow(
-          name: ListName.display(list.name), color: list.color, symbol: list.symbol,
-          count: stats.open[list.name] ?? 0, pinned: list.pinned
+          name: displayName, color: list.color, symbol: list.symbol,
+          count: openCount, pinned: list.pinned
         )
         .draggable(list.name)
       }
@@ -502,8 +327,8 @@
       // row on another row puts it just before that row.
       .draggable(list.name) {
         ListRow(
-          name: ListName.display(list.name), color: list.color, symbol: list.symbol,
-          count: stats.open[list.name] ?? 0, pinned: list.pinned)
+          name: displayName, color: list.color, symbol: list.symbol,
+          count: openCount, pinned: list.pinned)
       }
       .dropDestination(for: String.self) { names, _ in
         guard let name = names.first else { return false }
@@ -530,28 +355,290 @@
     private var showsAccessOff: Bool { sync.isDenied }
 
     /// The default list hides when it has nothing and other lists exist.
-    private func showsDefaultList(_ stats: Stats) -> Bool {
-      (stats.total[""] ?? 0) > 0 || lists.isEmpty
+    private func showsDefaultList(_ stats: RemindersStats, orderedLists: [OneList]) -> Bool {
+      (stats.total[""] ?? 0) > 0 || orderedLists.isEmpty
     }
 
     private func askDelete(_ list: OneList) {
       pendingDelete = .make(list, context: context)
     }
+  }
 
-    /// Counts for the pills and rows, computed in one pass per body.
-    @MainActor private struct Stats {
-      var smart: [SmartList: Int] = [:]
-      var open: [String: Int] = [:]
-      var total: [String: Int] = [:]
+  /// Counts for the pills and rows, computed in one pass per body with hoisted day boundaries.
+  @MainActor
+  private struct RemindersStats {
+    let smart: [SmartList: Int]
+    let open: [String: Int]
+    let total: [String: Int]
 
-      init(tasks: [OneTask], now: Date, calendar cal: Calendar) {
-        for t in tasks {
-          total[t.listName, default: 0] += 1
-          if !t.isDone { open[t.listName, default: 0] += 1 }
-          for s in SmartList.allCases where s.includes(t, now: now, calendar: cal) {
-            smart[s, default: 0] += 1
+    init(tasks: [OneTask], now: Date, calendar cal: Calendar) {
+      let startOfToday = cal.startOfDay(for: now)
+      let startOfTomorrow =
+        cal.date(byAdding: .day, value: 1, to: startOfToday)
+        ?? startOfToday.addingTimeInterval(86_400)
+      var openCounts: [String: Int] = [:]
+      var totalCounts: [String: Int] = [:]
+      var todayCount = 0
+      var scheduledCount = 0
+      var allCount = 0
+      var flaggedCount = 0
+      var completedCount = 0
+      for t in tasks {
+        totalCounts[t.listName, default: 0] += 1
+        if t.isDone {
+          completedCount += 1
+        } else {
+          openCounts[t.listName, default: 0] += 1
+          allCount += 1
+          if t.flagged { flaggedCount += 1 }
+          if let due = t.due {
+            scheduledCount += 1
+            if due < startOfTomorrow { todayCount += 1 }
           }
         }
+      }
+      open = openCounts
+      total = totalCounts
+      smart = [
+        .today: todayCount,
+        .scheduled: scheduledCount,
+        .all: allCount,
+        .flagged: flaggedCount,
+        .completed: completedCount,
+      ]
+    }
+  }
+
+  /// The smart lists that are shown, then pinned lists, as the app's shared pills (`PillChip`): one left-aligned row
+  /// that scrolls sideways when it doesn't fit, like the Calendar and Alarms switchers. They sit above the List, not
+  /// in it: inside a List (a row or a section header) a pill's own long-press menu never opens.
+  /// Press, hold and drag a pill to reorder it within its kind (smart lists among themselves, pinned lists among
+  /// themselves), as My Lists rows do; the long-press menu has Move Left / Move Right for the same thing.
+  /// Dragging and drop-hover state live here so hovering never invalidates `RemindersView.body`, `RemindersStats` or My Lists.
+  private struct RemindersPillStrip: View {
+    @Environment(PlannerPresentation.self) private var presentation
+    let smarts: [SmartList]
+    let pinned: [OneList]
+    let stats: RemindersStats
+    let onOpenSmart: (SmartList) -> Void
+    let onOpenList: (OneList) -> Void
+    let onMoveSmart: (SmartList, Int) -> Void
+    let onReorderSmart: ([SmartList]) -> Void
+    let onHideSmart: (SmartList) -> Void
+    let onMovePinned: (OneList, Int) -> Void
+    let onReorderPinned: ([OneList]) -> Void
+    let onRenameList: (OneList) -> Void
+    let onEditList: (OneList) -> Void
+    let onTogglePinList: (OneList) -> Void
+    let onDeleteList: (OneList) -> Void
+
+    @State private var dragging: String?
+    @State private var dropTarget: String?
+    @State private var reorderTick = 0
+
+    var body: some View {
+      if !smarts.isEmpty || !pinned.isEmpty {
+        let pillIndices = makePillIndices()
+        PillChipRow {
+          ForEach(smarts) { smart in
+            reorderable(token: "smart:\(smart.rawValue)", indices: pillIndices) {
+              smartChip(smart, id: "smart.\(smart.rawValue)") { onOpenSmart(smart) }
+            } preview: {
+              smartChip(smart, id: nil) {}
+            } menu: {
+              moveButtons(canLeft: smart != smarts.first, canRight: smart != smarts.last) {
+                onMoveSmart(smart, $0)
+                reorderTick += 1
+              }
+              Button {
+                onHideSmart(smart)
+              } label: {
+                Label("Hide “\(smart.title)”", systemImage: "eye.slash")
+              }
+            } drop: { dragged in
+              guard dragged.hasPrefix("smart:"),
+                let from = SmartList(rawValue: String(dragged.dropFirst(6)))
+              else { return false }
+              onReorderSmart(PillOrder.move(smarts, from, onto: smart))
+              reorderTick += 1
+              return true
+            }
+          }
+          ForEach(pinned) { list in
+            reorderable(token: "list:\(list.name)", indices: pillIndices) {
+              pinnedChip(list, id: "pinned.\(list.name)") { onOpenList(list) }
+            } preview: {
+              pinnedChip(list, id: nil) {}
+            } menu: {
+              moveButtons(canLeft: list !== pinned.first, canRight: list !== pinned.last) {
+                onMovePinned(list, $0)
+                reorderTick += 1
+              }
+              Divider()
+              ReminderListMenu(
+                list: list,
+                onRename: { onRenameList(list) },
+                onEdit: { onEditList(list) },
+                onTogglePin: { onTogglePinList(list) },
+                onDelete: { onDeleteList(list) })
+            } drop: { dragged in
+              guard dragged.hasPrefix("list:"),
+                let from = pinned.first(where: { $0.name == String(dragged.dropFirst(5)) })
+              else { return false }
+              onReorderPinned(PillOrder.move(pinned, from, onto: list))
+              reorderTick += 1
+              return true
+            }
+          }
+        }
+        .sensoryFeedback(.impact(weight: .medium), trigger: reorderTick)
+        // The same breathing room as the Alarms and Calendar sub-row under the tab pills.
+        .padding(.top, 2)
+        .padding(.bottom, 6)
+      }
+    }
+
+    private func makePillIndices() -> [String: Int] {
+      var indices: [String: Int] = Dictionary(minimumCapacity: smarts.count + pinned.count)
+      var offset = 0
+      for smart in smarts {
+        indices["smart:\(smart.rawValue)"] = offset
+        offset += 1
+      }
+      for list in pinned {
+        indices["list:\(list.name)"] = offset
+        offset += 1
+      }
+      return indices
+    }
+
+    private func smartChip(
+      _ smart: SmartList, id: String?, action: @escaping () -> Void
+    ) -> some View {
+      let n = stats.smart[smart] ?? 0
+      return PillChip(
+        title: smart.title, count: n, accessibilityText: "\(smart.title), \(reminderCountText(n))",
+        identifier: id, leading: { smartMark(smart) }, action: action)
+    }
+
+    private func pinnedChip(
+      _ list: OneList, id: String?, action: @escaping () -> Void
+    ) -> some View {
+      let n = stats.open[list.name] ?? 0
+      let name = ListName.display(list.name)
+      return PillChip(
+        title: name, count: n, accessibilityText: "\(name), \(reminderCountText(n))",
+        identifier: id, leading: { listMark(list) }, action: action)
+    }
+
+    /// A pill that can be picked up: long-press shows its menu, and moving the finger after the lift drags it (the same
+    /// way My Lists rows do). While a pill of the same kind hovers over another, a bar shows where it will land.
+    private func reorderable<Chip: View, Preview: View, Menu: View>(
+      token: String,
+      indices: [String: Int],
+      @ViewBuilder chip: () -> Chip,
+      @ViewBuilder preview: @escaping () -> Preview,
+      @ViewBuilder menu: () -> Menu,
+      drop: @escaping (String) -> Bool
+    ) -> some View {
+      let kind = token.prefix(while: { $0 != ":" })
+      let sameKind = dragging.map { $0.prefix(while: { $0 != ":" }) == kind } ?? false
+      let after = (dragging.flatMap { indices[$0] } ?? 0) < (indices[token] ?? 0)
+      return chip()
+        .overlay(alignment: after ? .trailing : .leading) {
+          if dropTarget == token, sameKind, dragging != token {
+            Capsule().fill(Color.accentColor)
+              .frame(width: 3, height: PillStyle.Control.height - 8)
+              .offset(x: after ? PillStyle.spacing / 2 + 1.5 : -(PillStyle.spacing / 2 + 1.5))
+              .allowsHitTesting(false)
+              .transition(.opacity)
+          }
+        }
+        .contextMenu { menu() }
+        .draggable(token) {
+          preview().environment(presentation).onAppear {
+            dragging = token
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+          }
+        }
+        .dropDestination(for: String.self) { items, _ in
+          defer {
+            dragging = nil
+            dropTarget = nil
+          }
+          guard let dragged = items.first else { return false }
+          return drop(dragged)
+        } isTargeted: { targeted in
+          withAnimation(.snappy(duration: 0.15)) {
+            if targeted { dropTarget = token } else if dropTarget == token { dropTarget = nil }
+          }
+        }
+    }
+
+    @ViewBuilder
+    private func moveButtons(canLeft: Bool, canRight: Bool, move: @escaping (Int) -> Void)
+      -> some View
+    {
+      if canLeft {
+        Button {
+          move(-1)
+        } label: {
+          Label("Move Left", systemImage: "arrow.left")
+        }
+      }
+      if canRight {
+        Button {
+          move(1)
+        } label: {
+          Label("Move Right", systemImage: "arrow.right")
+        }
+      }
+    }
+
+    /// The small tinted mark of a smart list's pill: its symbol, or for Today the day of the month in a calendar outline.
+    @ViewBuilder
+    private func smartMark(_ smart: SmartList) -> some View {
+      if smart == .today {
+        DayMark(color: smart.color)
+      } else {
+        Image(systemName: smart.symbol)
+          .font(.system(size: 15, weight: .semibold))
+          .foregroundStyle(smart.color)
+      }
+    }
+
+    private func listMark(_ list: OneList) -> some View {
+      Image(systemName: list.symbol)
+        .font(.system(size: 15, weight: .semibold))
+        .foregroundStyle(list.color)
+    }
+  }
+
+  /// A list's long-press menu, the same on its row and on its pill.
+  private struct ReminderListMenu: View {
+    let list: OneList
+    let onRename: () -> Void
+    let onEdit: () -> Void
+    let onTogglePin: () -> Void
+    let onDelete: () -> Void
+
+    var body: some View {
+      Button(action: onRename) {
+        Label("Rename", systemImage: "pencil")
+      }
+      Button(action: onEdit) {
+        Label("Color & Icon", systemImage: "paintpalette")
+      }
+      Button(action: onTogglePin) {
+        if list.pinned {
+          Label("Unpin", systemImage: "pin.slash")
+        } else {
+          Label("Pin", systemImage: "pin")
+        }
+      }
+      Divider()
+      Button(role: .destructive, action: onDelete) {
+        Label("Delete", systemImage: "trash")
       }
     }
   }

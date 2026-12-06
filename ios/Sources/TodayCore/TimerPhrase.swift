@@ -34,9 +34,8 @@ public enum TimerPhrase {
 
   private static func english(_ input: String) -> Double? {
     // "an hour and a half", "two and a half hours", "one and half hours" → a "plushalf" token after the number or unit.
-    var text = input.replacingOccurrences(
-      of: #"(?:\band\s+)?\ba\s+half\b|\band\s+half\b"#, with: " plushalf ",
-      options: .regularExpression)
+    var text = RegexCache.replacingMatches(
+      #"(?:\band\s+)?\ba\s+half\b|\band\s+half\b"#, in: input, with: " plushalf ")
     text = text.replacingOccurrences(of: "-", with: " ")
     let tokens = tokenize(text)
 
@@ -137,21 +136,25 @@ public enum TimerPhrase {
 
   // MARK: Chinese
 
+  private static let zhNumberToken = #"[0-9零一二两三四五六七八九十百]+"#
+  private static let zhPlusHalfPattern = "(" + zhNumberToken + #")\s*个半\s*(?:小时|钟头)"#
+  private static let zhHalfUnitPattern = #"半\s*个?\s*(小时|钟头|分钟|分|秒钟)"#
+  private static let zhUnitPattern = "(" + zhNumberToken + #")\s*个?\s*(小时|钟头|分钟|分|秒钟|秒|刻钟)(半)?"#
+
   private static func chinese(_ text: String) -> Double? {
-    let number = #"[0-9零一二两三四五六七八九十百]+"#
     var total = 0.0
     var found = false
     var rest = text
 
     // "一个半小时", "两个半钟头": n hours and a half.
-    if let re = try? NSRegularExpression(pattern: "(" + number + #")\s*个半\s*(?:小时|钟头)"#) {
+    if let re = RegexCache.regex(zhPlusHalfPattern) {
       rest = replaceMatches(re, in: rest) { n in
         total += (n * 60 + 30) * 60
         found = true
       }
     }
     // "半小时", "半个小时", "半分钟": half of a unit.
-    if let re = try? NSRegularExpression(pattern: #"半\s*个?\s*(小时|钟头|分钟|分|秒钟)"#) {
+    if let re = RegexCache.regex(zhHalfUnitPattern) {
       let ns = rest as NSString
       var out = rest
       for m in re.matches(in: rest, range: NSRange(location: 0, length: ns.length)).reversed() {
@@ -163,9 +166,7 @@ public enum TimerPhrase {
       rest = out
     }
     // "十分钟", "一小时", "三十秒", "两刻钟", each optionally followed by 半 ("一小时半").
-    if let re = try? NSRegularExpression(
-      pattern: "(" + number + #")\s*个?\s*(小时|钟头|分钟|分|秒钟|秒|刻钟)(半)?"#)
-    {
+    if let re = RegexCache.regex(zhUnitPattern) {
       let ns = rest as NSString
       for m in re.matches(in: rest, range: NSRange(location: 0, length: ns.length)) {
         guard let n = zhNumber(ns.substring(with: m.range(at: 1))) else { continue }

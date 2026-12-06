@@ -3,12 +3,10 @@ import Foundation
 /// Explicit references to a saved reminder are edits, never new capture authorization.
 public enum SavedReminderRefinement {
   public static func isRequest(_ text: String) -> Bool {
-    text.range(
-      of: #"^\s*(?:actually\s+)?(?:make|change|set)\s+(?:it|that reminder|that)\b"#,
-      options: [.regularExpression, .caseInsensitive]) != nil
-      && text.range(
-        of: #"\b(?:every day|daily)\b"#,
-        options: [.regularExpression, .caseInsensitive]) != nil
+    RegexCache.containsMatch(
+      #"^\s*(?:actually\s+)?(?:make|change|set)\s+(?:it|that reminder|that)\b"#, in: text,
+      caseInsensitive: true)
+      && RegexCache.containsMatch(#"\b(?:every day|daily)\b"#, in: text, caseInsensitive: true)
   }
 
   public static func preview(_ capture: Capture, text: String, now: Date, calendar: Calendar)

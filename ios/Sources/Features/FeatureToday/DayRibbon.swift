@@ -181,7 +181,8 @@
         let anchor: UnitPoint =
           position < 8 ? .leading : (position > width - 8 ? .trailing : .center)
         context.draw(
-          Text("\(hour)").font(.system(size: 10)).foregroundStyle(Color(.tertiaryLabel)),
+          Text(verbatim: String(hour))
+            .font(.system(size: 10)).foregroundStyle(Color(.tertiaryLabel)),
           at: CGPoint(x: position, y: 31), anchor: anchor)
       }
     }

@@ -40,25 +40,20 @@ struct OneApp: App {
         base: MockHealthSource(), arguments: ProcessInfo.processInfo.arguments)
     #else
       let liveSession = OneStore.session
-      do {
-        guard let url = Bundle.main.url(forResource: "cities", withExtension: "json") else {
-          throw CocoaError(.fileNoSuchFile)
-        }
-        let cities = try CityDatabase.decode(Data(contentsOf: url))
-        let world = WorldClockStore(
-          database: cities, defaults: liveSession.defaults,
-          homeZoneIdentifier: liveSession.runtime.calendar.timeZone.identifier)
-        let stopwatch = StopwatchModel(defaults: liveSession.defaults, now: liveSession.runtime.now)
-        composition = ShellComposition(
-          session: liveSession, world: world, stopwatch: stopwatch,
-          agentModel: .live,
-          voice: VoiceInput(driver: LiveSpeechInputDriver(locale: liveSession.runtime.locale)),
-          arguments: [],
-          openSettings: {
-            guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
-            UIApplication.shared.open(url)
-          })
-      } catch { fatalError("Could not load the city database: \(error)") }
+      let world = WorldClockStore(
+        citiesURL: Bundle.main.url(forResource: "cities", withExtension: "json"),
+        defaults: liveSession.defaults,
+        homeZoneIdentifier: liveSession.runtime.calendar.timeZone.identifier)
+      let stopwatch = StopwatchModel(defaults: liveSession.defaults, now: liveSession.runtime.now)
+      composition = ShellComposition(
+        session: liveSession, world: world, stopwatch: stopwatch,
+        agentModel: .live,
+        voice: VoiceInput(driver: LiveSpeechInputDriver(locale: liveSession.runtime.locale)),
+        arguments: [],
+        openSettings: {
+          guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+          UIApplication.shared.open(url)
+        })
       source = HealthKitSource()
     #endif
     let session = composition.session

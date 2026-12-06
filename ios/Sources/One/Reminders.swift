@@ -1,10 +1,10 @@
 #if os(iOS)
-  import TodayCore
-  import TodayShared
-  import TodayData
-  import TodayPlatform
   import Foundation
   import SwiftData
+  import TodayCore
+  import TodayData
+  import TodayPlatform
+  import TodayShared
   import UserNotifications
 
   /// Local notifications for timed tasks and events: one per item, with Done / Snooze / Tomorrow actions.
@@ -54,6 +54,10 @@
     }
     private var container: ModelContainer?
     private var disposed = false
+    private var isResyncing = false
+    private var resyncAgain = false
+    private static let idEncoder = JSONEncoder()
+    private static let idDecoder = JSONDecoder()
 
     package func configure(_ container: ModelContainer) {
       guard !disposed, self.container == nil else { return }
@@ -106,8 +110,22 @@
 
     // MARK: Scheduling
 
-    /// Rebuilds all pending reminders from the current data. Cheap; call after any change.
+    /// Rebuilds all pending reminders from the current data. Coalesces overlapping calls and diffs pending requests.
     package func resync() async {
+      guard !disposed, container != nil else { return }
+      if isResyncing {
+        resyncAgain = true
+        return
+      }
+      isResyncing = true
+      defer { isResyncing = false }
+      repeat {
+        resyncAgain = false
+        await performResync()
+      } while resyncAgain && !disposed && !Task.isCancelled
+    }
+
+    private func performResync() async {
       guard !disposed, let context = container?.mainContext else { return }
       let status = await authorizationStatus()
       guard status == .authorized || status == .provisional else { return }
@@ -117,11 +135,18 @@
       let horizon = now.addingTimeInterval(14 * 24 * 3600)
       let tasks =
         (try? context.fetch(FetchDescriptor<OneTask>(predicate: #Predicate { !$0.isDone }))) ?? []
-      let events = (try? context.fetch(FetchDescriptor<OneEvent>())) ?? []
+      let eventDescriptor = FetchDescriptor<OneEvent>(
+        predicate: #Predicate { $0.reminderOffsetMinutes != nil })
+      let events = (try? context.fetch(eventDescriptor)) ?? []
 
       // "Ring as alarm" replaces the notification when AlarmKit can ring it; otherwise the notification is the fallback.
       let rings = alarms.authorization == .authorized
       let choice = Preferences.reminderInterruption(defaults)
+      var eventTimeStyle = Date.FormatStyle(date: .omitted, time: .shortened)
+      eventTimeStyle.locale = runtime.locale
+      eventTimeStyle.calendar = runtime.calendar
+      eventTimeStyle.timeZone = runtime.calendar.timeZone
+
       var requests: [(Date, UNNotificationRequest)] = []
       for task in tasks {
         guard let fire = plannerReminderDate(task, runtime: runtime), fire > now, fire < horizon
@@ -133,14 +158,14 @@
         guard let level = Self.level(delivery) else { continue }
         let id = Self.key(task.persistentModelID)
         let when = task.due.map { "Due " + plannerDayLabel($0, runtime: runtime) } ?? ""
+        let alert = ReminderAlert(rawValue: task.reminderAlert)
         requests.append(
           (
             fire,
             request(
               id: "\(id)#0", title: task.title, body: when,
-              category: ReminderAlert(rawValue: task.reminderAlert)?.category ?? Self.taskCategory,
-              key: id,
-              at: fire, alert: ReminderAlert(rawValue: task.reminderAlert), level: level)
+              category: alert?.category ?? Self.taskCategory,
+              key: id, at: fire, alert: alert, level: level)
           ))
       }
       for event in events {
@@ -148,13 +173,7 @@
         else { continue }
         if rings, event.ringsAsAlarm { continue }
         let id = Self.key(event.persistentModelID)
-        var style = Date.FormatStyle(date: .omitted, time: .shortened)
-        style.locale = runtime.locale
-        style.calendar = runtime.calendar
-        style.timeZone = runtime.calendar.timeZone
-        let body =
-          event.start.formatted(style)
-          + " · \(event.durationMinutes) min"
+        let body = event.start.formatted(eventTimeStyle) + " · \(event.durationMinutes) min"
         requests.append(
           (
             fire,
@@ -170,47 +189,78 @@
       let eventIDs = Set(events.map(\.persistentModelID))
       var snoozed: [UNNotificationRequest] = []
       var dropped: [String] = []
-      for snooze in pending where snooze.identifier.hasPrefix(Self.snoozePrefix) {
-        let id = (snooze.content.userInfo["key"] as? String).flatMap(Self.identifier(from:))
+      var pendingNonSnooze: [String: UNNotificationRequest] = [:]
+      for req in pending {
+        guard req.identifier.hasPrefix(Self.snoozePrefix) else {
+          pendingNonSnooze[req.identifier] = req
+          continue
+        }
+        let id = (req.content.userInfo["key"] as? String).flatMap(Self.identifier(from:))
         // A snoozed event isn't a reminder; drop it only if the event was deleted.
-        guard snooze.content.categoryIdentifier != Self.eventCategory else {
+        guard req.content.categoryIdentifier != Self.eventCategory else {
           if let id, !eventIDs.contains(id) {
-            dropped.append(snooze.identifier)
+            dropped.append(req.identifier)
           } else {
-            snoozed.append(snooze)
+            snoozed.append(req)
           }
           continue
         }
         if let id, !openTaskIDs.contains(id) {
-          dropped.append(snooze.identifier)
+          dropped.append(req.identifier)
           continue
         }
         let delivery = ReminderPlan.delivery(
           choice, isAlarmFallback: id.map { fallbacks.contains($0) } ?? false)
         guard let level = Self.level(delivery) else {
-          dropped.append(snooze.identifier)
+          dropped.append(req.identifier)
           continue
         }
-        snoozed.append(snooze)
-        if snooze.content.interruptionLevel != level,
-          let content = snooze.content.mutableCopy() as? UNMutableNotificationContent
+        snoozed.append(req)
+        if req.content.interruptionLevel != level,
+          let content = req.content.mutableCopy() as? UNMutableNotificationContent
         {
           content.interruptionLevel = level
           try? await center.add(
             UNNotificationRequest(
-              identifier: snooze.identifier, content: content, trigger: snooze.trigger))
+              identifier: req.identifier, content: content, trigger: req.trigger))
         }
       }
-      center.removePendingNotificationRequests(
-        withIdentifiers: dropped
-          + pending.map(\.identifier).filter { !$0.hasPrefix(Self.snoozePrefix) })
-      for (_, r) in requests.sorted(by: { $0.0 < $1.0 }).prefix(
-        max(0, Self.maxPending - snoozed.count))
-      {
+
+      let desired = requests.sorted(by: { $0.0 < $1.0 }).prefix(
+        max(0, Self.maxPending - snoozed.count)
+      ).map(\.1)
+      let desiredIDs = Set(desired.map(\.identifier))
+      let staleIDs = pendingNonSnooze.keys.filter { !desiredIDs.contains($0) }
+      let toRemove = dropped + staleIDs
+      if !toRemove.isEmpty {
+        center.removePendingNotificationRequests(withIdentifiers: toRemove)
+      }
+      for r in desired {
+        if let existing = pendingNonSnooze[r.identifier], Self.matches(existing, r) {
+          continue
+        }
         try? await center.add(r)
       }
+      let startOfToday = runtime.calendar.startOfDay(for: now)
       try? await center.setBadgeCount(
-        tasks.filter { $0.due.map { $0 < runtime.calendar.startOfDay(for: now) } ?? false }.count)
+        tasks.filter { $0.due.map { $0 < startOfToday } ?? false }.count)
+    }
+
+    private static func matches(_ existing: UNNotificationRequest, _ desired: UNNotificationRequest)
+      -> Bool
+    {
+      let a = existing.content
+      let b = desired.content
+      guard a.title == b.title,
+        a.body == b.body,
+        a.categoryIdentifier == b.categoryIdentifier,
+        a.interruptionLevel == b.interruptionLevel,
+        a.sound == b.sound
+      else { return false }
+      guard let ta = existing.trigger as? UNCalendarNotificationTrigger,
+        let tb = desired.trigger as? UNCalendarNotificationTrigger
+      else { return false }
+      return ta.repeats == tb.repeats && ta.dateComponents == tb.dateComponents
     }
 
     private func request(
@@ -244,12 +294,12 @@
     }
 
     private static func key(_ id: PersistentIdentifier) -> String {
-      (try? JSONEncoder().encode(id)).map { $0.base64EncodedString() } ?? UUID().uuidString
+      (try? idEncoder.encode(id)).map { $0.base64EncodedString() } ?? UUID().uuidString
     }
 
     private static func identifier(from key: String) -> PersistentIdentifier? {
       Data(base64Encoded: key).flatMap {
-        try? JSONDecoder().decode(PersistentIdentifier.self, from: $0)
+        try? idDecoder.decode(PersistentIdentifier.self, from: $0)
       }
     }
 
@@ -369,14 +419,8 @@
   @MainActor
   package func plannerReminderDate(_ event: OneEvent, runtime: PlannerRuntime) -> Date? {
     guard let offset = event.reminderOffsetMinutes else { return nil }
-    let now = runtime.now()
-    let start = now.addingTimeInterval(-60)
-    let interval = DateInterval(start: start, duration: 400 * 86400)
-    guard
-      var next = event.occurrences(in: interval, calendar: runtime.calendar).first(where: {
-        $0 > start
-      })
-    else { return nil }
+    let start = runtime.now().addingTimeInterval(-60)
+    guard var next = event.nextStart(after: start, calendar: runtime.calendar) else { return nil }
     if event.isAllDay {
       next = runtime.calendar.date(bySettingHour: 9, minute: 0, second: 0, of: next) ?? next
     }

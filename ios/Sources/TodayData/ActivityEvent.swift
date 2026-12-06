@@ -1,6 +1,7 @@
 import Foundation
 import TodayCore
 import TodayShared
+import os
 
 // Pure data types for the Activity data store (see docs/research/activity-data-store.md). No SwiftData, no SwiftUI, no SQLite:
 // they compile into the `OneLogic` SPM target and run under `swift test`. The SQLite file is `ActivityStore.swift`, the buffer
@@ -11,7 +12,7 @@ import TodayShared
 // `afterText`, `content`, `snapshot`), never inside `props`, so a redaction pass can drop it in one step (`redacted()`).
 
 /// How close to the user's own data a record is: 1 changes, 2 AI decisions, 3 usage, 4 system.
-public enum ActivityTier: Int, CaseIterable, Identifiable, Codable {
+public enum ActivityTier: Int, CaseIterable, Identifiable, Codable, Sendable {
   case changes = 1
   case ai, usage, system
   public var id: Int { rawValue }
@@ -360,12 +361,28 @@ public enum ActivityCSV {
     return "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
   }
 
+  private struct LocalTimeCache: @unchecked Sendable {
+    var formatters: [Int: ISO8601DateFormatter] = [:]
+  }
+
+  private static let localTimeLock = OSAllocatedUnfairLock(initialState: LocalTimeCache())
+
   /// ISO 8601 in the time zone the event was written in, e.g. 2026-10-12T09:41:03+08:00.
   public static func localTime(_ event: ActivityEvent) -> String {
-    let f = ISO8601DateFormatter()
-    f.timeZone = TimeZone(secondsFromGMT: event.tz * 60) ?? .gmt
-    f.formatOptions = [.withInternetDateTime]
-    return f.string(from: event.date)
+    localTimeLock.withLock { cache in
+      let formatter: ISO8601DateFormatter
+      if let existing = cache.formatters[event.tz] {
+        formatter = existing
+      } else {
+        let created = ISO8601DateFormatter()
+        created.timeZone = TimeZone(secondsFromGMT: event.tz * 60) ?? .gmt
+        created.formatOptions = [.withInternetDateTime]
+        if cache.formatters.count >= 32 { cache.formatters.removeAll(keepingCapacity: true) }
+        cache.formatters[event.tz] = created
+        formatter = created
+      }
+      return formatter.string(from: event.date)
+    }
   }
 }
 
@@ -417,7 +434,7 @@ public enum ActivityWindows {
 }
 
 /// What the user switched on or off. Read from `UserDefaults` so the pure recorder can be tested with a throwaway suite.
-public struct ActivitySettings: Equatable {
+public struct ActivitySettings: Equatable, Sendable {
   public var paused = false
   public var tiers: Set<ActivityTier> = Set(ActivityTier.allCases)
   public var retention: ActivityRetention = .default

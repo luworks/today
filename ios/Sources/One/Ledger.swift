@@ -136,7 +136,7 @@
         pending = []
         recorder.flush()
       }
-      try? context.save()
+      if context.hasChanges { try? context.save() }
     }
 
     private func cancelPendingFlush() {
@@ -327,7 +327,7 @@
       case .renamed:
         guard t.title == entry.after else { return false }
         t.title = entry.before
-        try? context.save()
+        if context.hasChanges { try? context.save() }
         reminders.scheduleReconcile()
       case .created:
         reminders.noteDeleted(reminder: t.externalID)

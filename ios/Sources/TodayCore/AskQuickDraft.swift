@@ -55,6 +55,10 @@ public struct AskQuickDraft: Equatable, Sendable {
 
   @discardableResult
   public mutating func read(_ text: String, now: Date, calendar: Calendar) -> Bool {
+    guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      if typed != nil { typed = nil }
+      return false
+    }
     let c = parse(text, now: now, calendar: calendar)
     let timing = Timing(
       day: c.hasDay ? c.day : nil, hour: c.hour, minute: c.minute, duration: c.durationMinutes,
@@ -63,7 +67,7 @@ public struct AskQuickDraft: Equatable, Sendable {
       timing.day != nil || timing.hour != nil || timing.duration != nil
       || (kind == .alarm && timing.repeatRule != nil)
     guard said else {
-      typed = nil
+      if typed != nil { typed = nil }
       return false
     }
     guard timing != typed else { return false }

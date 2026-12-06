@@ -206,6 +206,12 @@
       }
     }
 
+    private static let paddedDigits: [String] = (0..<60).map { String(format: "%02d", $0) }
+    private static let twelveHourDigits: [String] = (0..<24).map {
+      let h = $0 % 12
+      return "\(h == 0 ? 12 : h)"
+    }
+
     private let kind: Kind
     private var model: TimeWheelColumn
     private var labels: [UILabel] = []
@@ -217,6 +223,8 @@
     private var reportedValue: Int
     /// Minutes per row in the minute column (5 → 00, 05 … 55); 1 for hours.
     private let step: Int
+    private var cachedFont: UIFont
+    private var cachedStrokeColor: CGColor
 
     init(kind: Kind, value: Int, adaptive: Bool, step: Int = 1) {
       self.kind = kind
@@ -224,10 +232,17 @@
       model = TimeWheelColumn(
         count: kind == .hour ? 24 : 60 / self.step, value: value, adaptive: adaptive)
       reportedValue = model.value
+      cachedFont = Self.font(for: UITraitCollection.current)
+      cachedStrokeColor =
+        UIColor.tertiaryLabel.resolvedColor(with: UITraitCollection.current)
+        .cgColor
       super.init(frame: .zero)
+      cachedFont = Self.font(for: traitCollection)
+      cachedStrokeColor = UIColor.tertiaryLabel.resolvedColor(with: traitCollection).cgColor
       clipsToBounds = true
       ticks.fillColor = nil
       ticks.lineWidth = 1
+      ticks.strokeColor = cachedStrokeColor
       layer.addSublayer(ticks)
       recognizer.addTarget(self, action: #selector(handleTouch(_:)))
       addGestureRecognizer(recognizer)
@@ -235,9 +250,21 @@
       accessibilityTraits = .adjustable
       accessibilityLabel = kind == .hour ? "Hours" : "Minutes"
       accessibilityIdentifier = kind == .hour ? "wheelLab.hours" : "wheelLab.minutes"
-      registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
-        (view: TimeWheelColumnView, _: UITraitCollection) in view.render()
+      registerForTraitChanges([
+        UITraitPreferredContentSizeCategory.self,
+        UITraitUserInterfaceStyle.self,
+        UITraitAccessibilityContrast.self,
+      ]) { (view: TimeWheelColumnView, _: UITraitCollection) in
+        view.refreshAppearance()
       }
+    }
+
+    private func refreshAppearance() {
+      cachedFont = Self.font(for: traitCollection)
+      cachedStrokeColor = UIColor.tertiaryLabel.resolvedColor(with: traitCollection).cgColor
+      ticks.strokeColor = cachedStrokeColor
+      for label in labels { label.font = cachedFont }
+      render()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -374,20 +401,27 @@
 
     private func text(_ value: Int) -> String {
       switch kind {
-      case .minute: return String(format: "%02d", value * step)
+      case .minute:
+        let m = value * step
+        return m >= 0 && m < Self.paddedDigits.count ? Self.paddedDigits[m] : "\(m)"
       case .hour:
-        if uses24Hour { return String(format: "%02d", value) }
-        return "\(value % 12 == 0 ? 12 : value % 12)"
+        if uses24Hour {
+          return value >= 0 && value < Self.paddedDigits.count
+            ? Self.paddedDigits[value] : "\(value)"
+        }
+        return value >= 0 && value < Self.twelveHourDigits.count
+          ? Self.twelveHourDigits[value] : "\(value % 12 == 0 ? 12 : value % 12)"
       }
     }
 
     private func render() {
       guard bounds.height > 0 else { return }
-      let font = Self.font(for: traitCollection)
+      let font = cachedFont
+      let lineHeight = Double(font.lineHeight)
       let ppu = model.pointsPerUnit
       let mid = Double(bounds.midY)
       let half = Double(bounds.height) / 2
-      let gap = Double(font.lineHeight) * 1.05
+      let gap = lineHeight * 1.05
       labelStep = TimeWheelColumn.labelStep(current: labelStep, pointsPerUnit: ppu, gap: gap)
       let selected = model.rounded
       let selectedY = mid + (Double(selected) - model.position) * ppu
@@ -413,25 +447,25 @@
           let label = UILabel()
           label.textAlignment = .center
           label.isAccessibilityElement = false
+          label.font = font
+          label.textColor = .label
           addSubview(label)
           labels.append(label)
         }
         let label = labels[used]
         used += 1
-        label.isHidden = false
-        label.font = font
-        label.text = text(wrapped)
-        label.textColor = .label
+        if label.isHidden { label.isHidden = false }
+        let nextText = text(wrapped)
+        if label.text != nextText { label.text = nextText }
         let distance = min(abs(y - mid) / half, 1)
         label.alpha = v == selected ? 1 : CGFloat(1 - 0.75 * distance)
         label.frame = CGRect(
-          x: 0, y: y - Double(font.lineHeight) / 2, width: Double(bounds.width),
-          height: Double(font.lineHeight))
+          x: 0, y: y - lineHeight / 2, width: Double(bounds.width), height: lineHeight)
       }
-      for label in labels[used...] { label.isHidden = true }
-      ticks.strokeColor = UIColor.tertiaryLabel.resolvedColor(with: traitCollection).cgColor
+      for label in labels[used...] where !label.isHidden { label.isHidden = true }
       ticks.path = path.cgPath
-      accessibilityValue = text(model.value)
+      let currentValueText = text(model.value)
+      if accessibilityValue != currentValueText { accessibilityValue = currentValueText }
     }
 
     // MARK: Accessibility
@@ -463,45 +497,74 @@
   /// AM and PM, Apple-style: the current one in the band, the other a row away. A tap switches.
   final class PeriodColumnView: UIView {
     var onToggle: (Double) -> Void = { _ in }
-    var locale = Locale.current { didSet { setNeedsLayout() } }
+    var locale = Locale.current {
+      didSet {
+        guard locale != oldValue else { return }
+        updateSymbols()
+        setNeedsLayout()
+      }
+    }
     var isPM = false { didSet { if isPM != oldValue { setNeedsLayout() } } }
-    var rowHeight: CGFloat = 34 { didSet { setNeedsLayout() } }
+    var rowHeight: CGFloat = 34 {
+      didSet {
+        guard rowHeight != oldValue else { return }
+        setNeedsLayout()
+      }
+    }
     private let am = UILabel()
     private let pm = UILabel()
+    private var amSymbol = ""
+    private var pmSymbol = ""
+    private var cachedFont: UIFont
 
     override init(frame: CGRect) {
+      cachedFont = TimeWheelColumnView.font(for: UITraitCollection.current)
       super.init(frame: frame)
+      cachedFont = TimeWheelColumnView.font(for: traitCollection)
       for label in [am, pm] {
         label.textAlignment = .center
         label.isAccessibilityElement = false
+        label.textColor = .label
+        label.font = cachedFont
         addSubview(label)
       }
+      updateSymbols()
       addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tap)))
       isAccessibilityElement = true
       accessibilityTraits = .adjustable
       accessibilityLabel = "AM or PM"
       accessibilityIdentifier = "wheelLab.period"
+      registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
+        (view: PeriodColumnView, _: UITraitCollection) in
+        view.cachedFont = TimeWheelColumnView.font(for: view.traitCollection)
+        view.am.font = view.cachedFont
+        view.pm.font = view.cachedFont
+        view.setNeedsLayout()
+      }
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override func layoutSubviews() {
-      super.layoutSubviews()
+    private func updateSymbols() {
       let formatter = DateFormatter()
       formatter.locale = locale
-      am.text = formatter.amSymbol
-      pm.text = formatter.pmSymbol
-      let font = TimeWheelColumnView.font(for: traitCollection)
+      amSymbol = formatter.amSymbol
+      pmSymbol = formatter.pmSymbol
+      am.text = amSymbol
+      pm.text = pmSymbol
+    }
+
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      let font = cachedFont
       let mid = bounds.midY
       for (label, offset) in [(am, isPM ? -1.0 : 0), (pm, isPM ? 0 : 1.0)] {
-        label.font = font
-        label.textColor = .label
         label.alpha = offset == 0 ? 1 : 0.5
         label.frame = CGRect(
           x: 0, y: mid + offset * rowHeight - font.lineHeight / 2, width: bounds.width,
           height: font.lineHeight)
       }
-      accessibilityValue = isPM ? formatter.pmSymbol : formatter.amSymbol
+      accessibilityValue = isPM ? pmSymbol : amSymbol
     }
 
     @objc private func tap() { onToggle(CACurrentMediaTime()) }

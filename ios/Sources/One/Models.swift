@@ -1,10 +1,10 @@
 #if os(iOS)
-  import TodayCore
-  import TodayShared
-  import TodayData
-  import TodayPlatform
   import Foundation
   import SwiftData
+  import TodayCore
+  import TodayData
+  import TodayPlatform
+  import TodayShared
 
   /// A reminder. It has one date, its deadline (`due`), like Apple Reminders.
   @Model
@@ -141,8 +141,37 @@
     }
 
     /// Next occurrence starting after `date`, for reminders.
-    package func nextStart(after date: Date) -> Date? {
-      occurrences(in: DateInterval(start: date, duration: 400 * 86400)).first { $0 > date }
+    package func nextStart(after date: Date, calendar: Calendar = .current) -> Date? {
+      let rule = repeats
+      guard let rule, !occurrenceOverrides.isEmpty else {
+        return Recurrence.nextOccurrence(
+          start: start, duration: 0, rule: rule, after: date, calendar: calendar)
+      }
+      var overriddenOriginals = Set<Date>()
+      overriddenOriginals.reserveCapacity(occurrenceOverrides.count)
+      var bestOverride: Date?
+      for item in occurrenceOverrides {
+        overriddenOriginals.insert(item.original)
+        if item.start > date, bestOverride.map({ item.start < $0 }) ?? true {
+          bestOverride = item.start
+        }
+      }
+      var candidate = Recurrence.nextOccurrence(
+        start: start, duration: 0, rule: rule, after: date, calendar: calendar)
+      while let current = candidate, overriddenOriginals.contains(current) {
+        let next = rule.next(after: current, calendar: calendar)
+        guard next > current else {
+          candidate = nil
+          break
+        }
+        candidate = next
+      }
+      switch (bestOverride, candidate) {
+      case (.some(let a), .some(let b)): return min(a, b)
+      case (.some(let a), .none): return a
+      case (.none, .some(let b)): return b
+      case (.none, .none): return nil
+      }
     }
 
     /// Next reminder: before the next upcoming occurrence (all-day events remind at 9:00 that day).

@@ -1,6 +1,6 @@
 #if os(iOS)
-  import UIKit
   import TodayPlatform
+  import UIKit
 
   /// The first keyboard a process shows loads the keyboard and input method, which makes the first Chat tap slower
   /// than later ones. Focusing and releasing an offscreen editor once, while the app is idle after launch, does that
@@ -27,9 +27,11 @@
       field.becomeFirstResponder()
       field.resignFirstResponder()
       field.removeFromSuperview()
-      // UIKit may post the keyboard notifications a little later.
-      Task {
-        try? await Task.sleep(for: .milliseconds(500))
+      // Drain deferred UIKit keyboard notifications across the next couple of run-loop turns
+      // without blocking immediate real keyboard presentations for half a second.
+      Task { @MainActor in
+        await Task.yield()
+        try? await Task.sleep(for: .milliseconds(80))
         isRunning = false
       }
       if PerformanceTrace.enabled { PerformanceTrace.shared.mark("keyboard_warmup_end") }

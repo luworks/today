@@ -37,6 +37,11 @@
     }
 
     package var body: some View {
+      let now = presentation.now
+      let color = event.color
+      let travelText = travel(now: now)
+      let detailText = rowDetail(now: now, travel: travelText)
+      let entryValue = entry
       HStack(
         alignment: attention == nil ? .center : .firstTextBaseline,
         spacing: attention == nil ? 10 : 0
@@ -45,16 +50,16 @@
           TimeColumn(date: event.start, compact: attention != nil).dynamicTypeSize(
             ...(attention == nil ? DynamicTypeSize.accessibility5 : .xxxLarge))
         }
-        CalendarBar(color: event.color)
+        CalendarBar(color: color)
           .frame(height: attention == nil ? nil : 20)
           .modifier(AgendaIconSlot(enabled: attention != nil))
         VStack(alignment: .leading, spacing: 1) {
           TitleDetail(title: Text(event.title), agendaStyle: attention != nil) {
             Group {
               if attention != nil {
-                Text(rowDetail)
+                Text(detailText)
               } else {
-                Label(rowDetail, systemImage: "calendar")
+                Label(detailText, systemImage: "calendar")
                   .labelStyle(.titleAndIcon)
               }
             }
@@ -74,7 +79,7 @@
           identifier: event.eventIdentifier, start: event.start, end: nil, onComplete: nil)
       }
       .entryActions(
-        entry, pendingDelete: $pendingDelete,
+        entryValue, pendingDelete: $pendingDelete,
         open: { _ in
           (calendar as? any NativeCalendarService)?.edit(
             identifier: event.eventIdentifier, start: event.start, end: nil, onComplete: nil)
@@ -95,7 +100,7 @@
         plannerEventSpeech(
           title: event.title, start: event.start, end: event.end, isAllDay: event.isAllDay,
           location: event.location, calendar: event.calendarTitle, runtime: presentation.runtime)
-          + (travel.map { ". " + $0 } ?? "")
+          + (travelText.map { ". " + $0 } ?? "")
       )
       .accessibilityAddTraits(.isButton)
     }
@@ -106,9 +111,8 @@
         : "\(DurationLabel.text(minutes: event.durationMinutes)) · \(event.calendarTitle)"
     }
 
-    private var rowDetail: String {
+    private func rowDetail(now: Date, travel: String?) -> String {
       guard attention == nil || event.isAllDay else {
-        let now = presentation.now
         let base =
           event.start <= now && now < event.end
           ? "now" : DurationLabel.text(minutes: event.durationMinutes)
@@ -118,11 +122,11 @@
     }
 
     /// "Drive 18 min · Leave by 14:20" for an upcoming event with a location (today or tomorrow).
-    private var travel: String? {
+    private func travel(now: Date) -> String? {
       guard travelOn else { return nil }
       return travelProvider.label(
         eventID: event.eventIdentifier, start: event.start, isAllDay: event.isAllDay,
-        place: event.place, now: presentation.now)
+        place: event.place, now: now)
     }
   }
 #endif

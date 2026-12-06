@@ -25,7 +25,7 @@ public enum FastLane {
     savedDraft: Bool = false, editItems: () -> [EditItem], now: Date, calendar: Calendar
   ) -> Decision {
     if intent != .conversation, hasMaterialCorrection(text) { return .clarifyCorrection }
-    if !looksLikeEdit(text, items: editItems(), now: now, calendar: calendar),
+    if !looksLikeEdit(text, items: editItems, now: now, calendar: calendar),
       let capture = oneOffReminder(text, now: now, calendar: calendar)
     {
       return .directReminder(capture)
@@ -59,6 +59,11 @@ public enum FastLane {
       text, context: context, pending: pending, now: now, calendar: calendar)
   }
   public static func looksLikeEdit(
+    _ text: String, items: () -> [EditItem], now: Date, calendar: Calendar
+  ) -> Bool {
+    Editing.looksLikeEdit(text, items: items, now: now, calendar: calendar)
+  }
+  public static func looksLikeEdit(
     _ text: String, items: [EditItem], now: Date, calendar: Calendar
   ) -> Bool {
     Editing.looksLikeEdit(text, items: items, now: now, calendar: calendar)
@@ -87,17 +92,15 @@ public enum FastLane {
   /// has a meeting"): a third person follows the reporting verb and the user asks nothing for themselves.
   /// Not a request, so nothing is created from it (principle 1).
   public static func isReportedSpeech(_ text: String) -> Bool {
-    let reported =
-      text.range(
-        of:
-          #"说(?:他|她|他们|她们|自己)|告诉我(?:他|她|他们|她们)|\b(?:said|says|told me|mentioned)\s+(?:that\s+)?(?:he|she|they)\b"#,
-        options: [.regularExpression, .caseInsensitive]) != nil
+    let reported = matches(
+      text,
+      #"说(?:他|她|他们|她们|自己)|告诉我(?:他|她|他们|她们)|\b(?:said|says|told me|mentioned)\s+(?:that\s+)?(?:he|she|they)\b"#
+    )
     guard reported else { return false }
-    let forMe =
-      text.range(
-        of:
-          #"提醒我|帮我|给我设|叫我|remind me|wake me|set (?:me|an alarm for me)|for me\b|can you|could you|please"#,
-        options: [.regularExpression, .caseInsensitive]) != nil
+    let forMe = matches(
+      text,
+      #"提醒我|帮我|给我设|叫我|remind me|wake me|set (?:me|an alarm for me)|for me\b|can you|could you|please"#
+    )
     return !forMe
   }
 
@@ -111,7 +114,7 @@ public enum FastLane {
   /// list of several actions, mid-sentence correction or someone else's words), with a real title,
   /// and either words that settle the kind or a day or time.
   public static func localPreview(
-    _ text: String, items: [EditItem], now: Date, calendar: Calendar
+    _ text: String, items: () -> [EditItem], now: Date, calendar: Calendar
   ) -> Capture? {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard intent(trimmed) == .capture, !hasMultipleActions(trimmed),
@@ -127,6 +130,12 @@ public enum FastLane {
     let title = capture.title.trimmingCharacters(in: .whitespacesAndNewlines)
     guard capture.ringsAsAlarm || (!title.isEmpty && !isGenericTitle(title)) else { return nil }
     return capture
+  }
+
+  public static func localPreview(
+    _ text: String, items: [EditItem], now: Date, calendar: Calendar
+  ) -> Capture? {
+    localPreview(text, items: { items }, now: now, calendar: calendar)
   }
 
   /// What a new item is, when the words settle it without a model.
@@ -168,7 +177,7 @@ public enum FastLane {
   }
 
   private static func matches(_ text: String, _ pattern: String) -> Bool {
-    text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
+    RegexCache.containsMatch(pattern, in: text, caseInsensitive: true)
   }
 
   private static let eventCue =

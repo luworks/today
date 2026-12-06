@@ -1,10 +1,11 @@
 #if os(iOS)
+  import SwiftData
+  import SwiftUI
   import TodayCore
-  import TodayShared
   import TodayData
   import TodayPlatform
-  import SwiftUI
-  import SwiftData
+  import TodayShared
+  import os
 
   /// A short-lived "Completed · Undo" toast, shared through the environment.
   @MainActor
@@ -359,6 +360,61 @@
     }
   }
 
+  private enum PlannerDayFormatterCache {
+    private struct Key: Hashable, Sendable {
+      let localeID: String
+      let calendarID: Calendar.Identifier
+      let timeZoneID: String
+    }
+
+    private struct Entry {
+      let day: DateFormatter
+      let time: DateFormatter
+    }
+
+    private struct Store: @unchecked Sendable {
+      var cache: [Key: Entry] = [:]
+    }
+
+    private static let store = OSAllocatedUnfairLock(initialState: Store())
+
+    static func formatDay(_ date: Date, locale: Locale, calendar: Calendar) -> String {
+      withEntry(locale: locale, calendar: calendar) { $0.day.string(from: date) }
+    }
+
+    static func formatTime(_ date: Date, locale: Locale, calendar: Calendar) -> String {
+      withEntry(locale: locale, calendar: calendar) { $0.time.string(from: date) }
+    }
+
+    private static func withEntry<T>(
+      locale: Locale, calendar: Calendar, _ body: (Entry) -> T
+    ) -> T {
+      let key = Key(
+        localeID: locale.identifier, calendarID: calendar.identifier,
+        timeZoneID: calendar.timeZone.identifier)
+      return store.withLock { state in
+        if let existing = state.cache[key] {
+          return body(existing)
+        }
+        let day = DateFormatter()
+        day.locale = locale
+        day.calendar = calendar
+        day.timeZone = calendar.timeZone
+        day.setLocalizedDateFormatFromTemplate("MMMd")
+        let time = DateFormatter()
+        time.locale = locale
+        time.calendar = calendar
+        time.timeZone = calendar.timeZone
+        time.dateStyle = .none
+        time.timeStyle = .short
+        if state.cache.count >= 16 { state.cache.removeAll(keepingCapacity: true) }
+        let entry = Entry(day: day, time: time)
+        state.cache[key] = entry
+        return body(entry)
+      }
+    }
+  }
+
   /// Relative day labels must use the same clock as the action, including in deterministic sessions.
   package func plannerDayLabel(_ date: Date, runtime: PlannerRuntime, includeTime: Bool = true)
     -> String
@@ -367,24 +423,18 @@
     let today = calendar.startOfDay(for: runtime.now())
     let day = calendar.startOfDay(for: date)
     let distance = calendar.dateComponents([.day], from: today, to: day).day
-    let formatter = DateFormatter()
-    formatter.locale = runtime.locale
-    formatter.calendar = calendar
-    formatter.timeZone = calendar.timeZone
     let label: String
     switch distance {
     case 0: label = "Today"
     case 1: label = "Tomorrow"
     case -1: label = "Yesterday"
     default:
-      formatter.setLocalizedDateFormatFromTemplate("MMMd")
-      label = formatter.string(from: date)
+      label = PlannerDayFormatterCache.formatDay(date, locale: runtime.locale, calendar: calendar)
     }
     let parts = calendar.dateComponents([.hour, .minute], from: date)
     guard includeTime, parts.hour != 0 || parts.minute != 0 else { return label }
-    formatter.dateStyle = .none
-    formatter.timeStyle = .short
-    return label + " " + formatter.string(from: date)
+    return label + " "
+      + PlannerDayFormatterCache.formatTime(date, locale: runtime.locale, calendar: calendar)
   }
 
 #endif

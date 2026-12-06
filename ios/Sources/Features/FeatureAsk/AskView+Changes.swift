@@ -139,9 +139,28 @@
 
     /// Open tasks and the next week's events: what the rules check before reading a message as a new item.
     func editItems() -> [EditItem] {
-      EditCandidates.build(
-        events: events, tasks: tasks, calendarSync: calendarSync, now: now(),
-        calendar: runtime.calendar
+      let current = now()
+      let cal = runtime.calendar
+      let dayStart = cal.startOfDay(for: current)
+      let lowerBound = cal.date(byAdding: .day, value: -7, to: dayStart) ?? dayStart
+      let windowEnd = cal.date(byAdding: .day, value: 8, to: dayStart) ?? current
+      var taskDescriptor = FetchDescriptor<OneTask>(
+        predicate: #Predicate { !$0.isDone },
+        sortBy: [SortDescriptor(\.createdAt)]
+      )
+      taskDescriptor.fetchLimit = 500
+      let openTasks = (try? context.fetch(taskDescriptor)) ?? []
+      var eventDescriptor = FetchDescriptor<OneEvent>(
+        predicate: #Predicate {
+          $0.start < windowEnd && ($0.start >= lowerBound || $0.repeatRule != nil)
+        },
+        sortBy: [SortDescriptor(\.start)]
+      )
+      eventDescriptor.fetchLimit = 500
+      let nearEvents = (try? context.fetch(eventDescriptor)) ?? []
+      return EditCandidates.build(
+        events: nearEvents, tasks: openTasks, calendarSync: calendarSync, now: current,
+        calendar: cal
       ).items
     }
 
@@ -208,6 +227,7 @@
           subject?.isAllDay = false
           subject?.minutes = Int(after.end.timeIntervalSince(after.start) / 60)
           thread?.subject = subject
+          persistence.savedSubject = subject
           try? context.save()
         }
         show(result.feedback, card: "change")
@@ -275,7 +295,7 @@
     /// decision 2026-11-02). Added appears only after the save succeeded; a failed save keeps its
     /// draft on the card to retry. An item missing what it needs (an alarm's time) is asked about.
     /// `lead` comes before the receipt (e.g. why the rules read this).
-    func show(_ captures: [Capture], lead: String? = nil, chinese: Bool) {
+    func show(_ captures: [Capture], lead: String? = nil, chinese: Bool, save: Bool = true) {
       guard !captures.isEmpty else {
         messages.append(
           reply("I couldn't prepare an item from that. Tell me what you'd like to add."))
@@ -293,12 +313,13 @@
         return p
       }
       proposals += added
+      proposalStatusRevision += 1
       recordCard(shown: "capture", items: captures.count)
       messages.append(message)
       // Direct creation can precede SwiftUI's message-persistence callback on a new chat.
-      // Establish the thread first so its item relationship receives the real save receipt.
-      persist()
-      let receipt = applyOpenProposals(added.map(\.id), chinese: chinese)
+      // Establish the thread in memory first so its items receive the real save receipt.
+      persist(save: false)
+      let receipt = applyOpenProposals(added.map(\.id), chinese: chinese, save: false)
       if let index = messages.firstIndex(where: { $0.id == message.id }) {
         messages[index] = ChatMessage(
           id: message.id, role: .ai,
@@ -306,8 +327,8 @@
             separator: chinese ? "" : " "),
           timestamp: message.timestamp)
       }
-      persist()
-      persistCards()
+      persist(save: false)
+      persistCards(save: save)
     }
 
     /// Settings > AI Changes: clear requests leave their cards for a tap.
@@ -315,7 +336,7 @@
 
     /// Adds each open card that has what it needs; the rest wait (an alarm asks for its time).
     /// With Preview First a ready card waits for its Add too. Returns the receipt sentence.
-    func applyOpenProposals(_ ids: [UUID], chinese: Bool) -> String {
+    func applyOpenProposals(_ ids: [UUID], chinese: Bool, save: Bool = true) -> String {
       var receipt = AgentReply.Receipt()
       var asksTime = false
       let previewFirst = previewsFirst
@@ -333,7 +354,7 @@
           receipt.waiting += 1
           continue
         }
-        if let written = commit(id, reportFailure: false) {
+        if let written = commit(id, reportFailure: false, save: save) {
           receipt.added.append(
             AgentReply.label(kind: written.policyKind, title: written.title, chinese: chinese))
         } else {
@@ -357,11 +378,22 @@
         return capture
       }
       var c = capture
-      let names = lists.map(\.name)
-      let candidates = lists.map { list in
-        ListGuess.Candidate(
-          name: list.name,
-          titles: tasks.filter { $0.listName == list.name }.suffix(300).map(\.title))
+      let fetchedLists = fetchLists()
+      let names = fetchedLists.map(\.name)
+      if cachedListNames != names { cachedListNames = names }
+      var titlesByList: [String: [String]] = [:]
+      if !fetchedLists.isEmpty {
+        var taskDescriptor = FetchDescriptor<OneTask>(
+          sortBy: [SortDescriptor(\.createdAt, order: .reverse)]
+        )
+        taskDescriptor.fetchLimit = 1000
+        let recentTasks = (try? context.fetch(taskDescriptor)) ?? []
+        for task in recentTasks where (titlesByList[task.listName]?.count ?? 0) < 300 {
+          titlesByList[task.listName, default: []].append(task.title)
+        }
+      }
+      let candidates = fetchedLists.map { list in
+        ListGuess.Candidate(name: list.name, titles: titlesByList[list.name] ?? [])
       }
       c.listName =
         ListGuess.guess(c.title, lists: candidates).list ?? Preferences.newReminderList(

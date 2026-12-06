@@ -44,6 +44,20 @@ public enum RecoveryGenerations {
     localHasUserData: Bool, explicitlyCleared: Bool = false
   ) throws -> UUID {
     let archive = try RecoveryArchive.validate(data, account: account)
+    return try publishValidated(
+      data, validated: archive, in: directory, account: account, expected: expected,
+      localHasUserData: localHasUserData, explicitlyCleared: explicitlyCleared)
+  }
+
+  /// Publishes an archive that was already encoded or validated in memory, skipping redundant
+  /// in-memory re-validation while still verifying exact post-write readback from disk.
+  @discardableResult
+  public static func publishValidated(
+    _ data: Data, validated archive: RecoveryArchive.Validated, in directory: URL, account: String,
+    expected: UUID?, localHasUserData: Bool, explicitlyCleared: Bool = false
+  ) throws -> UUID {
+    guard archive.manifest.version == 1 else { throw RecoveryArchive.Failure.unsupportedVersion }
+    guard archive.manifest.account == account else { throw RecoveryArchive.Failure.accountMismatch }
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     let current = try read(in: directory, account: account)
     var gate = RecoveryPublicationGate()
@@ -57,7 +71,7 @@ public enum RecoveryGenerations {
     guard !FileManager.default.fileExists(atPath: destination.path) else { throw Failure.conflict }
     try data.write(to: destination, options: .atomic)
     // Read back before advancing head. A failed head write leaves the previous good head intact.
-    _ = try RecoveryArchive.validate(Data(contentsOf: destination), account: account)
+    guard try Data(contentsOf: destination) == data else { throw RecoveryArchive.Failure.corrupt }
     try JSONEncoder().encode(id).write(
       to: directory.appendingPathComponent("head.json"), options: .atomic)
     return id

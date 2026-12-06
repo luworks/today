@@ -1,10 +1,10 @@
 #if os(iOS)
+  import SwiftData
+  import SwiftUI
   import TodayCore
-  import TodayShared
   import TodayData
   import TodayPlatform
-  import SwiftUI
-  import SwiftData
+  import TodayShared
 
   /// Changes to reminder lists (`OneList`). Tasks belong to a list by name, so renaming and deleting
   /// also touch the tasks. Views call these instead of mutating lists directly.
@@ -17,9 +17,11 @@
     /// Safe to call on every launch: lists that exist are left alone.
     package static func ensureLists(in context: ModelContext, runtime: PlannerRuntime) {
       let lists = (try? context.fetch(FetchDescriptor<OneList>())) ?? []
-      let tasks = (try? context.fetch(FetchDescriptor<OneTask>())) ?? []
+      let tasks =
+        (try? context.fetch(
+          FetchDescriptor<OneTask>(predicate: #Predicate { !$0.listName.isEmpty }))) ?? []
       let known = Set(lists.map(\.name))
-      let missing = Set(tasks.map(\.listName)).subtracting(known).filter { !$0.isEmpty }.sorted()
+      let missing = Set(tasks.map(\.listName)).subtracting(known).sorted()
       guard !missing.isEmpty else { return }
       var order = (lists.map(\.order).max() ?? -1) + 1
       for name in missing {
@@ -125,14 +127,18 @@
       reminders: any ReminderService, ledger: Ledger, runtime: PlannerRuntime
     ) {
       guard !list.isDeleted else { return }
+      let listTasks = tasks(in: list.name, context: context)
+      let undoable =
+        list.externalID == nil
+        && (keepingTasks ? listTasks.isEmpty : listTasks.allSatisfy { $0.externalID == nil })
       let change =
-        deleteIsUndoable(list, keepingTasks: keepingTasks, context: context)
+        undoable
         ? ListChange(
           before: list.activitySnapshot, after: nil,
-          tasks: keepingTasks ? [] : tasks(in: list.name, context: context).map(Ledger.snapshot))
+          tasks: keepingTasks ? [] : listTasks.map(Ledger.snapshot))
         : nil
       reminders.noteDeleted(list: list.externalID)
-      for task in tasks(in: list.name, context: context) {
+      for task in listTasks {
         if keepingTasks {
           task.listName = ""
           // Apple deletes a list's reminders with the list, so kept ones go up again as new reminders

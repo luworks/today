@@ -192,14 +192,25 @@ public enum Holidays {
     var springFestival: DayKey?, lantern: DayKey?, dragonBoat: DayKey?, midAutumn: DayKey?
   }
 
+  private static let shanghaiZone = TimeZone(identifier: "Asia/Shanghai") ?? .gmt
+
+  private static let shanghaiGregorian: Calendar = {
+    var c = Calendar(identifier: .gregorian)
+    c.timeZone = shanghaiZone
+    return c
+  }()
+
+  private static let shanghaiChinese: Calendar = {
+    var c = Calendar(identifier: .chinese)
+    c.timeZone = shanghaiZone
+    return c
+  }()
+
   /// The Gregorian dates of the lunar festivals that fall in `year`, read off Foundation's Chinese calendar
   /// (China Standard Time, since the festivals follow the date in China).
   static func lunarFestivals(inYear year: Int) -> LunarFestivals {
-    var greg = Calendar(identifier: .gregorian)
-    var chinese = Calendar(identifier: .chinese)
-    let zone = TimeZone(identifier: "Asia/Shanghai") ?? .gmt
-    greg.timeZone = zone
-    chinese.timeZone = zone
+    let greg = shanghaiGregorian
+    let chinese = shanghaiChinese
     var result = LunarFestivals()
     guard let start = greg.date(from: DateComponents(year: year, month: 1, day: 1, hour: 12)),
       let days = greg.range(of: .day, in: .year, for: start)?.count
@@ -209,12 +220,11 @@ public enum Holidays {
       let l = chinese.dateComponents([.month, .day], from: date)
       // a leap month repeats a month number; the festival is in the regular one
       if l.isLeapMonth == true { continue }
-      let key = DayKey(date, calendar: greg)
       switch (l.month, l.day) {
-      case (1, 1): result.springFestival = key
-      case (1, 15): result.lantern = key
-      case (5, 5): result.dragonBoat = key
-      case (8, 15): result.midAutumn = key
+      case (1, 1): result.springFestival = DayKey(date, calendar: greg)
+      case (1, 15): result.lantern = DayKey(date, calendar: greg)
+      case (5, 5): result.dragonBoat = DayKey(date, calendar: greg)
+      case (8, 15): result.midAutumn = DayKey(date, calendar: greg)
       default: break
       }
     }

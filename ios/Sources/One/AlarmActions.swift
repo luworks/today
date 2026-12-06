@@ -1,7 +1,7 @@
 #if os(iOS)
   import Foundation
-  import SwiftUI
   import SwiftData
+  import SwiftUI
   import TodayCore
   import TodayData
   /// "Alarm 07:00" or "Alarm 07:00 · Gym", for Activity.
@@ -49,10 +49,11 @@
       if !isNew {
         guard alarm.modelContext === context else { throw Failure.stale }
         let reader = ModelContext(context.container)
-        let id = alarm.persistentModelID
-        let saved = try reader.fetch(FetchDescriptor<OneAlarm>()).first {
-          $0.persistentModelID == id
-        }
+        let targetID = alarm.persistentModelID
+        var descriptor = FetchDescriptor<OneAlarm>(
+          predicate: #Predicate { $0.persistentModelID == targetID })
+        descriptor.fetchLimit = 1
+        let saved = try reader.fetch(descriptor).first
         guard let saved else { throw Failure.stale }
         previous = saved.snapshot()
         alarm.restoreSettings(from: saved)
@@ -60,9 +61,11 @@
       if alarm.alarmKitID == nil { alarm.alarmKitID = UUID() }
       proposed.alarmKitID = alarm.alarmKitID
       previous?.alarmKitID = alarm.alarmKitID
-      let matches = try context.fetch(FetchDescriptor<OneAlarm>()).filter {
-        $0.alarmKitID == alarm.alarmKitID && $0 !== alarm
-      }
+      let targetAlarmKitID = alarm.alarmKitID
+      var idDescriptor = FetchDescriptor<OneAlarm>(
+        predicate: #Predicate { $0.alarmKitID == targetAlarmKitID })
+      idDescriptor.fetchLimit = 2
+      let matches = try context.fetch(idDescriptor).filter { $0 !== alarm }
       guard matches.isEmpty else { throw Failure.stale }
       do {
         try await schedule(proposed)
@@ -230,9 +233,11 @@
           return ActivityUndoMessage.changedSince
         }
         let reader = ModelContext(context.container)
-        let saved = try? reader.fetch(FetchDescriptor<OneAlarm>()).first {
-          $0.persistentModelID == alarm.persistentModelID
-        }
+        let targetID = alarm.persistentModelID
+        var descriptor = FetchDescriptor<OneAlarm>(
+          predicate: #Predicate { $0.persistentModelID == targetID })
+        descriptor.fetchLimit = 1
+        let saved = (try? reader.fetch(descriptor))?.first
         guard let saved, saved.activitySnapshot == alarm.activitySnapshot,
           saved.createdAt == alarm.createdAt,
           change.afterCreatedAt == nil || change.afterCreatedAt == alarm.createdAt

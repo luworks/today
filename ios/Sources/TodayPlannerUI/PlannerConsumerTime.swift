@@ -3,6 +3,44 @@
   import One
   import TodayCore
   import TodayShared
+  import os
+
+  private enum PlannerShortTimeCache {
+    private struct Key: Hashable, Sendable {
+      let localeID: String
+      let calendarID: Calendar.Identifier
+      let timeZoneID: String
+    }
+
+    private struct State: @unchecked Sendable {
+      var formatters: [Key: DateFormatter] = [:]
+    }
+
+    private static let cache = OSAllocatedUnfairLock(initialState: State())
+
+    static func string(from date: Date, runtime: PlannerRuntime) -> String {
+      let key = Key(
+        localeID: runtime.locale.identifier, calendarID: runtime.calendar.identifier,
+        timeZoneID: runtime.calendar.timeZone.identifier)
+      return cache.withLock { state in
+        let formatter: DateFormatter
+        if let cached = state.formatters[key] {
+          formatter = cached
+        } else {
+          if state.formatters.count >= 16 { state.formatters.removeAll(keepingCapacity: true) }
+          let created = DateFormatter()
+          created.locale = runtime.locale
+          created.calendar = runtime.calendar
+          created.timeZone = runtime.calendar.timeZone
+          created.dateStyle = .none
+          created.timeStyle = .short
+          state.formatters[key] = created
+          formatter = created
+        }
+        return formatter.string(from: date)
+      }
+    }
+  }
 
   @MainActor
   package func plannerIsOverdue(_ task: OneTask, now: Date, calendar: Calendar) -> Bool {
@@ -19,6 +57,7 @@
     return cal.date(
       bySettingHour: time?.hour ?? 0, minute: time?.minute ?? 0, second: 0, of: day)
   }
+
   @MainActor
   package func plannerDueHasTime(_ task: OneTask, calendar: Calendar) -> Bool {
     guard let due = task.due else { return false }
@@ -39,7 +78,10 @@
       date: Date.FormatStyle.DateStyle, time: Date.FormatStyle.TimeStyle,
       runtime: PlannerRuntime
     ) -> String {
-      plannerFormatted(Date.FormatStyle(date: date, time: time), runtime: runtime)
+      if date == .omitted, time == .shortened {
+        return PlannerShortTimeCache.string(from: self, runtime: runtime)
+      }
+      return plannerFormatted(Date.FormatStyle(date: date, time: time), runtime: runtime)
     }
   }
 
@@ -52,14 +94,14 @@
     if isAllDay {
       parts.append("all-day")
     } else {
-      var format = Date.IntervalFormatStyle(time: .shortened)
-      format.locale = runtime.locale
-      format.calendar = runtime.calendar
-      format.timeZone = runtime.calendar.timeZone
-      let range = format.format(start..<max(end, start))
-      let pieces = range.split(whereSeparator: { "–—-".contains($0) })
-        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-      parts.append(pieces.count == 2 ? pieces.joined(separator: " to ") : range)
+      let startText = PlannerShortTimeCache.string(from: start, runtime: runtime)
+      let clampedEnd = max(end, start)
+      if clampedEnd == start {
+        parts.append(startText)
+      } else {
+        let endText = PlannerShortTimeCache.string(from: clampedEnd, runtime: runtime)
+        parts.append("\(startText) to \(endText)")
+      }
     }
     if !location.isEmpty { parts.append("Location: " + location) }
     if !calendar.isEmpty { parts.append("Calendar: " + calendar) }

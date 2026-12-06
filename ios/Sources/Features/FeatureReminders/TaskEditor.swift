@@ -1,10 +1,10 @@
 #if os(iOS)
   import One
-  import TodayDesignSystem
-  import TodayCore
-  import TodayPlatform
-  import SwiftUI
   import SwiftData
+  import SwiftUI
+  import TodayCore
+  import TodayDesignSystem
+  import TodayPlatform
 
   /// Create or edit a task. Edits are held locally and written back on Save.
   /// Planned time and deadline are separate: changing one never changes the other.
@@ -14,7 +14,8 @@
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
     @Environment(UndoToast.self) private var toast: UndoToast?
-    @Query(sort: \OneList.order) private var lists: [OneList]
+
+    private static let hashCharacterSet = CharacterSet(charactersIn: "#")
 
     private let actions: PlannerActions
     private let ledger: Ledger
@@ -73,16 +74,11 @@
       _ringsAsAlarm = State(initialValue: task?.ringsAsAlarm ?? false)
     }
 
-    /// List names to pick from: My Lists, plus the task's current list if it has no OneList yet.
-    private var knownLists: [String] {
-      let names = lists.map(\.name)
-      return listName.isEmpty || names.contains(listName) ? names : names + [listName]
-    }
-
     package var body: some View {
+      let canSaveNow = canSave
       NavigationStack {
         Group {
-          if advanced { details } else { compact }
+          if advanced { details } else { compact(canSaveNow: canSaveNow) }
         }
         .disabled(saving)
         .performanceDestination("reminder.editor")
@@ -99,7 +95,7 @@
           }
           ToolbarItem(placement: .confirmationAction) {
             Button("Save", action: save)
-              .disabled(!canSave || saving)
+              .disabled(!canSaveNow || saving)
               .accessibilityIdentifier("task.save")
           }
         }
@@ -207,13 +203,7 @@
           }
         }
         Section {
-          Picker(selection: $listName) {
-            Text("Reminders").tag("")
-            ForEach(knownLists, id: \.self) { Text(ListName.display($0)).tag($0) }
-          } label: {
-            Label("List", systemImage: "list.bullet")
-          }
-          .accessibilityIdentifier("task.list")
+          TaskListPickerRow(listName: $listName)
           Button {
             addingList = true
           } label: {
@@ -263,8 +253,11 @@
       return parts.hour != 0 || parts.minute != 0
     }
 
-    private var compact: some View {
-      VStack(spacing: 16) {
+    private func compact(canSaveNow: Bool) -> some View {
+      let date = selectedDate
+      let hasTime = selectedHasTime
+      let isPast = hasTime && (date.map { $0 <= presentation.now } ?? false)
+      return VStack(spacing: 16) {
         HStack(spacing: 0) {
           icon("xmark", label: "Cancel") { dismiss() }
             .accessibilityIdentifier("task.cancel")
@@ -300,12 +293,14 @@
             Text("Save").font(.body.weight(.semibold))
               .frame(minWidth: 68, minHeight: 44)
               .foregroundStyle(
-                canSave ? Color.accentColor.contrastForeground(for: colorScheme) : Color.secondary
+                canSaveNow
+                  ? Color.accentColor.contrastForeground(for: colorScheme) : Color.secondary
               )
-              .background(canSave ? Color.accentColor : Color(.tertiarySystemFill), in: Capsule())
+              .background(
+                canSaveNow ? Color.accentColor : Color(.tertiarySystemFill), in: Capsule())
           }
           .buttonStyle(.plain)
-          .disabled(!canSave || saving)
+          .disabled(!canSaveNow || saving)
           .accessibilityIdentifier("task.save")
         }
         .padding(.horizontal, 16)
@@ -326,18 +321,18 @@
               } label: {
                 HStack(spacing: 4) {
                   Text("Deadline").font(.caption.weight(.semibold))
-                  if let selectedDate {
-                    if selectedHasTime {
+                  if let date {
+                    if hasTime {
                       Text(
-                        selectedDate.plannerFormatted(
+                        date.plannerFormatted(
                           .dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute(),
                           runtime: presentation.runtime)
                       ).font(.subheadline)
-                      Text(QuickTime.relative(selectedDate, now: presentation.now))
+                      Text(QuickTime.relative(date, now: presentation.now))
                         .font(.subheadline).opacity(0.8)
                     } else {
                       Text(
-                        selectedDate.plannerFormatted(
+                        date.plannerFormatted(
                           .dateTime.weekday(.abbreviated).month(.abbreviated).day(),
                           runtime: presentation.runtime)
                       ).font(.subheadline)
@@ -351,19 +346,16 @@
                 .padding(.horizontal, 10)
                 .frame(minHeight: 44)
                 .foregroundStyle(
-                  selectedDate == nil
+                  date == nil
                     ? Color(.label)
-                    : (selectedHasTime
-                      && (selectedDate.map { $0 <= presentation.now } ?? false)
+                    : (isPast
                       ? Color.red.contrastForeground(for: colorScheme)
                       : Color.accentColor.contrastForeground(for: colorScheme))
                 )
                 .background(
-                  selectedDate == nil
+                  date == nil
                     ? Color(.tertiarySystemFill)
-                    : (selectedHasTime
-                      && (selectedDate.map { $0 <= presentation.now } ?? false)
-                      ? Color.red : Color.accentColor))
+                    : (isPast ? Color.red : Color.accentColor))
               }
               .buttonStyle(.plain)
               .accessibilityIdentifier("task.when")
@@ -372,7 +364,7 @@
                   "Date",
                   selection: Binding(
                     get: {
-                      selectedDate
+                      date
                         ?? QuickTime.start(
                           now: presentation.now,
                           calendar: presentation.calendar)
@@ -384,7 +376,7 @@
                   .frame(minHeight: 44)
               }
               QuickTimeGrid(
-                date: selectedDate, now: presentation.now,
+                date: date, now: presentation.now,
                 calendar: presentation.calendar, set: setSelectedDate)
             }
             .background(Color(.secondarySystemGroupedBackground))
@@ -445,8 +437,7 @@
 
     private var cleanedTags: [String] {
       tagsText.split(separator: ",").map {
-        $0.trimmingCharacters(in: .whitespaces).trimmingCharacters(
-          in: CharacterSet(charactersIn: "#"))
+        $0.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: Self.hashCharacterSet)
       }.filter { !$0.isEmpty }
     }
 
@@ -598,6 +589,28 @@
       task.checklist = value.checklist
       task.ringsAsAlarm = value.ringsAsAlarm
       task.reminderAlert = value.reminderAlert
+    }
+  }
+
+  /// Mounted only in `details` mode so Quick Edit executes no SwiftData `OneList` query.
+  private struct TaskListPickerRow: View {
+    @Binding var listName: String
+    @Query(sort: \OneList.order) private var lists: [OneList]
+
+    /// List names to pick from: My Lists, plus the task's current list if it has no OneList yet.
+    private var knownLists: [String] {
+      let names = lists.filter { !$0.isDeleted }.map(\.name)
+      return listName.isEmpty || names.contains(listName) ? names : names + [listName]
+    }
+
+    var body: some View {
+      Picker(selection: $listName) {
+        Text("Reminders").tag("")
+        ForEach(knownLists, id: \.self) { Text(ListName.display($0)).tag($0) }
+      } label: {
+        Label("List", systemImage: "list.bullet")
+      }
+      .accessibilityIdentifier("task.list")
     }
   }
 

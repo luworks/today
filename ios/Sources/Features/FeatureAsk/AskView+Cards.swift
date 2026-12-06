@@ -48,32 +48,41 @@
     }
 
     func dropOpenCards() {
+      var changed = false
       for i in proposals.indices where !proposals[i].retainsDraft {
         if let next = proposals[i].status.after(.drop) {
           proposals[i].status = next
+          changed = true
           if let id = proposals[i].agentID { agent?.tools.mark(id, .dropped) }
         }
       }
+      if changed { proposalStatusRevision += 1 }
+    }
+
+    func fetchLists() -> [OneList] {
+      var descriptor = FetchDescriptor<OneList>(sortBy: [SortDescriptor(\.order)])
+      descriptor.fetchLimit = 200
+      return (try? context.fetch(descriptor)) ?? []
+    }
+
+    func refreshListNames() {
+      let names = fetchLists().map(\.name)
+      if cachedListNames != names { cachedListNames = names }
     }
 
     // MARK: Cards: Add, Cancel, Undo, Open
 
     /// The cards under one AI message, grouped by line (a line's items are one card or one list).
     @ViewBuilder
-    func cards(under anchor: UUID) -> some View {
-      let batches = proposals.filter { $0.anchor == anchor }.map(\.batch).reduce(into: [UUID]()) {
-        if !$0.contains($1) { $0.append($1) }
-      }
-      ForEach(batches, id: \.self) { batch in
+    func cards(for batches: [AnchorBatch], calendars: [EventCalendarOption]) -> some View {
+      ForEach(batches) { batch in
         CaptureStack(
-          proposals: batchBinding(batch), lists: lists.map(\.name),
+          proposals: batchBinding(batch.id), lists: cachedListNames,
           onAdd: add, onSkip: skip, onAddAll: addAll, onUndo: undo, onOpen: open, onRename: rename,
-          calendars: calendarSync.calendars().filter(\.allowsContentModifications).map {
-            EventCalendarOption(id: $0.id, title: $0.title, color: $0.color)
-          },
+          calendars: batch.hasEvent ? calendars : [],
           onEventOptions: eventOptions
         )
-        .id(batch)
+        .id(batch.id)
       }
     }
 
@@ -92,13 +101,16 @@
     }
 
     /// Saves decided cards, agent drafts and recoverable local drafts with the conversation.
-    func persistCards() {
+    func persistCards(save: Bool = true) {
       guard let thread else { return }
       let kept = proposals.compactMap(\.stored).filter(\.shouldPersist)
-      guard thread.cards != kept else { return }
-      thread.cards = kept
-      thread.updatedAt = now()
-      try? context.save()
+      if persistence.savedCards != kept {
+        thread.cards = kept
+        thread.updatedAt = now()
+        persistence.savedCards = kept
+        persistence.needsSave = true
+      }
+      if save { persistence.flush(context) }
     }
 
     func add(_ id: UUID) {
@@ -106,14 +118,20 @@
     }
 
     func addAll() {
-      for p in proposals where p.status == .open { commit(p.id) }
+      var didCommit = false
+      for p in proposals where p.status == .open {
+        if commit(p.id, save: false) != nil { didCommit = true }
+      }
+      guard didCommit else { return }
+      if agent != nil { saveAgentHistory(save: false) }
+      persistCards(save: true)
     }
 
     /// Writes one proposal (a card that was undone can be added again) and marks it Added. The card stays; it remembers
     /// what was written so Undo and Open reach exactly that.
     /// `reportFailure` false: the caller says it in its own receipt.
     @discardableResult
-    func commit(_ id: UUID, reportFailure: Bool = true) -> Capture? {
+    func commit(_ id: UUID, reportFailure: Bool = true, save: Bool = true) -> Capture? {
       guard let i = proposals.firstIndex(where: { $0.id == id }),
         let next = proposals[i].status.after(.add)
       else { return nil }
@@ -144,7 +162,7 @@
         proposals[i].pendingExternalID =
           capture.kind == .event
           ? actions.pendingEventCreationID(id) : actions.pendingReminderCreationID(id)
-        persistCards()
+        persistCards(save: true)
         if reportFailure {
           messages.append(
             reply(
@@ -154,16 +172,21 @@
         return nil
       }
       recordCard(resolved: "capture", edits.isEmpty ? "applied" : "edited", edits: edits)
-      thread?.items.append(written.id)
+      if let thread {
+        thread.items.append(written.id)
+        persistence.needsSave = true
+      }
       onAdded(capture)
       proposals[i].itemRef = Ledger.ref(written.id)
       proposals[i].entryID = written.entry.id
       proposals[i].status = next
       proposals[i].pendingExternalID = nil
+      proposalStatusRevision += 1
       if let aid = proposals[i].agentID {
         agentSession().tools.mark(aid, .added, created: proposals[i].itemRef)
-        saveAgentHistory()
+        if save { saveAgentHistory(save: false) }
       }
+      if save { persistCards(save: true) }
       return capture
     }
 
@@ -194,7 +217,12 @@
       }
       if proposals[i].status == .open { recordCard(resolved: "capture", "skipped") }
       proposals[i].status = next
-      if let aid = proposals[i].agentID { agentSession().tools.mark(aid, .dropped) }
+      proposalStatusRevision += 1
+      if let aid = proposals[i].agentID {
+        agentSession().tools.mark(aid, .dropped)
+        saveAgentHistory(save: false)
+      }
+      persistCards(save: true)
     }
 
     /// Takes back exactly what Add wrote (the reminder, alarm or event), recorded in Activity. The card shows Undone.
@@ -211,8 +239,9 @@
           reply("Couldn't take “\(p.capture.title)” back from Calendar, so it was kept."))
         return
       }
-      if let ref = p.itemRef, let pid = CaptureUndo.decode(ref) {
-        thread?.items.removeAll { $0 == pid }
+      if let ref = p.itemRef, let pid = CaptureUndo.decode(ref), let thread {
+        thread.items.removeAll { $0 == pid }
+        persistence.needsSave = true
       }
       if p.capture.kind == .event {
         actions.didUndoEventCreation(id)
@@ -222,7 +251,12 @@
       proposals[i].itemRef = nil
       proposals[i].entryID = nil
       proposals[i].status = next
-      if let aid = proposals[i].agentID { agentSession().tools.mark(aid, .undone) }
+      proposalStatusRevision += 1
+      if let aid = proposals[i].agentID {
+        agentSession().tools.mark(aid, .undone)
+        saveAgentHistory(save: false)
+      }
+      persistCards(save: true)
     }
 
     /// Opens what Add wrote: the reminder or alarm in its editor, an event as its day in Today.
@@ -306,48 +340,71 @@
     }
 
     func refreshCardTitles() {
+      guard proposals.contains(where: { $0.status == .added }) else { return }
+      var changed = false
       for i in proposals.indices where proposals[i].status == .added {
-        if let title = actions.captureTitle(proposals[i].itemRef, in: context) {
+        if let title = actions.captureTitle(proposals[i].itemRef, in: context),
+          proposals[i].capture.title != title
+        {
           proposals[i].capture.title = title
+          changed = true
         }
       }
-      persistCards()
+      if changed { persistCards() }
     }
 
     func refreshSavedCards() {
+      guard proposals.contains(where: { $0.status == .added }) else { return }
       let calendar = runtime.calendar
+      var changed = false
       for i in proposals.indices where proposals[i].status == .added {
+        var updated = proposals[i].capture
         switch CaptureUndo.resolve(proposals[i].itemRef, in: context) {
         case .task(let task):
-          proposals[i].capture.setTiming(
+          updated.title = task.title
+          updated.setTiming(
             day: task.due, time: task.dueHasTime ? task.due : nil, calendar: calendar)
-          proposals[i].capture.repeatRule = task.repeatRule
+          updated.repeatRule = task.repeatRule
         case .alarm(let alarm):
-          proposals[i].capture.hour = alarm.hour
-          proposals[i].capture.minute = alarm.minute
-          proposals[i].capture.timeWindow = nil
+          updated.title = alarm.label
+          updated.hour = alarm.hour
+          updated.minute = alarm.minute
+          updated.timeWindow = nil
           if let date = alarm.nextRing(now: now()) {
-            proposals[i].capture.day = calendar.startOfDay(for: date)
-            proposals[i].capture.hasDay = true
+            updated.day = calendar.startOfDay(for: date)
+            updated.hasDay = true
           }
         case .event(let event):
-          proposals[i].capture.setTiming(
+          if let externalID = event.externalID {
+            if let title = calendarSync.title(externalID: externalID, occurrence: event.start) {
+              updated.title = title
+            }
+          } else {
+            updated.title = event.title
+          }
+          updated.setTiming(
             day: event.start, time: event.isAllDay ? nil : event.start, calendar: calendar)
-          proposals[i].capture.durationMinutes = event.isAllDay ? nil : event.durationMinutes
-        case nil: break
+          updated.durationMinutes = event.isAllDay ? nil : event.durationMinutes
+        case nil: continue
+        }
+        if proposals[i].capture != updated {
+          proposals[i].capture = updated
+          changed = true
         }
       }
-      refreshCardTitles()
-    }
-
-    func isOverdue(_ task: OneTask) -> Bool {
-      !task.isDone && (task.due.map { $0 < runtime.calendar.startOfDay(for: now()) } ?? false)
+      if changed { persistCards() }
     }
 
     /// Tidy overdue (offline rules): a new date for every overdue reminder (see `OverdueTidy`), applied
     /// at once with Undo (owner decision 2026-11-02).
     func tidyOverdue() {
-      let overdue = tasks.filter { isOverdue($0) }
+      let dayStart = runtime.calendar.startOfDay(for: now())
+      let descriptor = FetchDescriptor<OneTask>(
+        predicate: #Predicate { !$0.isDone && $0.due != nil },
+        sortBy: [SortDescriptor(\.createdAt)]
+      )
+      let candidates = (try? context.fetch(descriptor)) ?? []
+      let overdue = candidates.filter { ($0.due ?? .distantFuture) < dayStart }
       guard !overdue.isEmpty else {
         messages.append(reply("Nothing is overdue."))
         return

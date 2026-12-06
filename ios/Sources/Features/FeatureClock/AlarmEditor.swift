@@ -1,10 +1,10 @@
 #if os(iOS)
   import One
-  import TodayCore
-  import TodayPlatform
-  import TodayDesignSystem
-  import SwiftUI
   import SwiftData
+  import SwiftUI
+  import TodayCore
+  import TodayDesignSystem
+  import TodayPlatform
 
   extension View {
     /// A switch draws about 2 points wider than its layout box on its trailing side, so in a row with hand-set margins it
@@ -33,6 +33,9 @@
     private var isRinging: Bool { state == .ringing }
 
     var body: some View {
+      let parts = self.parts
+      let subtitle = self.subtitle
+      let spokenTime = "\(parts.time) \(parts.suffix ?? "")"
       HStack(spacing: 12) {
         Button(action: onEdit) {
           VStack(alignment: .leading, spacing: 0) {
@@ -53,7 +56,7 @@
           .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(parts.time) \(parts.suffix ?? ""), \(subtitle)")
+        .accessibilityLabel("\(spokenTime), \(subtitle)")
         .accessibilityIdentifier("alarm.row")
 
         if isRinging {
@@ -83,7 +86,7 @@
           .labelsHidden()
           .tint(Color(.systemGreen))
           .switchOnRowMargin()
-          .accessibilityLabel("\(parts.time) \(parts.suffix ?? "") \(subtitle)")
+          .accessibilityLabel("\(spokenTime) \(subtitle)")
           .accessibilityIdentifier("alarm.toggle")
         }
       }
@@ -289,12 +292,13 @@
         }
         .padding(.horizontal, 18)
         .padding(.top, 12)
+        let orderedDays = AlarmPlan.orderedWeekdays()
         HStack(spacing: 0) {
-          ForEach(AlarmPlan.orderedWeekdays(), id: \.self) { day in
+          ForEach(orderedDays, id: \.self) { day in
             DayCircle(day: day, isOn: weekdays.contains(day)) {
               if weekdays.contains(day) { weekdays.remove(day) } else { weekdays.insert(day) }
             }
-            if day != AlarmPlan.orderedWeekdays().last { Spacer(minLength: 0) }
+            if day != orderedDays.last { Spacer(minLength: 0) }
           }
         }
         .padding(.horizontal, 18)

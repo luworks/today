@@ -90,24 +90,33 @@
     }
 
     package var body: some View {
+      let begin = start ?? event.start
+      let end = begin.addingTimeInterval(event.duration)
+      let now = presentation.now
+      let color = calendar.color(forExternalID: event.externalID) ?? Color.blue
+      let calendarTitle =
+        calendar.calendar(forExternalID: event.externalID)?.title ?? event.calendarName
+      let travelText = travel(begin: begin, now: now)
+      let detailText = rowDetail(begin: begin, end: end, now: now, travel: travelText)
+      let entry = makeEntry(begin: begin, end: end, color: color)
       HStack(
         alignment: attention == nil ? .center : .firstTextBaseline,
         spacing: attention == nil ? 10 : 0
       ) {
         if !event.isAllDay {
-          TimeColumn(date: start ?? event.start, compact: attention != nil).dynamicTypeSize(
+          TimeColumn(date: begin, compact: attention != nil).dynamicTypeSize(
             ...(attention == nil ? DynamicTypeSize.accessibility5 : .xxxLarge))
         }
-        CalendarBar(color: calendar.color(forExternalID: event.externalID) ?? Color.blue)
+        CalendarBar(color: color)
           .frame(height: attention == nil ? nil : 20)
           .modifier(AgendaIconSlot(enabled: attention != nil))
         VStack(alignment: .leading, spacing: 1) {
           TitleDetail(title: Text(event.title), agendaStyle: attention != nil) {
             Group {
               if attention != nil {
-                Text(rowDetail)
+                Text(detailText)
               } else {
-                Label(rowDetail, systemImage: "lock.fill")
+                Label(detailText, systemImage: "lock.fill")
                   .labelStyle(.titleAndIcon)
               }
             }
@@ -133,11 +142,9 @@
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(
         plannerEventSpeech(
-          title: event.title, start: start ?? event.start,
-          end: (start ?? event.start).addingTimeInterval(event.duration), isAllDay: event.isAllDay,
-          calendar: calendar.calendar(forExternalID: event.externalID)?.title ?? event.calendarName,
-          runtime: presentation.runtime)
-          + (travel.map { ". " + $0 } ?? "")
+          title: event.title, start: begin, end: end, isAllDay: event.isAllDay,
+          calendar: calendarTitle, runtime: presentation.runtime)
+          + (travelText.map { ". " + $0 } ?? "")
       )
       .accessibilityAddTraits(.isButton)
       .entryActions(
@@ -145,35 +152,30 @@
         edit: { _ in open(event) }, calendar: calendar, attention: attention)
     }
 
-    private var rowDetail: String {
+    private func rowDetail(begin: Date, end: Date, now: Date, travel: String?) -> String {
       guard attention == nil || event.isAllDay else {
-        let begin = start ?? event.start
-        let now = presentation.now
         let base =
-          begin <= now && now < begin.addingTimeInterval(event.duration)
-          ? "now" : DurationLabel.text(minutes: event.durationMinutes)
+          begin <= now && now < end ? "now" : DurationLabel.text(minutes: event.durationMinutes)
         return base + (travel.map { " · " + $0 } ?? "")
       }
       return detail + (travel.map { " · " + $0 } ?? "")
     }
 
     /// "Drive 18 min · Leave by 14:20" when the event's Apple Calendar copy has a location (Today's own events keep none).
-    private var travel: String? {
+    private func travel(begin: Date, now: Date) -> String? {
       guard travelOn, let id = event.externalID else { return nil }
       return travelProvider.label(
-        eventID: id, start: start ?? event.start, isAllDay: event.isAllDay,
-        place: calendar.place(forExternalID: id), now: presentation.now)
+        eventID: id, start: begin, isAllDay: event.isAllDay,
+        place: calendar.place(forExternalID: id), now: now)
     }
 
     /// The same swipe and long-press actions as in the Calendar tab.
-    private var entry: CalEntry {
-      let begin = start ?? event.start
-      return CalEntry(
+    private func makeEntry(begin: Date, end: Date, color: Color) -> CalEntry {
+      CalEntry(
         id: "r\(event.persistentModelID.hashValue)@\(begin.timeIntervalSince1970)",
         source: .local(event), title: event.title,
-        start: begin, end: begin.addingTimeInterval(event.duration), isAllDay: event.isAllDay,
-        color: calendar.color(forExternalID: event.externalID) ?? .blue,
-        repeats: event.repeats != nil)
+        start: begin, end: end, isAllDay: event.isAllDay,
+        color: color, repeats: event.repeats != nil)
     }
   }
 
@@ -216,6 +218,11 @@
     }
 
     package var body: some View {
+      let now = presentation.now
+      let cal = presentation.calendar
+      let isOverdue = plannerIsOverdue(task, now: now, calendar: cal)
+      let detailValue = computeDetail(isOverdue: isOverdue, calendar: cal)
+      let isOpenPast = computeIsOpenPast(now: now, calendar: cal)
       HStack(
         alignment: attention == nil ? .center : .firstTextBaseline,
         spacing: attention == nil ? 10 : 0
@@ -238,8 +245,13 @@
         .modifier(AgendaIconSlot(enabled: attention != nil))
         .sensoryFeedback(.success, trigger: task.isDone) { _, done in done }
         .accessibilityLabel(task.isDone ? "Reopen \(task.title)" : "Complete \(task.title)")
-        TitleDetail(title: title, hasDetail: detail != nil, agendaStyle: attention != nil) {
-          detailText
+        TitleDetail(title: title, hasDetail: detailValue != nil, agendaStyle: attention != nil) {
+          if let detailValue {
+            Text(detailValue)
+              .font(attention == nil ? .caption : AgendaRowStyle.detail)
+              .foregroundStyle(isOverdue ? Color.red : Color.secondary)
+              .lineLimit(1)
+          }
         }
         Spacer(minLength: 0)
         if task.flagged {
@@ -341,30 +353,16 @@
           task.isDone || (attention != nil && task.repeats != nil) ? .secondary : .primary)
     }
 
-    private var isOpenPast: Bool {
+    private func computeIsOpenPast(now: Date, calendar: Calendar) -> Bool {
       guard attention != nil, showsTime, !task.isDone, let due = time ?? task.due,
-        let agendaDay, presentation.calendar.isDate(agendaDay, inSameDayAs: presentation.now)
+        let agendaDay, calendar.isDate(agendaDay, inSameDayAs: now)
       else { return false }
-      return due < presentation.now
-    }
-
-    @ViewBuilder private var detailText: some View {
-      if let detail {
-        Text(detail)
-          .font(attention == nil ? .caption : AgendaRowStyle.detail)
-          .foregroundStyle(
-            plannerIsOverdue(task, now: presentation.now, calendar: presentation.calendar)
-              ? Color.red : Color.secondary
-          )
-          .lineLimit(1)
-      }
+      return due < now
     }
 
     /// Most important first, so truncation drops the least useful bits: date, repeat, list, tags.
-    private var detail: String? {
-      if attention != nil, agendaDay != nil,
-        !plannerIsOverdue(task, now: presentation.now, calendar: presentation.calendar)
-      {
+    private func computeDetail(isOverdue: Bool, calendar: Calendar) -> String? {
+      if attention != nil, agendaDay != nil, !isOverdue {
         return task.repeats != nil ? "↻" : nil
       }
       if let agendaDay {
@@ -372,7 +370,7 @@
         return plannerRowSubtitle(
           .init(
             due: task.due,
-            dueHasTime: plannerDueHasTime(task, calendar: presentation.calendar),
+            dueHasTime: plannerDueHasTime(task, calendar: calendar),
             shownTime: shown, repeats: task.repeats != nil,
             stepsDone: task.checklist.filter(\.done).count, stepsTotal: task.checklist.count,
             listName: showsList ? task.listName : ""),
@@ -418,6 +416,7 @@
     package let stoppedAt: Date?
 
     package var body: some View {
+      let stoppedText = stoppedAt.map(stoppedLabel)
       Button {
         if !alarm.isDeleted { open(alarm) }
       } label: {
@@ -427,17 +426,17 @@
         ) {
           TimeColumn(date: date, compact: attention != nil).dynamicTypeSize(
             ...(attention == nil ? DynamicTypeSize.accessibility5 : .xxxLarge))
-          Image(systemName: stoppedAt == nil ? "alarm" : "checkmark.circle.fill")
+          Image(systemName: stoppedText == nil ? "alarm" : "checkmark.circle.fill")
             .font(attention == nil ? .body : AgendaRowStyle.title)
-            .foregroundStyle(stoppedAt == nil ? Color.accentColor : Color.green)
-            .frame(width: attention == nil && stoppedAt == nil ? 4 + 6 : nil)
+            .foregroundStyle(stoppedText == nil ? Color.accentColor : Color.green)
+            .frame(width: attention == nil && stoppedText == nil ? 4 + 6 : nil)
             .modifier(AgendaIconSlot(enabled: attention != nil))
-          if let stoppedAt {
+          if let stoppedText {
             TitleDetail(
               title: Text(alarm.label.isEmpty ? "Alarm" : alarm.label),
               agendaStyle: attention != nil
             ) {
-              Text("Stopped " + stoppedLabel(stoppedAt))
+              Text("Stopped " + stoppedText)
                 .font(attention == nil ? .caption : AgendaRowStyle.detail)
             }
             .foregroundStyle(.secondary)
@@ -482,7 +481,7 @@
       .accessibilityElement(children: .combine)
       .accessibilityLabel(
         "Alarm \(alarm.label) at \(date.plannerFormatted(date: .omitted, time: .shortened, runtime: presentation.runtime))"
-          + (stoppedAt.map { ", stopped " + stoppedLabel($0) } ?? "")
+          + (stoppedText.map { ", stopped " + $0 } ?? "")
       )
     }
 

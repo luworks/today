@@ -1,11 +1,28 @@
 #if os(iOS)
   import One
+  import SwiftData
+  import SwiftUI
   import TodayCore
   import TodayData
-  import TodayPlatform
   import TodayDesignSystem
-  import SwiftUI
-  import SwiftData
+  import TodayPlatform
+
+  /// Tracks the last persisted snapshots for a chat thread without triggering SwiftUI invalidations
+  /// or decoding `thread.cards` JSON to detect changes.
+  @MainActor
+  final class AskPersistenceState {
+    var savedMessages: [ChatMessage]?
+    var savedSubject: AskSubject?
+    var savedCards: [StoredCard]?
+    var savedAgentData: Data?
+    var needsSave = false
+
+    func flush(_ context: ModelContext) {
+      guard needsSave else { return }
+      needsSave = false
+      try? context.save()
+    }
+  }
 
   /// Full-screen AI page, modeled on ChatGPT / Claude mobile. The shell builds it hidden ahead of time and reveals it.
   /// Conversation stays conversational; only requests to add items become capture previews.
@@ -19,8 +36,6 @@
     let onMenu: (() -> Void)?
     @Environment(\.modelContext) var context
     @Environment(UndoToast.self) var toast: UndoToast?
-    @Query(sort: \OneTask.createdAt) var tasks: [OneTask]
-    @Query(sort: \OneEvent.start) var events: [OneEvent]
 
     let calendarSync: any CalendarService
     let actions: PlannerActions
@@ -48,9 +63,9 @@
     @State var turnStart: Date
     @State var cardShownAt: Date?
     @State var messages: [ChatMessage]
-    @State var draft = ""
-    /// The Reminder / Event / Alarm button the user selected for the next message (`AskQuickKind`).
-    @State var quick: AskQuickDraft?
+    @State var composer: AskComposerState
+    @State var persistence = AskPersistenceState()
+    @State var hydratedThread: Bool
     let quickList: String?
     @State var followsTail = true
     @State var scrollPhase: ScrollPhase = .idle
@@ -62,6 +77,11 @@
       let viewport: CGSize
     }
 
+    struct AnchorBatch: Identifiable {
+      let id: UUID
+      let hasEvent: Bool
+    }
+
     var isUserScrolling: Bool {
       scrollPhase == .tracking || scrollPhase == .interacting || scrollPhase == .decelerating
     }
@@ -70,21 +90,27 @@
       reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity)
     }
 
-    func followEnd(_ proxy: ScrollViewProxy) {
+    func followEnd(_ proxy: ScrollViewProxy, animated: Bool = true) {
       guard followsTail else { return }
-      withAnimation(reduceMotion ? nil : .default) {
+      if animated, !reduceMotion {
+        withAnimation(.default) {
+          proxy.scrollTo(Self.endID, anchor: .bottom)
+        }
+      } else {
         proxy.scrollTo(Self.endID, anchor: .bottom)
       }
     }
+
     /// The preview cards of this conversation, each under the AI message that proposed it. They stay after Add / Cancel
     /// (Added, Dropped, Undone) and are saved with the conversation.
     @State var proposals: [CaptureProposal] = []
+    @State var proposalStatusRevision = 0
     /// Shell presents the typed editor above this Ask modal and calls the supplied handler on dismiss.
     let onOpenTask: (OneTask, @escaping () -> Void) -> Void
     let onOpenAlarm: (OneAlarm, @escaping () -> Void) -> Void
 
     static let endID = "chat-end"
-    @Query(sort: \OneList.order) var lists: [OneList]
+    @State var cachedListNames: [String] = []
     @State var thinking = false
     /// The agent side of this conversation; created on its first use.
     @State var agent: AskAgentSession?
@@ -99,7 +125,6 @@
     @State var undoRow: UndoRow?
     /// What the last turn left open (a "which one?" with real items, or a "when?"), so the next message can answer it.
     @State var followup: Followup?
-    @State var focused = false
     @State var greeting: String?
     @State var revealed = false
     let greetingDay: @MainActor () -> ButlerGreeting.Day
@@ -118,14 +143,13 @@
       onOpenTask: @escaping (OneTask, @escaping () -> Void) -> Void,
       onOpenAlarm: @escaping (OneAlarm, @escaping () -> Void) -> Void
     ) {
-      let attached = thread?.subject ?? subject
-      _subject = State(initialValue: attached)
-      _quick = State(
-        initialValue: kind.map {
-          AskQuickDraft(
-            kind: $0, now: now(), calendar: presentation.calendar,
-            eventMinutes: Preferences.newEventMinutes(presentation.defaults))
-        })
+      _subject = State(initialValue: subject)
+      let initialQuick = kind.map {
+        AskQuickDraft(
+          kind: $0, now: now(), calendar: presentation.calendar,
+          eventMinutes: Preferences.newEventMinutes(presentation.defaults))
+      }
+      _composer = State(initialValue: AskComposerState(quick: initialQuick))
       quickList = listName
       self.isPresented = isPresented
       self.onClose = onClose
@@ -147,8 +171,9 @@
       self.onOpenDay = onOpenDay
       _thread = State(initialValue: thread)
       _threadID = State(initialValue: thread?.id ?? UUID())
-      _messages = State(initialValue: thread?.messages ?? [])
-      _proposals = State(initialValue: (thread?.cards ?? []).map(CaptureProposal.init))
+      _messages = State(initialValue: [])
+      _proposals = State(initialValue: [])
+      _hydratedThread = State(initialValue: thread == nil)
     }
 
     package var body: some View {
@@ -157,33 +182,37 @@
         if isPresented { panelHeader }
         conversation
           .safeAreaInset(edge: .bottom) { inputArea }
+          .onAppear { hydrateThreadIfNeeded() }
           .task {
-            // A reopened conversation starts at its end with the keyboard down; a new chat is ready to type
-            // (built hidden, it takes focus in the same update that reveals it).
-            if messages.isEmpty { focused = true }
-            if isPresented { reveal() }
-            refreshCardTitles()
+            hydrateThreadIfNeeded()
+            if isPresented {
+              // A reopened conversation starts at its end with the keyboard down; a new chat is
+              // ready to type (built hidden, it takes focus in the same update that reveals it).
+              if messages.isEmpty { composer.focused = true }
+              reveal()
+              refreshCardTitles()
+              refreshListNames()
+            }
             #if DEBUG
               registerEvalProbe()
             #endif
-          }
-          .onChange(of: draft) { _, text in
-            guard quick != nil else { return }
-            withAnimation(.snappy) { _ = quick?.read(text, now: now(), calendar: runtime.calendar) }
           }
           .onChange(of: isPresented) { _, presented in
             if PerformanceTrace.enabled {
               PerformanceTrace.shared.mark(presented ? "chat.shown" : "chat.hidden")
             }
-            focused = presented && (messages.isEmpty || !draft.isEmpty)
-            if !presented { voice.stop() }
-            if presented {
-              reveal()
-              refreshCardTitles()
-            } else {
+            if !presented {
+              composer.focused = false
+              voice.stop()
               greeting = nil
               revealed = false
+              return
             }
+            hydrateThreadIfNeeded()
+            composer.focused = messages.isEmpty || !composer.draft.isEmpty
+            reveal()
+            refreshCardTitles()
+            refreshListNames()
           }
           .onDisappear {
             captureTask?.cancel()
@@ -198,6 +227,23 @@
       .accessibilityAction(.escape) { close() }
     }
 
+    /// Hydrates a saved thread's messages, cards and subject once on first mount instead of
+    /// decoding JSON on every parent body evaluation of `AskView.init`.
+    func hydrateThreadIfNeeded() {
+      guard !hydratedThread else { return }
+      hydratedThread = true
+      guard let thread else { return }
+      if let savedSubject = thread.subject { subject = savedSubject }
+      let decodedMessages = thread.messages
+      if !decodedMessages.isEmpty { messages = decodedMessages }
+      let decodedCards = thread.cards
+      if !decodedCards.isEmpty { proposals = decodedCards.map(CaptureProposal.init) }
+      persistence.savedMessages = decodedMessages
+      persistence.savedSubject = subject
+      persistence.savedCards = decodedCards
+      persistence.savedAgentData = thread.agentItemsData
+    }
+
     /// Menu (past chats) on the left, Close back to the page on the right, like ChatGPT's top bar.
     var panelHeader: some View {
       HStack(spacing: 8) {
@@ -206,7 +252,7 @@
             systemImage: "line.3.horizontal", label: "Show chats",
             size: ButtonConfiguration.minimumHitSize
           ) {
-            focused = false
+            composer.focused = false
             voice.stop()
             onMenu()
           }
@@ -229,17 +275,33 @@
     }
 
     var conversation: some View {
-      ScrollViewReader { proxy in
+      let batchesByAnchor = Self.groupProposalBatches(proposals)
+      let changesByAnchor = Self.groupAgentChanges(agent?.changes ?? [])
+      let hasEventProposal = proposals.contains { $0.capture.kind == .event }
+      let writableCalendars: [EventCalendarOption] =
+        hasEventProposal
+        ? calendarSync.calendars().filter(\.allowsContentModifications).map {
+          EventCalendarOption(id: $0.id, title: $0.title, color: $0.color)
+        }
+        : []
+      let initiallyEmpty = messages.isEmpty && (thread?.messagesData.isEmpty ?? true)
+      return ScrollViewReader { proxy in
         ScrollView {
-          if messages.isEmpty {
+          if !hydratedThread {
+            Color.clear
+          } else if messages.isEmpty {
             emptyState
           } else {
             LazyVStack(alignment: .leading, spacing: 16) {
               if let subject { subjectCard(subject) }
               ForEach(messages) { message in
                 MessageView(message: message).id(message.id)
-                cards(under: message.id)
-                agentChanges(under: message.id)
+                if let batches = batchesByAnchor[message.id] {
+                  cards(for: batches, calendars: writableCalendars)
+                }
+                if let changes = changesByAnchor[message.id] {
+                  agentChanges(changes)
+                }
               }
               if thinking {
                 HStack(spacing: 8) {
@@ -250,12 +312,12 @@
               Color.clear.frame(height: 1).id(Self.endID)
             }
             .padding(20)
-            .animation(reduceMotion ? nil : .snappy, value: proposals.map(\.status))
+            .animation(reduceMotion ? nil : .snappy, value: proposalStatusRevision)
           }
         }
         .performanceDestination("ai")
         .scrollDismissesKeyboard(.interactively)
-        .defaultScrollAnchor(messages.isEmpty ? .top : .bottom, for: .initialOffset)
+        .defaultScrollAnchor(initiallyEmpty ? .top : .bottom, for: .initialOffset)
         .onScrollPhaseChange { previous, phase in
           scrollPhase = phase
           if phase == .idle,
@@ -283,12 +345,13 @@
           }
           if !isUserScrolling, before.content != after.content || before.viewport != after.viewport
           {
-            followEnd(proxy)
+            let viewportResized = before.viewport != after.viewport
+            followEnd(proxy, animated: !viewportResized)
           }
         }
-        .onChange(of: messages) {
+        .onChange(of: messages) { old, _ in
           persist()
-          followEnd(proxy)
+          followEnd(proxy, animated: !old.isEmpty)
         }
         .onChange(of: proposals.count) {
           followEnd(proxy)
@@ -298,11 +361,35 @@
       }
     }
 
+    static func groupProposalBatches(_ proposals: [CaptureProposal]) -> [UUID: [AnchorBatch]] {
+      guard !proposals.isEmpty else { return [:] }
+      var result: [UUID: [AnchorBatch]] = [:]
+      for proposal in proposals {
+        guard let anchor = proposal.anchor else { continue }
+        let isEvent = proposal.capture.kind == .event
+        if let existingIndex = result[anchor]?.firstIndex(where: { $0.id == proposal.batch }) {
+          if isEvent {
+            result[anchor]?[existingIndex] = AnchorBatch(id: proposal.batch, hasEvent: true)
+          }
+        } else {
+          result[anchor, default: []].append(AnchorBatch(id: proposal.batch, hasEvent: isEvent))
+        }
+      }
+      return result
+    }
+
+    static func groupAgentChanges(_ changes: [AskAgentSession.Change])
+      -> [UUID: [AskAgentSession.Change]]
+    {
+      guard !changes.isEmpty else { return [:] }
+      return Dictionary(grouping: changes, by: \.anchor)
+    }
+
     // MARK: Going back
 
     /// Closes the screen and returns to where it was opened from (the sidebar, when opened there).
     func close() {
-      focused = false
+      composer.focused = false
       voice.stop()
       onBack(true)
       if let onClose { onClose() } else { dismiss() }
@@ -310,23 +397,41 @@
 
     /// Saves the conversation as it grows: the thread is created with the first user message and updated after
     /// every later message (AI replies included). Only text is kept.
-    func persist() {
+    func persist(save: Bool = true) {
       guard let first = messages.first(where: { $0.role == .user }) else { return }
       if let thread {
-        thread.messages = messages
-        thread.subject = subject
-        thread.updatedAt = now()
-        // Continuing an archived conversation brings it back to the main list.
-        thread.archived = false
+        var dirty = false
+        if persistence.savedMessages != messages {
+          thread.messages = messages
+          persistence.savedMessages = messages
+          dirty = true
+        }
+        if persistence.savedSubject != subject {
+          thread.subject = subject
+          persistence.savedSubject = subject
+          dirty = true
+        }
+        if dirty {
+          thread.updatedAt = now()
+          // Continuing an archived conversation brings it back to the main list.
+          thread.archived = false
+          persistence.needsSave = true
+        }
       } else {
+        let stamp = now()
         let created = ChatThread(
-          title: ConversationHistory.title(from: first.text), messages: messages, createdAt: now(),
-          updatedAt: now(), id: threadID)
+          title: ConversationHistory.title(from: first.text), messages: messages, createdAt: stamp,
+          updatedAt: stamp, id: threadID)
         created.subject = subject
         context.insert(created)
         thread = created
+        persistence.savedMessages = messages
+        persistence.savedSubject = subject
+        persistence.savedCards = []
+        persistence.savedAgentData = Data()
+        persistence.needsSave = true
       }
-      try? context.save()
+      if save { persistence.flush(context) }
     }
 
     var emptyState: some View {
@@ -399,78 +504,30 @@
           )
           .transition(cardTransition)
         }
-        if isPresented, !isEmpty, quick == nil {
-          DraftMatches(
-            draft: draft, tasks: tasks, events: events, now: now(),
-            label: { ledger.timeLabel($0, none: "No date") },
-            openTask: { onOpenTask($0, refreshCardTitles) },
-            openEvent: { onOpenDay($0.start) })
-        }
-        // Gated like the composer: the hidden, pre-built page must not expose duplicate buttons.
-        if isPresented, isEmpty || quick != nil, voice.state != .listening, subject == nil {
-          quickKinds
-        }
-        if isPresented, let shown = quick, voice.state != .listening, subject == nil {
-          AskQuickPanel(
-            draft: Binding(
-              get: { quick ?? shown },
-              set: { if quick != nil { quick = $0 } }),
-            runtime: runtime
-          )
-          .transition(.move(edge: .bottom).combined(with: .opacity))
-        }
-        HStack(alignment: .bottom, spacing: 8) {
-          // Keep draft/conversation state mounted, but remove the hidden UIKit editor from AX.
-          if isPresented {
-            AskComposer(
-              text: $draft,
-              focused: Binding(get: { focused && isPresented }, set: { focused = $0 }),
-              isPresented: isPresented,
-              onSubmit: { send(draft) }
-            )
-            .frame(maxWidth: .infinity)
-            .overlay(alignment: .topLeading) {
-              if draft.isEmpty {
-                Text(quick?.kind.placeholder ?? "Ask AI or add anything")
-                  .foregroundStyle(.secondary)
-                  .allowsHitTesting(false)
-                  .accessibilityHidden(true)
-              }
+        AskInputSection(
+          composer: composer,
+          voice: voice,
+          isPresented: isPresented,
+          revealed: revealed,
+          hasSubject: subject != nil,
+          runtime: runtime,
+          defaults: presentation.defaults,
+          now: now,
+          timeLabel: { ledger.timeLabel($0, none: "No date") },
+          onSend: { send($0) },
+          onOpenTask: { onOpenTask($0, refreshCardTitles) },
+          onOpenEvent: { onOpenDay($0.start) },
+          onVoiceStatus: { state in
+            switch state {
+            case .denied:
+              messages.append(
+                reply("Microphone or speech access is off. Turn it on in Settings to dictate."))
+            case .unavailable:
+              messages.append(reply("Dictation isn't available here. It works on iPhone."))
+            default: break
             }
-            .padding(.vertical, 8)
           }
-          if !(quick?.canSend(draft) ?? !isEmpty) || voice.state == .listening {
-            Button {
-              Task { await voice.toggle() }
-            } label: {
-              Image(systemName: voice.state == .listening ? "stop.circle.fill" : "mic.fill")
-                .font(voice.state == .listening ? .system(size: 28) : .body)
-                .foregroundStyle(voice.state == .listening ? Color.red : Color.secondary)
-                .symbolEffect(.pulse, isActive: voice.state == .listening)
-                .frame(width: 44, height: 44)
-            }
-            .accessibilityLabel(voice.state == .listening ? "Stop dictation" : "Dictate")
-          } else {
-            Button {
-              send(draft)
-            } label: {
-              Image(systemName: "arrow.up.circle.fill")
-                .font(.system(size: 28, weight: .medium))
-                .frame(width: 44, height: 44)
-            }
-            .accessibilityLabel("Send")
-            .accessibilityIdentifier("ask-send")
-          }
-        }
-        .padding(.leading, 16)
-        .padding(.trailing, 6)
-        .padding(.vertical, 4)
-        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 22))
-        .overlay {
-          RoundedRectangle(cornerRadius: 22)
-            .strokeBorder(Color(.separator).opacity(0.45), lineWidth: 0.5)
-            .allowsHitTesting(false)
-        }
+        )
       }
       .padding(.horizontal, 12)
       .padding(.bottom, 6)
@@ -478,19 +535,6 @@
       .animation(reduceMotion ? nil : .snappy, value: change)
       .animation(reduceMotion ? nil : .snappy, value: followup)
       .animation(reduceMotion ? nil : .snappy, value: undoRow?.id)
-      .onChange(of: voice.transcript) { _, text in
-        if !text.isEmpty { draft = text }
-      }
-      .onChange(of: voice.state) { _, state in
-        switch state {
-        case .denied:
-          messages.append(
-            reply("Microphone or speech access is off. Turn it on in Settings to dictate."))
-        case .unavailable:
-          messages.append(reply("Dictation isn't available here. It works on iPhone."))
-        default: break
-        }
-      }
     }
 
     /// The item this chat is about: what "it" means in the next message.
@@ -512,6 +556,7 @@
         Button {
           self.subject = nil
           thread?.subject = nil
+          persistence.savedSubject = nil
           try? context.save()
         } label: {
           Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
@@ -523,48 +568,6 @@
       .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
       .accessibilityElement(children: .contain)
       .accessibilityIdentifier("ask-subject")
-    }
-
-    var quickKinds: some View {
-      HStack(spacing: 8) {
-        ForEach(Array(AskQuickKind.allCases.enumerated()), id: \.element) { index, kind in
-          let selected = quick?.kind == kind
-          Button {
-            withAnimation(.snappy) {
-              if selected {
-                quick = nil
-              } else {
-                var next = AskQuickDraft(
-                  kind: kind, now: now(), calendar: runtime.calendar,
-                  eventMinutes: Preferences.newEventMinutes(presentation.defaults))
-                next.read(draft, now: now(), calendar: runtime.calendar)
-                quick = next
-              }
-            }
-            focused = true
-          } label: {
-            Label(kind.label, systemImage: kind.symbol)
-              .font(.subheadline.weight(.medium))
-              .foregroundStyle(selected ? Color.accentColor : Color.primary)
-              .padding(.horizontal, 12)
-              .padding(.vertical, 7)
-              .background(
-                selected ? Color.accentColor.opacity(0.18) : Color(.secondarySystemBackground),
-                in: Capsule()
-              )
-              .overlay(
-                Capsule().strokeBorder(selected ? Color.accentColor : .clear, lineWidth: 1.5))
-          }
-          .buttonStyle(.plain)
-          .accessibilityAddTraits(selected ? .isSelected : [])
-          .accessibilityIdentifier("ask-kind-\(kind.rawValue)")
-          .opacity(revealed ? 1 : 0)
-          .offset(y: revealed || reduceMotion ? 0 : 6)
-          .animation(revealAnimation.delay(0.08 + 0.03 * Double(index)), value: revealed)
-        }
-        Spacer(minLength: 0)
-      }
-      .padding(.horizontal, 4)
     }
 
     var revealAnimation: Animation {
@@ -590,13 +593,9 @@
       ChatMessage(role: .ai, text: text, timestamp: now())
     }
 
-    var isEmpty: Bool {
-      draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
     func send(_ raw: String) {
       let typed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-      if let quick {
+      if let quick = composer.quick {
         guard quick.canSend(typed) else { return }
         sendQuick(quick, typed: typed)
         return
@@ -604,7 +603,7 @@
       guard !typed.isEmpty else { return }
       let text = typed
       followsTail = true
-      draft = ""
+      composer.draft = ""
       captureTask?.cancel()
       thinking = false
       let turnContext = ConversationContext(
@@ -694,8 +693,8 @@
       case .directReminder(let capture):
         recordTurn("capture", text)
         clearPreviews()
-        show([capture], chinese: AgentReply.isChinese(typed))
-        recordFastLaneReceipt(typed: typed)
+        show([capture], chinese: AgentReply.isChinese(typed), save: false)
+        recordFastLaneReceipt(typed: typed, save: true)
         return
       case .continuation(let resolved):
         recordTurn("answer", text)
@@ -714,12 +713,12 @@
         }
         if pending != nil {
           pending = resolved
-          commitPending(chinese: chinese)
+          commitPending(chinese: chinese, save: false)
         } else {
           clearPreviews()
-          show([resolved], chinese: chinese)
+          show([resolved], chinese: chinese, save: false)
         }
-        recordFastLaneReceipt(typed: typed)
+        recordFastLaneReceipt(typed: typed, save: true)
         return
       case .notFastLane: break
       }
@@ -780,12 +779,15 @@
     }
 
     /// FastLane's own open draft was completed by an answer: add it now, with Undo.
-    func commitPending(chinese: Bool) {
+    func commitPending(chinese: Bool, save: Bool = true) {
       guard let batch = proposals.last(where: { $0.agentID == nil })?.batch else { return }
       let ids = proposals.filter { $0.batch == batch && $0.status == .open }.map(\.id)
-      let text = applyOpenProposals(ids, chinese: chinese)
-      if !text.isEmpty { messages.append(reply(text)) }
-      persistCards()
+      let text = applyOpenProposals(ids, chinese: chinese, save: false)
+      if !text.isEmpty {
+        messages.append(reply(text))
+        persist(save: false)
+      }
+      persistCards(save: save)
     }
 
     /// Moving on drops pending cards in place, recording their resolution without removing chat history.
@@ -867,7 +869,7 @@
           "agent_changes": .array(
             (agent?.changes ?? []).map { AskEvalProbe.agentChange($0, calendar: cal) }),
           "tidy": .number(Double(tidy.count)),
-          "draft": .string(draft),
+          "draft": .string(composer.draft),
         ]
       }
     }

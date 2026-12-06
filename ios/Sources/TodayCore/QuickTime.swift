@@ -1,4 +1,64 @@
 import Foundation
+import os
+
+private enum QuickTimeFormatterCache {
+  private struct DateKey: Hashable, Sendable {
+    let format: String
+    let calendarID: Calendar.Identifier
+    let timeZoneID: String
+    let localeID: String
+  }
+
+  private struct Store: @unchecked Sendable {
+    var dates: [DateKey: DateFormatter] = [:]
+    var ordinals: [String: NumberFormatter] = [:]
+  }
+
+  private static let lock = OSAllocatedUnfairLock(initialState: Store())
+
+  static func formatDate(
+    _ date: Date, format: String, calendar: Calendar, locale: Locale
+  ) -> String {
+    let key = DateKey(
+      format: format, calendarID: calendar.identifier, timeZoneID: calendar.timeZone.identifier,
+      localeID: locale.identifier)
+    return lock.withLock { store in
+      let formatter: DateFormatter
+      if let cached = store.dates[key] {
+        formatter = cached
+      } else {
+        if store.dates.count >= 32 { store.dates.removeAll(keepingCapacity: true) }
+        let created = DateFormatter()
+        created.calendar = calendar
+        created.timeZone = calendar.timeZone
+        created.locale = locale
+        created.dateFormat = format
+        store.dates[key] = created
+        formatter = created
+      }
+      return formatter.string(from: date)
+    }
+  }
+
+  static func formatOrdinal(_ day: Int, locale: Locale) -> String {
+    let key = locale.identifier
+    let number = NSNumber(value: day)
+    return lock.withLock { store in
+      let formatter: NumberFormatter
+      if let cached = store.ordinals[key] {
+        formatter = cached
+      } else {
+        if store.ordinals.count >= 16 { store.ordinals.removeAll(keepingCapacity: true) }
+        let created = NumberFormatter()
+        created.locale = locale
+        created.numberStyle = .ordinal
+        store.ordinals[key] = created
+        formatter = created
+      }
+      return formatter.string(from: number) ?? number.stringValue
+    }
+  }
+}
 
 /// The rules behind the quick-add grid (modeled on Due): one tap sets or nudges the reminder's time, no date picker needed.
 public enum QuickTime {
@@ -60,27 +120,24 @@ public enum QuickTime {
   public static func repeatLabel(
     _ rule: RepeatRule, date: Date, calendar: Calendar = .current, locale: Locale = .current
   ) -> String {
-    let formatter = DateFormatter()
-    formatter.calendar = calendar
-    formatter.timeZone = calendar.timeZone
-    formatter.locale = locale
-    formatter.dateFormat = "HH:mm"
-    let time = formatter.string(from: date)
+    if case .weeklyOn = rule { return rule.label }
+    let time = QuickTimeFormatterCache.formatDate(
+      date, format: "HH:mm", calendar: calendar, locale: locale)
     switch rule {
     case .daily: return "Daily \(time)"
     case .weekdays: return "Weekdays \(time)"
     case .weekly:
-      formatter.dateFormat = "EEEE"
-      return "\(formatter.string(from: date))s \(time)"
+      let weekday = QuickTimeFormatterCache.formatDate(
+        date, format: "EEEE", calendar: calendar, locale: locale)
+      return "\(weekday)s \(time)"
     case .monthly:
-      let number = NSNumber(value: calendar.component(.day, from: date))
-      let ordinal = NumberFormatter()
-      ordinal.locale = locale
-      ordinal.numberStyle = .ordinal
-      return "\(ordinal.string(from: number) ?? number.stringValue) each month at \(time)"
+      let ordinal = QuickTimeFormatterCache.formatOrdinal(
+        calendar.component(.day, from: date), locale: locale)
+      return "\(ordinal) each month at \(time)"
     case .yearly:
-      formatter.dateFormat = "MMM d"
-      return "Every \(formatter.string(from: date)) at \(time)"
+      let monthDay = QuickTimeFormatterCache.formatDate(
+        date, format: "MMM d", calendar: calendar, locale: locale)
+      return "Every \(monthDay) at \(time)"
     case .weeklyOn: return rule.label
     }
   }

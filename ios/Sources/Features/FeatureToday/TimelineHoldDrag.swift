@@ -144,6 +144,7 @@
     }
     func updateUIView(_ view: Anchor, context: Context) {
       context.coordinator.parent = self
+      if context.coordinator.isInstalled { return }
       view.installSoon()
     }
 
@@ -175,6 +176,8 @@
       private var link: CADisplayLink?
 
       init(_ parent: TimelineHoldDragInstaller) { self.parent = parent }
+
+      var isInstalled: Bool { recognizer?.view != nil && list?.window != nil }
 
       func detach() {
         link?.invalidate()

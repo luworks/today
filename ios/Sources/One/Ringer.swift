@@ -1,12 +1,12 @@
 #if os(iOS)
-  import TodayCore
-  import TodayShared
-  import TodayData
-  import TodayPlatform
+  import CryptoKit
   import Foundation
   import SwiftData
   import SwiftUI
-  import CryptoKit
+  import TodayCore
+  import TodayData
+  import TodayPlatform
+  import TodayShared
   import os
   #if canImport(AlarmKit)
     import AlarmKit
@@ -113,6 +113,29 @@
       #endif
     }
 
+    /// Reads live AlarmKit states off the main and cooperative executors so synchronous XPC never blocks UI.
+    package func fetchLiveAlarms() async -> [UUID: AlarmLiveState] {
+      #if canImport(AlarmKit)
+        await withCheckedContinuation { continuation in
+          DispatchQueue.global(qos: .utility).async {
+            var states: [UUID: AlarmLiveState] = [:]
+            for alarm in (try? AlarmManager.shared.alarms) ?? [] {
+              switch alarm.state {
+              case .scheduled: states[alarm.id] = .scheduled
+              case .countdown: states[alarm.id] = .snoozing
+              case .paused: states[alarm.id] = .paused
+              case .alerting: states[alarm.id] = .ringing
+              @unknown default: states[alarm.id] = .scheduled
+              }
+            }
+            continuation.resume(returning: states)
+          }
+        }
+      #else
+        return [:]
+      #endif
+    }
+
     /// Consume the returned decision directly; reading authorizationState here can deadlock after denial.
     package func requestAuthorization() async {
       #if canImport(AlarmKit)
@@ -154,9 +177,11 @@
       guard !isSyncing else {
         if alarm.modelContext === context {
           let reader = ModelContext(context.container)
-          if let saved = try reader.fetch(FetchDescriptor<OneAlarm>()).first(where: {
-            $0.persistentModelID == alarm.persistentModelID
-          }) {
+          let targetID = alarm.persistentModelID
+          var descriptor = FetchDescriptor<OneAlarm>(
+            predicate: #Predicate { $0.persistentModelID == targetID })
+          descriptor.fetchLimit = 1
+          if let saved = try reader.fetch(descriptor).first {
             alarm.restoreSettings(from: saved)
           }
         }
@@ -186,7 +211,11 @@
         throw AlarmActions.Failure.stale
       }
       if let id = alarm.alarmKitID {
-        let matches = try context.fetch(FetchDescriptor<OneAlarm>()).filter { $0.alarmKitID == id }
+        let targetID: UUID? = id
+        var descriptor = FetchDescriptor<OneAlarm>(
+          predicate: #Predicate { $0.alarmKitID == targetID })
+        descriptor.fetchLimit = 2
+        let matches = try context.fetch(descriptor)
         guard matches.count == 1, matches.first === alarm else { throw AlarmActions.Failure.stale }
       }
       try cancelSystem(alarm)
@@ -297,16 +326,13 @@
         }
         guard driver.authorization == .authorized else { return }
 
-        var existing: [UUID: Alarm] = [:]
-        for alarm in (try? manager.alarms) ?? [] { existing[alarm.id] = alarm }
+        let existing = await driver.fetchLiveAlarms()
         var keep = Set<UUID>()
-        // The countdown timers (the Timer tab, and the ones made by voice) are not in the data; never cancel them as leftovers.
-        keep.formUnion(driver.timerIDs)
 
         for alarm in alarms {
           guard let id = alarm.alarmKitID else { continue }
           if !alarm.isOn {
-            if let live = existing[id], live.state != .alerting { try? manager.cancel(id: id) }
+            if let live = existing[id], live != .ringing { try? manager.cancel(id: id) }
             alarm.alarmKitSignature = nil
             continue
           }
@@ -315,7 +341,7 @@
           if let live = existing[id] {
             if alarm.alarmKitSignature == signature { continue }
             // Edited while it is ringing or snoozing: let it finish; the next AlarmKit update runs this again.
-            if live.state == .alerting || live.state == .countdown { continue }
+            if live == .ringing || live == .snoozing { continue }
             try? manager.cancel(id: id)
           } else if alarm.alarmKitSignature != nil, alarm.weekdays.isEmpty {
             // We scheduled this one-time alarm, and AlarmKit no longer has it: it rang and was stopped.
@@ -342,9 +368,10 @@
           }
         }
 
-        // Leftovers: alarms deleted in the app, items that moved or finished, ids from older versions.
+        // The countdown timers (the Timer tab, and the ones made by voice) are not in the data; never cancel them as leftovers.
         keep.formUnion(driver.timerIDs)
-        for (id, live) in existing where !keep.contains(id) && live.state != .alerting {
+        // Leftovers: alarms deleted in the app, items that moved or finished, ids from older versions.
+        for (id, live) in existing where !keep.contains(id) && live != .ringing {
           try? manager.cancel(id: id)
           log.info("cancelled stale alarm")
         }
