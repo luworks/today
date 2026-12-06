@@ -1280,9 +1280,7 @@
       let done = store.predicateForCompletedReminders(
         withCompletionDateStarting: since, ending: nil, calendars: cals)
       let calendar = runtime.calendar
-      async let incomplete = Self.fetch(store, open, calendar: calendar)
-      async let completed = Self.fetch(store, done, calendar: calendar)
-      let fetched = await incomplete + completed
+      let fetched = await Self.fetchBoth(store, open, done, calendar: calendar)
       #if DEBUG
         if debugOpsDone, arguments.contains("-uiTestingDelayReminderFetchAfterFirst") {
           // Retain an actual old EventKit snapshot while the UI submits a newer explicit edit.
@@ -1294,15 +1292,37 @@
       return fetched
     }
 
-    /// The store and predicates stay on their owning actor. The callback copies EventKit rows
-    /// immediately into Sendable values before resuming the actor's continuation.
-    /// Explicit Sendable callbacks avoid inheriting MainActor for EventKit's background delivery.
-    private static func fetch(_ store: EKEventStore, _ predicate: NSPredicate, calendar: Calendar)
-      async -> [Remote]
-    {
-      await withCheckedContinuation { c in
-        store.fetchReminders(matching: predicate) { @Sendable reminders in
-          c.resume(returning: (reminders ?? []).map { Remote($0, calendar: calendar) })
+    /// The store and predicates stay on `@MainActor`. Both `fetchReminders` calls run concurrently
+    /// on EventKit's background queue, copying rows into `Sendable` values before resuming once.
+    private static func fetchBoth(
+      _ store: EKEventStore, _ first: NSPredicate, _ second: NSPredicate, calendar: Calendar
+    ) async -> [Remote] {
+      struct State: Sendable {
+        var first: [Remote]?
+        var second: [Remote]?
+      }
+      return await withCheckedContinuation { continuation in
+        let state = OSAllocatedUnfairLock(initialState: State())
+        let finish: @Sendable () -> Void = {
+          let pair: ([Remote], [Remote])? = state.withLock { current in
+            guard let firstRows = current.first, let secondRows = current.second else { return nil }
+            current.first = nil
+            current.second = nil
+            return (firstRows, secondRows)
+          }
+          if let (firstRows, secondRows) = pair {
+            continuation.resume(returning: firstRows + secondRows)
+          }
+        }
+        store.fetchReminders(matching: first) { @Sendable reminders in
+          let rows = (reminders ?? []).map { Remote($0, calendar: calendar) }
+          state.withLock { $0.first = rows }
+          finish()
+        }
+        store.fetchReminders(matching: second) { @Sendable reminders in
+          let rows = (reminders ?? []).map { Remote($0, calendar: calendar) }
+          state.withLock { $0.second = rows }
+          finish()
         }
       }
     }
