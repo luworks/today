@@ -49,6 +49,10 @@ class ConfigTests(unittest.TestCase):
     def test_release_app_declares_exempt_encryption_so_testflight_skips_compliance(self):
         self.assertEqual(settings('Today-Release').get('INFOPLIST_KEY_ITSAppUsesNonExemptEncryption'), 'NO')
 
+    def test_release_app_strips_every_symbol_the_dsym_already_keeps(self):
+        release = settings('Today-Release')
+        self.assertEqual((release['STRIP_STYLE'], release['STRIP_SWIFT_SYMBOLS']), ('all', 'YES'))
+
     def test_release_app_cannot_write_health_data(self):
         source = (IOS / 'Sources/TodayPlatform/HealthKitSource.swift').read_text()
         write_sets = re.findall(r'\brequestAuthorization\s*\(\s*toShare:\s*([^,]+),', source)
