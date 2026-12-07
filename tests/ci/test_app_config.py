@@ -52,6 +52,7 @@ class ConfigTests(unittest.TestCase):
     def test_release_app_strips_every_symbol_the_dsym_already_keeps(self):
         release = settings('Today-Release')
         self.assertEqual((release['STRIP_STYLE'], release['STRIP_SWIFT_SYMBOLS']), ('all', 'YES'))
+        self.assertNotIn('STRIPFLAGS', release, 'Extra strip flags turn the full strip into a debug-only strip')
 
     def test_release_app_cannot_write_health_data(self):
         source = (IOS / 'Sources/TodayPlatform/HealthKitSource.swift').read_text()
