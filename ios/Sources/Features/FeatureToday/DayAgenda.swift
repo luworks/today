@@ -61,6 +61,9 @@
       _showsFreeTime = AppStorage(
         wrappedValue: Preferences.showFreeTime, Preferences.showFreeTimeKey,
         store: presentation.defaults)
+      _showsTimeRibbon = AppStorage(
+        wrappedValue: Preferences.showTimeRibbon, Preferences.showTimeRibbonKey,
+        store: presentation.defaults)
       _freeRowMinutes = AppStorage(
         wrappedValue: Preferences.freeRowMinutes, Preferences.freeRowMinutesKey,
         store: presentation.defaults)
@@ -81,6 +84,8 @@
     @AppStorage(Preferences.weatherSummaryKey) private var showsWeather = Preferences.weatherSummary
     @AppStorage(Preferences.showSettleKey) private var showsSettle = Preferences.showSettle
     @AppStorage(Preferences.showFreeTimeKey) private var showsFreeTime = Preferences.showFreeTime
+    @AppStorage(Preferences.showTimeRibbonKey) private var showsTimeRibbon = Preferences
+      .showTimeRibbon
     @AppStorage(Preferences.freeRowMinutesKey) private var freeRowMinutes = Preferences
       .freeRowMinutes
     @Environment(\.scenePhase) private var scenePhase
@@ -164,9 +169,9 @@
           ?? items(
             on: day, now: now, calendar: cal, isPast: isPast, isToday: isToday,
             settlesToday: settlesToday, settledIDs: settledIDs)
-        let plan = makePlan(dayItems, isToday: isToday, calendar: cal)
+        let plan = makePlan(dayItems, isToday: isToday)
         let rows = timelineRows(plan)
-        let marks = isPast ? [] : ribbonMarks(plan, isToday: isToday)
+        let marks = showsTimeRibbon && !isPast ? ribbonMarks(plan, isToday: isToday) : []
         let currentOverdue =
           isToday
           ? overdue(calendar: cal, settlesToday: settlesToday, settledIDs: settledIDs) : []
@@ -216,7 +221,7 @@
           frozenDayItems = nil
           retryTime = nil
         }
-        .onChange(of: timelineSpans(rows), initial: true) { _, spans in
+        .onChange(of: marks.isEmpty ? [:] : timelineSpans(rows), initial: true) { _, spans in
           viewport.setSpans(spans)
         }
         .onChange(of: continuationIDs(rows, isToday: isToday), initial: true) { _, ids in
@@ -601,7 +606,7 @@
       }
     }
 
-    private func makePlan(_ items: DayItems, isToday: Bool, calendar cal: Calendar) -> DayPlan {
+    private func makePlan(_ items: DayItems, isToday: Bool) -> DayPlan {
       let planned = items.timeline.filter(\.isPlanned)
       let free = items.timeline.compactMap { item -> DateInterval? in
         if case .gap(let gap) = item { return gap }
@@ -611,8 +616,7 @@
       let current = isToday ? now : nil
       return DayPlan(
         planned: planned, free: free, marks: marks,
-        rows: TodayTimeline.rows(items: marks, free: free, now: current),
-        range: TodayTimeline.ribbonRange(items: marks, day: day, calendar: cal))
+        rows: TodayTimeline.rows(items: marks, free: free, now: current))
     }
 
     private func timelineEntry(_ item: TimelineItem) -> TodayTimeline.Item {
@@ -650,7 +654,8 @@
       let current = isToday ? now : nil
       let targets = ribbonTargets(plan)
       return DayRibbon(
-        marks: marks, range: plan.range, calendar: cal, now: current, viewport: viewport,
+        marks: marks, range: TodayTimeline.ribbonRange(items: plan.marks, day: day, calendar: cal),
+        calendar: cal, now: current, viewport: viewport,
         label: {
           $0.plannerFormatted(date: .omitted, time: .shortened, runtime: presentation.runtime)
         },
@@ -736,7 +741,7 @@
       let items = items(
         on: day, now: now, calendar: cal, isPast: isPast, isToday: isToday,
         settlesToday: settlesToday, settledIDs: settledIDs)
-      let plan = makePlan(items, isToday: isToday, calendar: cal)
+      let plan = makePlan(items, isToday: isToday)
       let others = shownRows(plan).filter { if case .gap = $0 { false } else { true } }
       guard let originalIndex = others.firstIndex(where: { $0.id == id }) else { return false }
       let item = others[originalIndex]
@@ -1764,7 +1769,6 @@
     var free: [DateInterval]
     var marks: [TodayTimeline.Item]
     var rows: [TodayTimeline.Row]
-    var range: DateInterval
   }
 
   @MainActor @Observable final class TimelineViewport {
@@ -1830,11 +1834,16 @@
 
     private func updateRange() {
       updatePending = false
-      let visible = frames.lazy.compactMap { id, frame -> TodayTimeline.Frame? in
-        guard let span = self.spans[id] else { return nil }
-        return TodayTimeline.Frame(span: span, minY: frame.minY, maxY: frame.maxY)
+      let next: DateInterval?
+      if spans.isEmpty {
+        next = nil
+      } else {
+        let visible = frames.lazy.compactMap { id, frame -> TodayTimeline.Frame? in
+          guard let span = self.spans[id] else { return nil }
+          return TodayTimeline.Frame(span: span, minY: frame.minY, maxY: frame.maxY)
+        }
+        next = TodayTimeline.viewport(visible, top: top, bottom: bottom)
       }
-      let next = TodayTimeline.viewport(visible, top: top, bottom: bottom)
       if next != range { range = next }
       let more = TodayTimeline.continuation(
         upcoming.map { id in frames[id].map { (minY: $0.minY, maxY: $0.maxY) } },

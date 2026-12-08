@@ -90,14 +90,14 @@ public enum LaunchTestConfiguration {
   private static let switchKeys: Set<String> = [
     Preferences.compressEmptyHoursKey, Preferences.dimPastDaysKey, Preferences.weekNumbersKey,
     Preferences.showSettleKey,
-    Preferences.showFreeTimeKey, Preferences.weatherSummaryKey,
+    Preferences.showFreeTimeKey, Preferences.showTimeRibbonKey, Preferences.weatherSummaryKey,
   ]
 
   private static let allKeys = [
     Preferences.compressEmptyHoursKey, Preferences.dimPastDaysKey, Preferences.firstWeekdayKey,
     Preferences.weekNumbersKey,
     Preferences.showSettleKey,
-    Preferences.showFreeTimeKey, Preferences.newReminderListKey,
+    Preferences.showFreeTimeKey, Preferences.showTimeRibbonKey, Preferences.newReminderListKey,
     Preferences.newEventCalendarKey, Preferences.newEventAlertKey,
     Preferences.newAlarmSnoozeKey, Preferences.newAlarmSoundKey,
     Preferences.eventSoundKey, Preferences.reminderSoundKey,

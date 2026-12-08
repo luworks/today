@@ -7,7 +7,6 @@
   import TodayPlatform
 
   /// Create or edit a task. Edits are held locally and written back on Save.
-  /// Planned time and deadline are separate: changing one never changes the other.
   package struct TaskEditor: View {
     @Environment(PlannerPresentation.self) private var presentation
     @Environment(\.colorScheme) private var colorScheme
@@ -34,7 +33,7 @@
     @State private var repeatRule: RepeatRule?
     @State private var checklist: [ChecklistItem]
     @State private var ringsAsAlarm: Bool
-    @State private var detent: PresentationDetent = .height(366)
+    @State private var detent: PresentationDetent
     @State private var advanced = false
     @State private var showsDatePicker = false
     @State private var saving = false
@@ -51,22 +50,26 @@
 
     package init(
       task: OneTask? = nil, actions: PlannerActions, ledger: Ledger, reminders: any ReminderService,
-      alarms: any AlarmService, presentation: PlannerPresentation
+      alarms: any AlarmService, presentation: PlannerPresentation, newReminderList: String = ""
     ) {
       self.actions = actions
       self.ledger = ledger
       self.reminders = reminders
       self.alarms = alarms
       self.task = task
+      _detent = State(initialValue: task == nil ? .large : .height(366))
       _baseline = State(initialValue: task.map { Ledger.snapshot(of: $0) })
       _baselineExternalID = State(initialValue: task?.externalID)
       _title = State(initialValue: task?.title ?? "")
       _note = State(initialValue: task?.note ?? "")
-      _hasDue = State(initialValue: task?.due != nil)
+      _hasDue = State(initialValue: task == nil || task?.due != nil)
       _due = State(
-        initialValue: task?.due ?? presentation.calendar.startOfDay(for: presentation.now))
+        initialValue: task?.due
+          ?? (task == nil
+            ? QuickTime.start(now: presentation.now, calendar: presentation.calendar)
+            : presentation.calendar.startOfDay(for: presentation.now)))
       _reminder = State(initialValue: task == nil ? 0 : task?.reminderOffsetMinutes)
-      _listName = State(initialValue: task?.listName ?? "")
+      _listName = State(initialValue: task?.listName ?? newReminderList)
       _tagsText = State(initialValue: task?.tags.joined(separator: ", ") ?? "")
       _flagged = State(initialValue: task?.flagged ?? false)
       _repeatRule = State(initialValue: task?.repeats)
@@ -102,7 +105,7 @@
         .toolbar(advanced ? .visible : .hidden, for: .navigationBar)
         .onAppear { if task == nil { titleFocused = true } }
         .alert(
-          "Couldn’t Update Reminder",
+          "Couldn’t Save Reminder",
           isPresented: Binding(
             get: { saveError != nil }, set: { if !$0 { saveError = nil } })
         ) {
@@ -121,8 +124,12 @@
           }
         }
       }
-      .presentationDetents(advanced ? [.large] : [.height(366), .large], selection: $detent)
-      .onChange(of: advanced) { _, expanded in detent = expanded ? .large : .height(366) }
+      .presentationDetents(
+        advanced || task == nil ? [.large] : [.height(366), .large], selection: $detent
+      )
+      .onChange(of: advanced) { _, expanded in
+        detent = expanded || task == nil ? .large : .height(366)
+      }
       .presentationDragIndicator(.hidden)
       .presentationCornerRadius(48)
       .interactiveDismissDisabled(saving)
@@ -288,6 +295,15 @@
             Image(systemName: ringsAsAlarm ? "alarm" : "bell").frame(width: 44, height: 44)
               .foregroundStyle(reminder == nil ? Color.secondary : Color.primary)
           }.accessibilityLabel("Reminder and alarm options")
+          if task == nil {
+            Menu {
+              TaskListPickerRow(listName: $listName)
+              Toggle("Flag", isOn: $flagged)
+            } label: {
+              Image(systemName: "list.bullet").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("List and flag options")
+          }
           Spacer(minLength: 8)
           Button(action: save) {
             Text("Save").font(.body.weight(.semibold))
@@ -375,9 +391,11 @@
                 Button("Remove deadline") { hasDue = false }
                   .frame(minHeight: 44)
               }
+              if task == nil { quickDays }
               QuickTimeGrid(
                 date: date, now: presentation.now,
-                calendar: presentation.calendar, set: setSelectedDate)
+                calendar: presentation.calendar, selectedDayPresets: task == nil,
+                set: setSelectedDate)
             }
             .background(Color(.secondarySystemGroupedBackground))
             .clipShape(RoundedRectangle(cornerRadius: 14))
@@ -386,17 +404,17 @@
                 icon("trash", label: "Delete task") { delete(task) }
                 Spacer()
               }
-              icon(flagged ? "flag.fill" : "flag", label: flagged ? "Unflag" : "Flag") {
-                flagged.toggle()
-              }
-              Spacer()
               if let task {
+                icon(flagged ? "flag.fill" : "flag", label: flagged ? "Unflag" : "Flag") {
+                  flagged.toggle()
+                }
+                Spacer()
                 icon(
                   task.isDone ? "arrow.uturn.backward" : "checkmark",
                   label: task.isDone ? "Mark as not done" : "Mark done"
                 ) { complete(task) }
-                Spacer()
               }
+              Spacer()
               icon("ellipsis", label: "More options") {
                 titleFocused = false
                 advanced = true
@@ -417,6 +435,28 @@
       .disabled(saving)
     }
 
+    private var quickDays: some View {
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 8) {
+          ForEach(QuickTime.Day.allCases) { day in
+            PillButton(title: day.rawValue, isSelected: false) {
+              let now = presentation.now
+              let calendar = presentation.calendar
+              let start = selectedDate ?? QuickTime.start(now: now, calendar: calendar)
+              setSelectedDate(QuickTime.move(start, to: day, now: now, calendar: calendar))
+            }
+          }
+          PillButton(title: "No Date", isSelected: !hasDue) {
+            hasDue = false
+            repeatRule = nil
+            ringsAsAlarm = false
+            showsDatePicker = false
+          }
+        }
+        .padding(.horizontal, 10)
+      }
+    }
+
     private func icon(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
       Button(action: action) {
         Image(systemName: symbol).font(.title3)
@@ -430,7 +470,7 @@
     }
 
     private func setSelectedDate(_ date: Date) {
-      titleFocused = false
+      if task != nil { titleFocused = false }
       due = date
       hasDue = true
     }
@@ -538,7 +578,7 @@
       t.note = note
       // A repeating reminder needs a date (Apple Reminders refuses one without): like Apple's app, today.
       t.due = effectiveDue
-      t.reminderOffsetMinutes = reminder
+      t.reminderOffsetMinutes = creating && t.due == nil ? nil : reminder
       t.listName = listName
       t.tags = cleanedTags
       t.flagged = flagged

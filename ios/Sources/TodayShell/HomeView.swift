@@ -271,8 +271,7 @@
     /// A new conversation uses the page built hidden ahead of time, so opening only reveals it.
     /// A chat about one item ("Ask AI" in its menu) is always a fresh page that carries the item.
     private func openAsk(
-      _ thread: ChatThread?, subject: AskSubject? = nil, kind: AskQuickKind? = nil,
-      listName: String? = nil, fromSidebar: Bool = false
+      _ thread: ChatThread?, subject: AskSubject? = nil, fromSidebar: Bool = false
     ) {
       PerformanceTrace.shared.beginPage("ai")
       // Opened from the sidebar, the sidebar stays underneath: Close goes back to it.
@@ -280,11 +279,10 @@
       var transaction = Transaction()
       transaction.disablesAnimations = true
       withTransaction(transaction) {
-        if thread != nil || subject != nil || kind != nil || askOverlay.route == nil
+        if thread != nil || subject != nil || askOverlay.route == nil
           || askOverlay.route?.used == true
         {
-          askOverlay.route = AskRoute(
-            thread: thread, subject: subject, kind: kind, listName: listName)
+          askOverlay.route = AskRoute(thread: thread, subject: subject)
         }
         askOverlay.route?.used = true
         askOverlay.isVisible = true
@@ -532,6 +530,10 @@
       }
       .sheet(item: $newItem) { item in
         switch item {
+        case .reminder(let listName):
+          TaskEditor(
+            actions: session.actions, ledger: session.ledger, reminders: session.reminders,
+            alarms: session.alarms, presentation: presentation, newReminderList: listName)
         case .event:
           EventEditor(
             day: newEventDay, calendar: session.calendar,
@@ -788,10 +790,23 @@
     private var dock: some View {
       GlassEffectContainer(spacing: 10) {
         HStack(spacing: 10) {
-          askField
-            .padding(.horizontal, 5)
-            .frame(height: 56)
-            .glassEffect(.regular, in: Capsule())
+          HStack(spacing: 0) {
+            if listPushed {
+              plusButton {
+                Image(systemName: "plus")
+                  .font(ButtonConfiguration.Icon.font)
+                  .frame(
+                    width: ButtonConfiguration.minimumHitSize,
+                    height: ButtonConfiguration.minimumHitSize
+                  )
+                  .contentShape(Rectangle())
+              }
+            }
+            askField
+          }
+          .padding(.horizontal, 5)
+          .frame(height: 56)
+          .glassEffect(.regular, in: Capsule())
 
           todayButton
             .glassEffect(.regular.interactive(), in: Circle())
@@ -845,7 +860,7 @@
           .font(.body)
           .foregroundStyle(.secondary)
           .lineLimit(1)
-          .padding(.leading, 14)
+          .padding(.leading, listPushed ? 4 : 14)
           .frame(
             maxWidth: .infinity, minHeight: ButtonConfiguration.minimumHitSize, alignment: .leading
           )
@@ -897,18 +912,30 @@
       guard lens == .lists, let target = remindersPath.last else { return nil }
       switch target {
       case .defaultList: return ""
-      case .list(let id): return (context.model(for: id) as? OneList)?.name
+      case .list(let id):
+        guard let list: OneList = context.registeredModel(for: id), !list.isDeleted else {
+          return nil
+        }
+        return list.name
       default: return nil
       }
     }
 
     private func newReminder() {
-      openAsk(nil, kind: .reminder, listName: newReminderListName)
+      if let listName = newReminderListName {
+        presentNewItem(.reminder(listName: listName))
+      } else {
+        let lists = (try? context.fetch(FetchDescriptor<OneList>())) ?? []
+        let listName = Preferences.newReminderList(
+          existing: lists.filter { !$0.isDeleted }.map(\.name), session.defaults)
+        presentNewItem(.reminder(listName: listName ?? ""))
+      }
     }
 
     private func presentNewItem(_ item: NewItem) {
       let route: String
       switch item {
+      case .reminder: route = "reminder.editor"
       case .event: route = "event.editor"
       case .alarm: route = "alarm.editor"
       }
@@ -973,8 +1000,7 @@
       GeometryReader { geometry in
         if let route = model.route {
           AskScreen(
-            thread: route.thread, subject: route.subject, kind: route.kind,
-            listName: route.listName, toast: toast, composition: composition,
+            thread: route.thread, subject: route.subject, toast: toast, composition: composition,
             isPresented: model.isVisible,
             onClose: onClose,
             onMenu: onMenu,
@@ -1140,14 +1166,12 @@
     let thread: ChatThread?
     /// The item this chat was opened about, from an item's "Ask AI" menu row.
     var subject: AskSubject? = nil
-    var kind: AskQuickKind? = nil
-    var listName: String? = nil
     /// Shown at least once: the next new chat needs a new page.
     var used = false
   }
 
-  enum NewItem: Identifiable {
-    case event, alarm
+  enum NewItem: Hashable, Identifiable {
+    case reminder(listName: String), event, alarm
     var id: Self { self }
   }
 

@@ -79,11 +79,18 @@
       Preferences.upNextLiveActivity
     @AppStorage(Preferences.showSettleKey) private var showsSettle = Preferences.showSettle
     @AppStorage(Preferences.showFreeTimeKey) private var showsFreeTime = Preferences.showFreeTime
+    @AppStorage(Preferences.showTimeRibbonKey) private var showsTimeRibbon = Preferences
+      .showTimeRibbon
     @AppStorage(Preferences.freeRowMinutesKey) private var freeMinutes = Preferences.freeRowMinutes
 
     package var body: some View {
       NavigationLink("Second Time Zone") { CalendarTimeZoneSettings() }
         .accessibilityIdentifier("settings.todaySecondTimeZone")
+      Toggle("Show time ribbon", isOn: $showsTimeRibbon)
+        .accessibilityIdentifier("settings.showTimeRibbon")
+        .onChange(of: showsTimeRibbon) { _, on in
+          settingChanged(Preferences.showTimeRibbonKey, String(on))
+        }
       ExplainedToggle(
         title: "Show Settle", isOn: $showsSettle,
         caption:
