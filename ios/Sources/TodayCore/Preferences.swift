@@ -16,6 +16,7 @@ public enum Preferences {
   public static let weekNumbersKey = "today.setting.weekNumbers"
   public static let showSettleKey = "today.setting.showSettle"
   public static let showFreeTimeKey = "today.setting.showFreeTime"
+  public static let showTimeRibbonKey = "today.setting.showTimeRibbon"
   public static let newReminderListKey = "today.setting.newReminderList"
   public static let newEventCalendarKey = "today.setting.newEventCalendar"
   public static let newEventAlertKey = "today.setting.newEventAlert"
@@ -39,7 +40,7 @@ public enum Preferences {
   static let allKeys = [
     CalendarTimeZone.enabledKey, CalendarTimeZone.cityKey,
     compressEmptyHoursKey, dimPastDaysKey, firstWeekdayKey, weekNumbersKey,
-    showFreeTimeKey, newReminderListKey, newEventCalendarKey, newEventAlertKey,
+    showFreeTimeKey, showTimeRibbonKey, newReminderListKey, newEventCalendarKey, newEventAlertKey,
     newAlarmSnoozeKey, newAlarmSoundKey, eventSoundKey, reminderSoundKey, showSettleKey,
     weatherSummaryKey,
     upNextLiveActivityKey, freeRowMinutesKey,
@@ -56,6 +57,7 @@ public enum Preferences {
   public static let weekNumbers = false
   public static let showSettle = true
   public static let showFreeTime = true
+  public static let showTimeRibbon = false
   /// "" = Auto: the list the text clearly belongs to, else the Inbox (Ask), else the default list (quick add).
   public static let newReminderList = ""
   public static let newAlarmSnooze = AlarmPlan.defaultSnoozeMinutes

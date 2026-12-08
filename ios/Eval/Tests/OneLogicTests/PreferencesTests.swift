@@ -1,3 +1,4 @@
+import TodayTestSupport
 import XCTest
 
 @testable import TodayCore
@@ -24,6 +25,18 @@ final class PreferencesTests: XCTestCase {
   }
 
   // MARK: Defaults = the old behaviour
+
+  func testTimeRibbonIsOptInAndSupportsIsolatedLaunches() {
+    let defaults = freshDefaults()
+    XCTAssertFalse(Preferences.showTimeRibbon)
+    LaunchTestConfiguration.applyPreferenceOverrides(
+      arguments: ["-uiTesting", "-uiTestingPrefs", "showTimeRibbon=1"], defaults: defaults)
+    XCTAssertEqual(defaults.object(forKey: Preferences.showTimeRibbonKey) as? Bool, true)
+
+    LaunchTestConfiguration.applyPreferenceOverrides(
+      arguments: ["-uiTesting"], defaults: defaults)
+    XCTAssertNil(defaults.object(forKey: Preferences.showTimeRibbonKey))
+  }
 
   func testFreeRowMinutesDefaultsAndFallbacks() {
     XCTAssertEqual(Preferences.freeRowMinutes, 30, "Today's Free rows started at 30 minutes")

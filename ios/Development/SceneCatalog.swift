@@ -570,15 +570,7 @@
       case .remindersList:
         reminderList(lists.first.map { .list($0.persistentModelID) } ?? .defaultList)
       case .reminderEditor: session.taskEditor(tasks.first)
-      case .reminderQuickAdd:
-        AskView(
-          kind: .reminder, calendar: session.services.calendar, now: session.runtime.now,
-          actions: session.services.actions, ledger: session.services.ledger,
-          activity: session.services.activity,
-          agentModel: session.askCapabilities.agentModel, voice: session.voice,
-          presentation: session.presentation, greetingDay: { ButlerGreeting.Day() },
-          onBack: { _ in }, onAdded: session.captureAdded, onOpenDay: { _ in },
-          onOpenTask: { _, _ in }, onOpenAlarm: { _, _ in })
+      case .reminderQuickAdd: session.taskEditor(nil)
       case .reminderListEditor:
         ListEditor(
           list: lists.first, ledger: session.services.ledger, reminders: session.services.reminders)
