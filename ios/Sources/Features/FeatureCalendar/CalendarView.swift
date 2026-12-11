@@ -84,11 +84,13 @@
           case .month:
             MonthCalendar(
               calendar: calendar, day: $day, foldKey: "today.calendar.monthWeekMode",
-              startsFolded: false, namesMonth: true, openDay: openDay, monthMarks: monthMarks
+              startsFolded: false, namesMonth: true, monthAccessory: AnyView(CalendarFindTime()),
+              openDay: openDay, monthMarks: monthMarks
             ) { items in
               MonthAgendaList(
                 calendar: calendar, day: $day, events: items.events, tasks: items.tasks,
-                alarms: items.alarms, signature: items.signature, open: open, edit: edit)
+                alarms: items.alarms, signature: items.signature, open: open, edit: edit,
+                openDay: openDay)
             }
           case .year:
             YearView(
@@ -228,6 +230,7 @@
     let start: Date
     let duration: TimeInterval
     let rule: RepeatRule?
+    let overrides: [OccurrenceTimeOverride]
     let allDay: Bool
     let title: String
     let tint: Int
@@ -586,6 +589,8 @@
       _ = clockRevision
       var h = Hasher()
       h.combine(calendar.version)
+      h.combine(calendar.isReady)
+      h.combine(calendar.isOn)
       h.combine(cal.identifier)
       h.combine(cal.timeZone.identifier)
       h.combine(cal.firstWeekday)
@@ -596,6 +601,11 @@
         h.combine(e.durationMinutes)
         h.combine(e.repeatRule)
         h.combine(e.isAllDay)
+        h.combine(e.busy)
+        for change in e.occurrenceOverrides {
+          h.combine(change.original)
+          h.combine(change.start)
+        }
         h.combine(e.title)
         h.combine(e.externalID)
         h.combine(e.calendarName)
@@ -842,7 +852,7 @@
         guard !calendar.isHidden(externalID: e.externalID) else { return nil }
         return MonthLocalSnapshot(
           start: e.start, duration: e.duration, rule: e.repeats,
-          allDay: e.isAllDay, title: e.title,
+          overrides: e.occurrenceOverrides, allDay: e.isAllDay, title: e.title,
           tint: tint(calendar.calendar(forExternalID: e.externalID)?.color ?? .blue))
       }
       var entries: [MonthSummaryEntry] = system.map { e in
@@ -852,13 +862,11 @@
       }
       let accent = tint(.accentColor)
       for t in freshItems.tasks where !t.isDone {
-        guard let due = t.due, interval.contains(due),
-          c.dateComponents([.hour, .minute], from: due) != DateComponents(hour: 0, minute: 0)
-        else { continue }
+        guard let due = t.due, due >= interval.start, due < interval.end else { continue }
         entries.append(
           MonthSummaryEntry(
-            start: due, end: due.addingTimeInterval(TimeInterval(t.durationMinutes * 60)),
-            isAllDay: false, title: t.title, isAlarm: false, tintIndex: accent))
+            start: due, end: due, isAllDay: !plannerDueHasTime(t, calendar: c),
+            title: t.title, isAlarm: false, tintIndex: accent))
       }
       let alarmSpecs = freshItems.alarms.map(\.spec)
       let fixedEntries = entries
@@ -866,8 +874,9 @@
       let result = await Task.detached(priority: .userInitiated) {
         var all: [MonthSummaryEntry] = []
         for e in local {
-          for occurrence in Recurrence.occurrences(
-            start: e.start, duration: e.duration, rule: e.rule, in: interval, calendar: c)
+          for occurrence in OccurrenceTimes.starts(
+            start: e.start, duration: e.duration, rule: e.rule, overrides: e.overrides,
+            in: interval, calendar: c)
           {
             all.append(
               MonthSummaryEntry(
@@ -1176,14 +1185,14 @@
   private struct AgendaTaskSnapshot: Sendable {
     let index: Int
     let start: Date
-    let end: Date
+    let dateOnly: Bool
     let title: String
   }
 
   private enum AgendaEntryRef: Sendable {
     case local(index: Int, start: Date, end: Date)
     case system(index: Int, end: Date)
-    case task(index: Int, start: Date, end: Date)
+    case task(index: Int, start: Date, dateOnly: Bool)
     case alarm(index: Int, date: Date)
   }
 
@@ -1229,8 +1238,11 @@
     let signature: Int
     var open: (CalEntry) -> Void
     var edit: (CalEntry) -> Void
+    var openDay: (Date) -> Void
+    @AppStorage(Preferences.showFreeTimeKey) private var showsFreeTime = Preferences.showFreeTime
     @State private var window: [Date] = []
     @State private var sections: [AgendaSection] = []
+    @State private var loadedSignature: Int?
     @State private var pending: Date?
     @State private var pendingDelete: CalEntry?
     @State private var tracker = AgendaTracker()
@@ -1249,11 +1261,16 @@
 
     var body: some View {
       let currentCal = cal
+      let connected = calendar.isOn
+      let showOpenings =
+        showsFreeTime && loadedSignature == signature && calendar.isReady
+        && (!connected || calendar.hasAccess)
       ScrollViewReader { proxy in
         List {
           ForEach(sections) { section in
             AgendaDayHeader(
-              day: section.day, isFirst: section.day == sections.first?.day, cal: currentCal
+              day: section.day, isFirst: section.day == sections.first?.day, cal: currentCal,
+              entries: showOpenings ? section.entries : nil, connected: connected, openDay: openDay
             )
             .modifier(track(Self.headerID(section.day), day: section.day))
             .modifier(rowStyle)
@@ -1434,12 +1451,10 @@
       }
       var taskSnapshots: [AgendaTaskSnapshot] = []
       for (index, t) in tasks.enumerated() where !t.isDone {
-        guard let s = t.due, interval.contains(s),
-          c.dateComponents([.hour, .minute], from: s) != DateComponents(hour: 0, minute: 0)
-        else { continue }
+        guard let s = t.due, s >= interval.start, s < interval.end else { continue }
         taskSnapshots.append(
           AgendaTaskSnapshot(
-            index: index, start: s, end: s.addingTimeInterval(TimeInterval(t.durationMinutes * 60)),
+            index: index, start: s, dateOnly: !plannerDueHasTime(t, calendar: c),
             title: t.title))
       }
       let alarmSpecs = alarms.map(\.spec)
@@ -1469,9 +1484,9 @@
             MonthAgendaItem(start: s.start, end: s.end, isAllDay: s.isAllDay, title: s.title))
         }
         for t in fixedTaskSnapshots {
-          refs.append(.task(index: t.index, start: t.start, end: t.end))
+          refs.append(.task(index: t.index, start: t.start, dateOnly: t.dateOnly))
           items.append(
-            MonthAgendaItem(start: t.start, end: t.end, isAllDay: false, title: t.title))
+            MonthAgendaItem(start: t.start, end: t.start, isAllDay: t.dateOnly, title: t.title))
         }
         for ring in CalendarAlarms.occurrences(
           of: alarmSpecs, in: interval, now: now, calendar: c)
@@ -1502,12 +1517,12 @@
             id: x.id, source: .system(x.eventIdentifier), title: x.title, location: x.location,
             start: x.start, end: endDate, isAllDay: x.isAllDay, color: x.color,
             calendarTitle: x.calendarTitle, repeats: x.repeats, isBackground: x.isBackground,
-            isBirthday: x.isBirthday, isHoliday: x.isHoliday)
-        case .task(let index, let start, let endDate):
+            isBirthday: x.isBirthday, isHoliday: x.isHoliday, isFree: x.isFree)
+        case .task(let index, let start, let dateOnly):
           let t = tasks[index]
           return CalEntry(
             id: "t\(t.persistentModelID.hashValue)", source: .task(t), title: t.title,
-            start: start, end: endDate, isAllDay: false, color: .accentColor,
+            start: start, end: start, isAllDay: dateOnly, color: .accentColor,
             calendarTitle: "Reminders")
         case .alarm(let index, let date):
           let a = alarms[index]
@@ -1521,6 +1536,7 @@
       sections = zip(days, buckets).map { d, indices in
         AgendaSection(day: d, entries: indices.map { entries[$0] })
       }
+      loadedSignature = signature
     }
   }
 
@@ -1554,12 +1570,43 @@
   }
 
   /// "TODAY 11/20/26": a quiet day title over each day of the Month agenda.
+  /// The shared date and range are owned by the shell. A tap opens an editable preview.
+  private struct CalendarFindTime: View {
+    @Environment(\.findTime) private var findTime
+
+    var body: some View {
+      if let findTime {
+        Button {
+          findTime(nil)
+        } label: {
+          Label("Find Time", systemImage: "calendar.badge.clock")
+            .font(.subheadline.weight(.semibold))
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("calendar.findTime")
+      }
+    }
+  }
+
+  extension CalendarOpenings {
+    fileprivate init?(day: Date, entries: [CalEntry], now: Date, calendar: Calendar) {
+      let busy = entries.compactMap { entry in
+        entry.blocksTime ? DateInterval(start: entry.start, end: entry.end) : nil
+      }
+      self.init(day: day, busy: busy, now: now, calendar: calendar)
+    }
+  }
+
   private struct AgendaDayHeader: View {
     @Environment(PlannerPresentation.self) private var presentation
     @Environment(\.displayScale) private var scale
     let day: Date
     let isFirst: Bool
     let cal: Calendar
+    let entries: [CalEntry]?
+    let connected: Bool
+    let openDay: (Date) -> Void
 
     var body: some View {
       let relative = MonthAgenda.relative(day, today: presentation.now, calendar: cal)
@@ -1572,24 +1619,73 @@
         }
       let date = day.plannerFormatted(
         .dateTime.year(.twoDigits).month(.defaultDigits).day(), runtime: presentation.runtime)
-      HStack(alignment: .firstTextBaseline, spacing: 6) {
-        Text(name.uppercased(with: presentation.runtime.locale))
-          .font(.subheadline.weight(.bold))
-          .foregroundStyle(relative == .today ? Color.red : Color(.label))
-        Text(date)
-          .font(.subheadline)
-          .foregroundStyle(Color(.secondaryLabel))
-        Spacer(minLength: 0)
+      return Button {
+        openDay(day)
+      } label: {
+        let heading = HStack(alignment: .firstTextBaseline, spacing: 6) {
+          Text(name.uppercased(with: presentation.runtime.locale))
+            .font(.subheadline.weight(.bold))
+            .foregroundStyle(relative == .today ? Color.red : Color(.label))
+          Text(date)
+            .font(.subheadline)
+            .foregroundStyle(Color(.secondaryLabel))
+        }
+        ViewThatFits(in: .horizontal) {
+          HStack(alignment: .firstTextBaseline, spacing: 8) {
+            heading.fixedSize(horizontal: true, vertical: false)
+            Spacer(minLength: 0)
+            opening.fixedSize(horizontal: true, vertical: false)
+          }
+          VStack(alignment: .leading, spacing: 2) {
+            heading
+            opening
+          }
+        }
+        .padding(.horizontal, 20)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
       }
-      .padding(.horizontal, 20)
-      .padding(.top, 12)
-      .padding(.bottom, 4)
+      .buttonStyle(.plain)
       .overlay(alignment: .top) {
         if !isFirst { Rectangle().fill(Color(.separator)).frame(height: 1 / scale) }
       }
       .accessibilityElement(children: .combine)
       .accessibilityAddTraits(.isHeader)
+      .accessibilityHint("Opens the day")
       .accessibilityIdentifier("agenda." + CalendarIDs.day(day, calendar: cal))
+    }
+
+    @ViewBuilder private var opening: some View {
+      if let entries, day >= cal.startOfDay(for: presentation.now) {
+        Group {
+          if cal.isDate(day, inSameDayAs: presentation.now) {
+            TimelineView(.everyMinute) { _ in
+              longestOpening(entries, now: presentation.now)
+            }
+          } else {
+            longestOpening(entries, now: presentation.now)
+          }
+        }
+        .font(.caption.monospacedDigit())
+        .foregroundStyle(.secondary)
+      }
+    }
+
+    @ViewBuilder private func longestOpening(_ entries: [CalEntry], now: Date) -> some View {
+      if let outlook = CalendarOpenings(day: day, entries: entries, now: now, calendar: cal) {
+        let source = connected ? "" : "Local · "
+        if let gap = outlook.longest {
+          let length = DurationLabel.text(minutes: Int(gap.duration / 60))
+          let start = gap.start.plannerFormatted(
+            date: .omitted, time: .shortened, runtime: presentation.runtime)
+          Text("\(source)\(length) open at \(start)")
+            .accessibilityLabel("\(source)Longest opening, \(length) starting at \(start)")
+        } else if now < outlook.close {
+          let end = outlook.close.plannerFormatted(
+            date: .omitted, time: .shortened, runtime: presentation.runtime)
+          Text("\(source)No opening by \(end)")
+        }
+      }
     }
   }
 
@@ -1621,9 +1717,13 @@
         span.allDay && !entry.isTask
         ? nil
         : {
+          if entry.isTask && entry.isAllDay {
+            return "Due " + plannerDayLabel(day, runtime: presentation.runtime, includeTime: false)
+          }
           let start = span.start.plannerFormatted(
             date: .omitted, time: .shortened, runtime: presentation.runtime)
-          guard !entry.isTask, !entry.isAlarm, span.end > span.start else { return start }
+          if entry.isTask { return "Due \(start)" }
+          guard !entry.isAlarm, span.end > span.start else { return start }
           let end = span.end.plannerFormatted(
             date: .omitted, time: .shortened, runtime: presentation.runtime)
           return "\(start) – \(end)"
@@ -1661,7 +1761,11 @@
       .padding(.vertical, 5)
       .contentShape(Rectangle())
       .accessibilityElement(children: .ignore)
-      .accessibilityLabel(plannerEntrySpeech(entry, runtime: presentation.runtime))
+      .accessibilityLabel(
+        entry.isTask
+          ? "\(entry.title), \(time ?? "Due")"
+          : plannerEntrySpeech(entry, runtime: presentation.runtime)
+      )
       .accessibilityAddTraits(.isButton)
       .accessibilityIdentifier(entry.isAlarm ? "agenda.alarmRow" : "agenda.row")
     }
@@ -2210,6 +2314,102 @@
     }
   }
 
+  /// Compare the very next opening with a longer one later, without scanning the week grid.
+  /// This clock updates independently of the expensive grid and its EventKit projection.
+  private struct WeekOpeningRow: View {
+    @Environment(PlannerPresentation.self) private var presentation
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let day: Date
+    let entries: [CalEntry]
+    let cal: Calendar
+    let connected: Bool
+    let openDay: (Date) -> Void
+
+    var body: some View {
+      TimelineView(.everyMinute) { _ in
+        let now = presentation.now
+        if let outlook = CalendarOpenings(day: day, entries: entries, now: now, calendar: cal) {
+          let layout =
+            typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(spacing: 8))
+          layout {
+            Button {
+              openDay(day)
+            } label: {
+              layout {
+                VStack(spacing: 0) {
+                  Text(
+                    day.plannerFormatted(
+                      .dateTime.month(.abbreviated), runtime: presentation.runtime)
+                  )
+                  .font(.caption.weight(.semibold))
+                  .textCase(.uppercase)
+                  .foregroundStyle(.secondary)
+                  Text(verbatim: String(cal.component(.day, from: day)))
+                    .font(.system(.title2, design: .rounded, weight: .bold))
+                }
+                .fixedSize()
+                .frame(minWidth: 36)
+                VStack(alignment: .leading, spacing: 2) {
+                  Text((connected ? "" : "Local · ") + headline(outlook, now: now))
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                  Text(detail(outlook, now: now))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                }
+              }
+              .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+              .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Opens the day")
+            .accessibilityIdentifier("calendar.week.opening")
+            CalendarFindTime()
+              .labelStyle(.titleOnly)
+              .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
+          }
+          .padding(.horizontal, 16)
+          .padding(.vertical, 2)
+          .background(Color(.secondarySystemBackground))
+        }
+      }
+    }
+
+    private func clock(_ date: Date) -> String {
+      date.plannerFormatted(date: .omitted, time: .shortened, runtime: presentation.runtime)
+    }
+
+    private func headline(_ outlook: CalendarOpenings, now: Date) -> String {
+      guard let gap = outlook.first else {
+        if now >= outlook.close { return "Planning hours ended" }
+        return "No opening by \(clock(outlook.close))"
+      }
+      let length = DurationLabel.text(minutes: Int(gap.duration / 60))
+      return "\(length) open at \(clock(gap.start))"
+    }
+
+    private func detail(_ outlook: CalendarOpenings, now: Date) -> String {
+      guard let gap = outlook.first else {
+        if let booking = outlook.nextCommitment {
+          if booking.start > max(now, day) { return "Next event at \(clock(booking.start))" }
+          if !cal.isDate(booking.end, inSameDayAs: day) { return "Event continues overnight" }
+          return "Event ends at \(clock(booking.end))"
+        }
+        return now < outlook.close
+          ? "Less than a minute left" : "No more busy events"
+      }
+      if let later = outlook.longest, later.start > gap.start {
+        let length = DurationLabel.text(minutes: Int(later.duration / 60))
+        return "Or \(length) at \(clock(later.start))"
+      }
+      if let booking = outlook.nextCommitment, booking.start == gap.end {
+        return "Next event at \(clock(booking.start))"
+      }
+      return "Open until \(clock(gap.end))"
+    }
+  }
+
   /// The week of the selected day on a time grid, one column per day: swipe sideways to move one week.
   /// Events are tinted blocks in their calendar's color; reminders with a time and alarms are one-line chips.
   /// Nothing on the grid moves by drag.
@@ -2228,6 +2428,7 @@
     @Query private var tasks: [OneTask]
     @Query private var allAlarms: [OneAlarm]
     @AppStorage(SettingsKey.showAlarms) private var showsAlarms = true
+    @AppStorage(Preferences.showFreeTimeKey) private var showsFreeTime = Preferences.showFreeTime
     @AppStorage(Preferences.dimPastDaysKey) private var dimsPast = Preferences.dimPastDays
     @AppStorage(Preferences.firstWeekdayKey) private var firstWeekday = Preferences.firstWeekday
       .rawValue
@@ -2323,7 +2524,15 @@
       let bucketedTimed = timedByDay
       let labels = WeekHourLabelCache.hourLabels(
         hasSecond: second != nil, calendar: cal, runtime: presentation.runtime, reference: now)
+      let selected = cal.startOfDay(for: day)
       return VStack(spacing: 0) {
+        if showsFreeTime, calendar.isReady, !calendar.isOn || calendar.hasAccess,
+          selected >= today, selected >= windowStart, selected < windowEnd
+        {
+          WeekOpeningRow(
+            day: selected, entries: bucketedTimed[selected] ?? [], cal: cal,
+            connected: calendar.isOn, openDay: openDay)
+        }
         HStack(spacing: 0) {
           weekNumber(first: first, today: today, second: second, calendar: cal)
           DayStrip(scroll: scroll) {
@@ -2434,6 +2643,7 @@
     /// Weekday letter over the date; today in a red circle, days that are over dimmed. Tap opens the day in Today.
     private func header(_ d: Date, today: Date, now: Date, calendar cal: Calendar) -> some View {
       let isToday = cal.isDate(d, inSameDayAs: now)
+      let isSelected = cal.isDate(d, inSameDayAs: day)
       let past = dimsPast && d < today
       let letter = cal.veryShortStandaloneWeekdaySymbols[cal.component(.weekday, from: d) - 1]
       return Button {
@@ -2452,6 +2662,9 @@
             )
             .frame(width: 29, height: 29)
             .background(isToday ? Color.red : Color.clear, in: Circle())
+            .overlay {
+              if isSelected && !isToday { Circle().stroke(Color.accentColor, lineWidth: 1.5) }
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
@@ -2460,6 +2673,7 @@
       .accessibilityLabel(
         d.plannerFormatted(date: .complete, time: .omitted, runtime: presentation.runtime)
       )
+      .accessibilityAddTraits(isSelected ? .isSelected : [])
       .accessibilityHint("Opens the day")
     }
 

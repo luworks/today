@@ -122,6 +122,8 @@
     @State private var showsSearch = false
     @State private var newItem: NewItem?
     @State private var timePreview: FindTimeRequest?
+    // Session-only join. AlarmKit, recents and shared storage never receive reminder titles.
+    @State private var workTimers: [UUID: PersistentIdentifier] = [:]
     @State private var showsSettings = false
     @State private var showsActivity = false
     /// The left drawer (conversation history). See `Drawer.swift` for how the drag works.
@@ -454,7 +456,7 @@
                 reminders: session.reminders, ledger: session.ledger, travel: session.travel,
                 presentation: presentation, showsUndoToast: false,
                 openTidy: { tidying = TidyRoute(overdue: $0) },
-                openAlarms: { openClock(.alarms) }
+                openAlarms: { openClock(.alarms) }, workTimers: workTimers
               )
               .overlay(alignment: .bottom) {
                 DrawerGatedUndoToast(drawer: drawer, isVisible: !keyboardUp)
@@ -506,7 +508,11 @@
         keyboardUp = false
       }
       .sheet(item: $timePreview) { request in
-        FindTimeSheet(request: request, session: session)
+        FindTimeSheet(request: request, session: session) { timer, task in
+          let running = Set(session.timers.timers.map(\.id))
+          workTimers = workTimers.filter { running.contains($0.key) }
+          workTimers[timer] = task
+        }
       }
       .environment(\.findTime, { findTime(for: $0) })
       .sheet(isPresented: $showsSearch) {
@@ -810,6 +816,18 @@
               }
             }
             askField
+            Button {
+              findTime(for: nil)
+            } label: {
+              Image(systemName: "calendar.badge.clock")
+                .font(.title3.weight(.medium))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressScale())
+            .accessibilityLabel("Find Time")
+            .accessibilityHint("Compare your reminders with calendar openings.")
+            .accessibilityIdentifier("dock.findTime")
           }
           .padding(.horizontal, 5)
           .frame(height: 56)

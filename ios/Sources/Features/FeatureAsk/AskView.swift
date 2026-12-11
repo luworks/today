@@ -29,6 +29,7 @@
   /// Explicit Send approves a clear one-off reminder; other changes keep their Add / Apply gate.
   package struct AskView: View {
     @Environment(\.accessibilityReduceMotion) var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dismiss) var dismiss
     let isPresented: Bool
     let onClose: (() -> Void)?
@@ -126,6 +127,7 @@
     /// What the last turn left open (a "which one?" with real items, or a "when?"), so the next message can answer it.
     @State var followup: Followup?
     @State var greeting: String?
+    @State private var question: String?
     @State var revealed = false
     let greetingDay: @MainActor () -> ButlerGreeting.Day
 
@@ -205,6 +207,7 @@
               composer.focused = false
               voice.stop()
               greeting = nil
+              question = nil
               revealed = false
               return
             }
@@ -441,12 +444,24 @@
             .font(.title2.weight(.medium))
           subjectCard(subject)
         } else if let greeting {
-          Text(greeting)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .transition(
-              reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8))
-            )
-            .accessibilityIdentifier("ask.greeting")
+          TimelineView(.everyMinute) { tick in
+            Text(greeting)
+              .font(.title3.weight(.medium))
+              .monospacedDigit()
+              .lineSpacing(4)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .accessibilityIdentifier("ask.greeting")
+              .onChange(of: tick.date) { _, _ in
+                if isPresented && scenePhase == .active { updateGreeting() }
+              }
+          }
+          .onChange(of: scenePhase) { _, phase in
+            if isPresented && phase == .active { updateGreeting() }
+          }
+          .onChange(of: calendarSync.isReady) { _, _ in
+            if isPresented && scenePhase == .active { updateGreeting() }
+          }
+          .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
         }
       }
       .frame(maxWidth: .infinity, alignment: .leading)
@@ -510,6 +525,7 @@
           isPresented: isPresented,
           revealed: revealed,
           hasSubject: subject != nil,
+          question: messages.isEmpty ? question : nil,
           runtime: runtime,
           defaults: presentation.defaults,
           now: now,
@@ -576,17 +592,24 @@
 
     func reveal() {
       Task { @MainActor in
-        let text =
-          messages.isEmpty && subject == nil
-          ? ButlerGreeting.text(
-            greetingDay(), now: now(), calendar: presentation.calendar,
-            locale: presentation.locale)
-          : nil
+        guard isPresented else { return }
         withAnimation(revealAnimation) {
-          greeting = text
+          updateGreeting()
           revealed = true
         }
       }
+    }
+
+    private func updateGreeting() {
+      guard messages.isEmpty, subject == nil else { return }
+      let day = greetingDay()
+      let date = now()
+      let calendar = presentation.calendar
+      greeting = ButlerGreeting.text(
+        day, now: date, calendar: calendar, locale: presentation.locale)
+      question =
+        agentModel.isAvailable()
+        ? ButlerGreeting.question(day, now: date, calendar: calendar) : nil
     }
 
     func reply(_ text: String) -> ChatMessage {

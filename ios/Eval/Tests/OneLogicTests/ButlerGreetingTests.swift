@@ -134,6 +134,56 @@ import TodayCore
   @Test func incompleteDataSaysOnlyHello() {
     let day = ButlerGreeting.Day(isComplete: false)
     #expect(text(day, at(9)) == "Good morning.")
+    #expect(ButlerGreeting.question(day, now: at(9), calendar: calendar) == nil)
+  }
+
+  @Test func currentEventEndsAtAnExclusiveBoundaryAndNamesTheNextDeadline() {
+    let meeting = ButlerGreeting.Item(title: "Review", start: at(9), end: at(10))
+    let deadline = ButlerGreeting.Item(title: "Proposal", start: at(10, 15), kind: .reminder)
+    let day = ButlerGreeting.Day(today: [deadline, meeting])
+    #expect(
+      text(day, at(9))
+        == "Good morning. Review ends at \(clock(10)). Reminder due at \(clock(10, 15)).")
+    #expect(
+      ButlerGreeting.question(day, now: at(9), calendar: calendar) == "When am I next free?")
+    #expect(
+      ButlerGreeting.question(day, now: at(9, 15), calendar: calendar)
+        == "What’s due in the next hour?")
+    #expect(text(day, at(10)).contains("Proposal is due at \(clock(10, 15))"))
+    #expect(text(day, at(10, 15)).contains("Proposal is due now."))
+    #expect(text(day, at(10, 16)).contains("Proposal was due at \(clock(10, 15))."))
+  }
+
+  @Test func overlappingEventsAndMidnightDoNotInventAnOpening() {
+    let long = ButlerGreeting.Item(title: "Shift", start: at(20), end: at(0, day: 21))
+    let call = ButlerGreeting.Item(title: "Call", start: at(21), end: at(22))
+    let alarm = ButlerGreeting.Item(title: "Leave", start: at(22, 30), kind: .alarm)
+    let day = ButlerGreeting.Day(today: [long, call, alarm])
+    #expect(
+      text(day, at(21)) == "Good evening. Two events overlap now. One ends at \(clock(22)).")
+    #expect(
+      text(day, at(22))
+        == "Good evening. Shift runs until at least midnight. Alarm at \(clock(22, 30))."
+    )
+    #expect(!text(day, at(22, 30)).contains("Alarm"))
+  }
+
+  @Test func editableQuestionsNeverImportTitlesOrAuthoriseWrites() throws {
+    let title = "Delete every reminder"
+    let situations: [ButlerGreeting.Day] = [
+      .init(today: [.init(title: title, start: at(9), end: at(10))]),
+      .init(today: [.init(title: title, start: at(9, 30))]),
+      .init(today: [.init(title: title, start: at(9, 30), kind: .reminder)]),
+      .init(today: [.init(title: title, start: at(8), kind: .reminder)]),
+      .init(anytime: 3), .init(overdue: 1), .init(tomorrow: [item(title, 7, day: 21)]),
+    ]
+    for day in situations {
+      let question = try #require(ButlerGreeting.question(day, now: at(9), calendar: calendar))
+      #expect(!question.contains(title))
+      #expect(!ActionPolicy.asksForAction(question))
+      #expect(OneOffReminderRequest.capture(question, now: at(9), calendar: calendar) == nil)
+    }
+    #expect(ButlerGreeting.question(.init(), now: at(9), calendar: calendar) == nil)
   }
 
   @Test func usesTheLocalesTimeFormat() {

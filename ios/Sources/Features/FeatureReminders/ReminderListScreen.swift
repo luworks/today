@@ -18,7 +18,8 @@
     let target: ReminderTarget
 
     package init(
-      target: ReminderTarget, actions: PlannerActions, ledger: Ledger,
+      target: ReminderTarget, budget: ReminderBudget? = nil, actions: PlannerActions,
+      ledger: Ledger,
       reminders: any ReminderService, alarms: any AlarmService
     ) {
       self.actions = actions
@@ -26,6 +27,7 @@
       self.reminders = reminders
       self.alarms = alarms
       self.target = target
+      _budget = State(initialValue: budget)
       let sort = [SortDescriptor(\OneTask.createdAt)]
       switch target {
       case .defaultList:
@@ -45,11 +47,15 @@
 
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.findTime) private var findTime
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     // `@Query` can hand back a model for one more render after it was deleted; reading it then crashes.
     @Query(sort: \OneList.order) private var allLists: [OneList]
     @Query private var allTasks: [OneTask]
 
+    @State private var budget: ReminderBudget?
+    @State private var first: PersistentIdentifier?
+    @State private var trialMinutes: [PersistentIdentifier: Int] = [:]
     @State private var showsCompleted = false
     @State private var editing: OneList?
     @State private var editingTask: OneTask?
@@ -63,10 +69,11 @@
     }
 
     private struct ListSnapshot {
-      let open: [OneTask]
+      let openCount: Int
       let done: [OneTask]
       let groups: [Group]
       let count: Int
+      var note: String?
     }
 
     // MARK: What the screen is
@@ -135,6 +142,10 @@
         done.sort { ($0.doneAt ?? .distantPast) > ($1.doneAt ?? .distantPast) }
       }
 
+      if let budget, allowsNewReminder {
+        return preview(budget, open: open, done: done, now: now)
+      }
+
       let groups: [Group]
       switch target {
       case .smart(.today):
@@ -142,7 +153,8 @@
         var overdue: [OneTask] = []
         var today: [OneTask] = []
         for t in open {
-          if let due = t.due, due < todayStart {
+          if let due = t.due, due < todayStart || (due < now && plannerDueHasTime(t, calendar: cal))
+          {
             overdue.append(t)
           } else {
             today.append(t)
@@ -212,7 +224,97 @@
       }
 
       let count = smart == .completed ? done.count : open.count
-      return ListSnapshot(open: open, done: done, groups: groups, count: count)
+      return ListSnapshot(openCount: open.count, done: done, groups: groups, count: count)
+    }
+
+    /// Preserve every open row. A reminder can move between sections as the preview changes,
+    /// but the underlying list order, dates and estimates stay untouched.
+    private func preview(_ budget: ReminderBudget, open: [OneTask], done: [OneTask], now: Date)
+      -> ListSnapshot
+    {
+      let cal = presentation.calendar
+      let settled = actions.focus.activeSettledIdentities(on: now, calendar: cal)
+      var active: [OneTask] = []
+      var quiet: [OneTask] = []
+      for task in open {
+        if !settled.isEmpty, let identity = actions.focus.identity(of: task, reminders: reminders),
+          settled.contains(identity)
+        {
+          quiet.append(task)
+        } else {
+          active.append(task)
+        }
+      }
+      let inputs = active.map { task in
+        var value = task.timeEstimate(calendar: cal)
+        if value.statedMinutes == nil, let trial = trialMinutes[task.persistentModelID] {
+          value.minutes = trial
+        }
+        return value
+      }
+      let (plan, displaced) = budget.preview(
+        inputs, now: now, calendar: cal, first: active.firstIndex { $0.persistentModelID == first })
+      var groups: [Group] = []
+      func append(_ id: String, _ title: String, _ tasks: [OneTask], _ color: Color = .primary) {
+        guard !tasks.isEmpty else { return }
+        groups.append(Group(id: id, title: title, color: color, tasks: tasks))
+      }
+      let used = plan.slots.reduce(0) { $0 + Int($1.interval.duration / 60) }
+      append(
+        "fits", "Fits now · " + DurationLabel.text(minutes: used),
+        plan.slots.map { active[$0.index] }, .accentColor)
+      var lost: [OneTask] = []
+      var alternatives: [OneTask] = []
+      var overdue: [OneTask] = []
+      var longer: [OneTask] = []
+      var late: [OneTask] = []
+      for issue in plan.unplaced {
+        let task = active[issue.index]
+        if displaced.contains(issue.index) {
+          lost.append(task)
+          continue
+        }
+        switch issue.reason {
+        case .elapsed: overdue.append(task)
+        case .competingWork: alternatives.append(task)
+        case .noOpening:
+          if inputs[issue.index].minutes > plan.freeMinutes {
+            longer.append(task)
+          } else {
+            late.append(task)
+          }
+        }
+      }
+      var unknown: [OneTask] = []
+      let todayStart = cal.startOfDay(for: now)
+      for index in plan.unknown {
+        let task = active[index]
+        if let due = task.due, due < todayStart || (due < now && inputs[index].dueHasTime) {
+          overdue.append(task)
+        } else {
+          unknown.append(task)
+        }
+      }
+      append("lost", "No longer fits", lost, .orange)
+      append("elapsed", "Overdue", overdue, .red)
+      append("alternatives", "Other choices", alternatives)
+      append("late", "Would finish late", late, .orange)
+      append("unknown", "Time needed", unknown)
+      append("longer", "Needs more time", longer)
+      append("settled", "Settled today", quiet, .secondary)
+      let end = budget.interval.end.plannerFormatted(
+        date: .omitted, time: .shortened, runtime: presentation.runtime)
+      let note: String
+      if plan.freeMinutes == 0 {
+        note = "Time’s up. Choose a length to start again."
+      } else if active.isEmpty {
+        note = "No more reminders to fit in."
+      } else {
+        let intro = "Assumes you’re free until \(end)."
+        note = intro + (plan.slots.isEmpty ? " Nothing fits yet." : " Preview only.")
+      }
+      return ListSnapshot(
+        openCount: open.count, done: done, groups: groups, count: open.count, note: note)
     }
 
     private func dayHeader(
@@ -231,6 +333,11 @@
     // MARK: Body
 
     package var body: some View {
+      TimelineView(.everyMinute) { _ in screen }
+    }
+
+    @ViewBuilder
+    private var screen: some View {
       let liveLists = allLists.filter { !$0.isDeleted }
       let currentList = resolveList(in: liveLists)
       let missing: Bool =
@@ -245,6 +352,23 @@
       // The reader lets the New Reminder row scroll itself fully into view as it grows (note, date, flag).
       ScrollViewReader { proxy in
         List {
+          if allowsNewReminder, snapshot.openCount > 0 || budget != nil {
+            ReminderBudgetPicker(budget: budget) { choice in
+              budget = choice
+              if choice == nil {
+                first = nil
+                trialMinutes.removeAll()
+              }
+            }
+            if let note = snapshot.note {
+              Text(note)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 4, trailing: 20))
+                .listRowSeparator(.hidden)
+                .environment(\.defaultMinListRowHeight, 0)
+            }
+          }
           if isListScreen, !snapshot.done.isEmpty {
             titleBlock(doneCount: snapshot.done.count, color: color)
               .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 8, trailing: 20))
@@ -254,9 +378,14 @@
           ForEach(snapshot.groups) { group in
             Section {
               ForEach(group.tasks) { task in
-                TaskRow(
-                  task: task, showsList: smart != nil && smart != .all,
-                  open: { editingTask = $0 })
+                if budget != nil, group.id != "settled" {
+                  previewRow(
+                    task, canPrioritize: ["alternatives", "fits", "lost"].contains(group.id))
+                } else {
+                  TaskRow(
+                    task: task, showsList: smart != nil && (smart != .all || budget != nil),
+                    open: { editingTask = $0 })
+                }
               }
             } header: {
               if let heading = group.title {
@@ -271,7 +400,7 @@
 
           if allowsNewReminder {
             NewReminderRow(
-              onCreate: { create($0, currentList: currentList) },
+              onCreate: { create($0, minutes: $1, currentList: currentList) },
               suggestions: { suggestions(currentList: currentList) }
             ) {
               withAnimation(reduceMotion ? nil : .snappy) {
@@ -330,6 +459,54 @@
       .defaultAppStorage(presentation.defaults)
     }
 
+    private func previewRow(_ task: OneTask, canPrioritize: Bool) -> some View {
+      let id = task.persistentModelID
+      let saved = ReminderEstimate(minutes: task.durationMinutes).selection
+      let trial = saved == nil ? trialMinutes[id] : nil
+      let length = (saved ?? trial).map { DurationLabel.text(minutes: $0) } ?? "Try…"
+      return HStack(spacing: 4) {
+        TaskRow(task: task, showsList: smart != nil, open: { editingTask = $0 })
+        Menu {
+          if canPrioritize || first == id {
+            Button(first == id ? "Reset order" : "Try first") {
+              first = first == id ? nil : id
+            }
+          }
+          if saved == nil {
+            Section("Try an estimate") {
+              ForEach(ReminderEstimate().choices, id: \.self) { minutes in
+                Button(DurationLabel.text(minutes: minutes)) { trialMinutes[id] = minutes }
+              }
+              if trial != nil {
+                Button("Clear trial") {
+                  trialMinutes[id] = nil
+                  if first == id { first = nil }
+                }
+              }
+            }
+          }
+          if let findTime, task.repeatRule == nil {
+            Button("Find Time", systemImage: "calendar.badge.clock") { findTime(task) }
+          }
+          Button("Show Details", systemImage: "info.circle") { editingTask = task }
+        } label: {
+          HStack(spacing: 3) {
+            if first == id { Image(systemName: "arrow.up.to.line") }
+            Text((trial == nil ? "" : "~") + length)
+            Image(systemName: "chevron.down").font(.caption2)
+          }
+          .font(.footnote.weight(.medium).monospacedDigit())
+          .frame(minHeight: 44)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("Time needed for \(task.title)")
+        .accessibilityValue(trial == nil ? length : "Trial, \(length)")
+      }
+      .listRowInsets(EdgeInsets(top: 1, leading: 20, bottom: 1, trailing: 16))
+      .listRowSeparator(.hidden)
+    }
+
     private func titleBlock(doneCount: Int, color: Color) -> some View {
       VStack(alignment: .leading, spacing: 2) {
         Button {
@@ -384,10 +561,10 @@
 
     /// Without a chosen date, Today and Scheduled get today's date so the reminder stays on the page;
     /// Flagged is always flagged; All and the lists add no date.
-    private func create(_ draft: NewReminderDraft, currentList: OneList?) {
+    private func create(_ draft: NewReminderDraft, minutes: Int, currentList: OneList?) {
       let t = OneTask(
         title: draft.trimmedTitle, note: draft.note.trimmingCharacters(in: .whitespacesAndNewlines),
-        due: draft.due)
+        durationMinutes: minutes, due: draft.due)
       t.flagged = draft.flagged
       t.reminderOffsetMinutes = draft.due == nil ? nil : 0  // remind at the time you picked
       t.repeatRule = draft.due == nil ? nil : draft.repeatRule?.rawValue
@@ -427,7 +604,7 @@
   private struct NewReminderRow: View {
     @Environment(PlannerPresentation.self) private var presentation
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    var onCreate: (NewReminderDraft) -> Void
+    var onCreate: (NewReminderDraft, Int) -> Void
     var suggestions: () -> [ReminderSuggest.Suggestion]
     /// Called once the row has grown for editing, so the list can scroll it clear of the keyboard and the bottom bar.
     var reveal: () -> Void
@@ -437,6 +614,7 @@
     private enum Field { case title, note }
 
     @State private var draft = NewReminderDraft()
+    @State private var estimate = ReminderEstimate()
     @State private var guesses: [ReminderSuggest.Suggestion] = []
     @State private var showsPicker = false
     /// Which chip row is open under the buttons.
@@ -447,7 +625,7 @@
     /// The round date / flag / repeat buttons grow with the text size so their glyphs never clip.
     @ScaledMetric(relativeTo: .subheadline) private var iconSize: CGFloat = 36
 
-    private enum Panel { case date, repeating }
+    private enum Panel { case date, repeating, estimate }
 
     private var isEditing: Bool { focus != nil || showsPicker || panel != nil }
 
@@ -481,10 +659,13 @@
               .accessibilityIdentifier("newRow.note")
             if focus == .title, draft.title.isEmpty, !guesses.isEmpty { suggestionRow }
             if let dueLabel { dateChip(dueLabel) }
-            controls(dueLabel: dueLabel)
-              .padding(.top, 2)
+            ScrollView(.horizontal, showsIndicators: false) {
+              controls(dueLabel: dueLabel)
+            }
+            .padding(.top, 2)
             if panel == .date { dayChips }
             if panel == .repeating { repeatChips }
+            if panel == .estimate { estimateChips }
           }
         }
       }
@@ -502,7 +683,10 @@
           try? await Task.sleep(for: .milliseconds(350))
           guard !Task.isCancelled, focus == nil, !showsPicker else { return }
           panel = nil
-          if !commit() { draft.reset() }
+          if !commit() {
+            draft.reset()
+            estimate = ReminderEstimate()
+          }
         }
       }
       .sheet(isPresented: $showsPicker, onDismiss: { focus = .title }) { datePickerSheet }
@@ -613,6 +797,23 @@
         .opacity(draft.canRepeat ? 1 : 0.4)
         .accessibilityLabel(draft.repeatRule.map { "Repeat, \($0.label)" } ?? "Repeat")
         .accessibilityIdentifier("newRow.repeat")
+
+        Button {
+          toggle(.estimate)
+        } label: {
+          if estimate.selection != nil {
+            Text(estimate.label)
+              .font(.footnote.weight(.semibold))
+              .foregroundStyle(Color.accentColor)
+              .frame(minHeight: iconSize)
+          } else {
+            roundIcon("timer", on: panel == .estimate, tint: .accentColor)
+          }
+        }
+        .buttonStyle(PressScale())
+        .accessibilityLabel("Time needed")
+        .accessibilityValue(estimate.label)
+        .accessibilityIdentifier("newRow.estimate")
       }
     }
 
@@ -642,6 +843,25 @@
         }
       }
       .accessibilityIdentifier("newRow.dayChips")
+    }
+
+    private var estimateChips: some View {
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 8) {
+          if estimate.selection != nil {
+            chip("Clear") {
+              estimate.selection = nil
+              close()
+            }
+          }
+          ForEach(estimate.choices, id: \.self) { minutes in
+            chip(DurationLabel.text(minutes: minutes)) {
+              estimate.selection = minutes
+              close()
+            }
+          }
+        }
+      }
     }
 
     private var repeatChips: some View {
@@ -744,7 +964,9 @@
       draft.reset()
       guesses = []
       panel = nil
-      onCreate(saved)
+      let minutes = estimate.minutes
+      estimate = ReminderEstimate()
+      onCreate(saved, minutes)
       return true
     }
   }

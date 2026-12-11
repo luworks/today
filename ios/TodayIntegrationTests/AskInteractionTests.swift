@@ -15,6 +15,25 @@
   @Suite(.serialized)
   struct AskInteractionTests {
     @Test
+    func questionDraftKeepsExistingTextAndQuickCaptureIntact() {
+      let composer = AskComposerState()
+      let question = "What fits in the next hour?"
+      composer.insertQuestion(question)
+      #expect(composer.draft == question)
+      #expect(composer.focused)
+      composer.draft = "Keep this draft"
+      composer.insertQuestion(question)
+      #expect(composer.draft == "Keep this draft")
+      composer.draft = ""
+      composer.quick = AskQuickDraft(
+        kind: .alarm, now: Date(timeIntervalSince1970: 1_792_314_000),
+        calendar: Calendar(identifier: .gregorian))
+      composer.insertQuestion(question)
+      #expect(composer.draft.isEmpty)
+      #expect(composer.quick?.kind == .alarm)
+    }
+
+    @Test
     func pastedNewlinesStayDraftUntilExplicitSubmission() async throws {
       let fixture = try AskFixture()
       defer { fixture.dispose() }

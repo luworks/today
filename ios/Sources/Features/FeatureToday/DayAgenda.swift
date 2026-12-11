@@ -18,6 +18,7 @@
     private let ledger: Ledger
     private let travel: any TravelTimeProviding
     private let showsUndoToast: Bool
+    private let workTimers: [UUID: PersistentIdentifier]
     @Environment(PlannerPresentation.self) private var presentation
     @Binding var day: Date
     @Binding private var nowRequest: Bool
@@ -40,7 +41,7 @@
       ledger: Ledger, travel: any TravelTimeProviding, presentation: PlannerPresentation,
       showsUndoToast: Bool = false,
       openTidy: (@MainActor ([OneTask]) -> Void)? = nil,
-      openAlarms: (@MainActor () -> Void)? = nil
+      openAlarms: (@MainActor () -> Void)? = nil, workTimers: [UUID: PersistentIdentifier] = [:]
     ) {
       self.actions = actions
       self.calendar = calendar
@@ -75,6 +76,7 @@
       self.openTimer = openTimer
       self.openTidy = openTidy
       self.openAlarms = openAlarms
+      self.workTimers = workTimers
     }
 
     @Query(sort: \OneEvent.start) private var events: [OneEvent]
@@ -438,7 +440,24 @@
       settledRecords: [FocusRecord], calendar cal: Calendar
     ) -> some View {
       List {
-        if isToday { TodayTimerRows(controller: timers, open: openTimer) }
+        if isToday, showsFreeTime, calendar.isReady, !calendar.isOn || calendar.hasAccess,
+          let findTime
+        {
+          HourLine(items: items, now: now, calendar: cal, connected: calendar.isOn) {
+            ledger.activity.record(ActivityEvents.screenOpen("today.hour"))
+            findTime(nil)
+          }
+        }
+        if isToday {
+          TodayTimerRows(controller: timers, open: openTimer) { timerID in
+            guard let id = workTimers[timerID],
+              let task = tasks.first(where: { !$0.isDeleted && $0.persistentModelID == id }),
+              !task.isDone,
+              !isHidden(target(task), settlesToday: settlesToday, settledIDs: settledIDs)
+            else { return nil }
+            return (task.title, { openTask(task) })
+          }
+        }
         if isToday, let openAlarms, let next = nextAlarm {
           nextAlarmLine(next, calendar: cal, open: openAlarms)
         }
@@ -476,29 +495,6 @@
           Text(error).font(.footnote).foregroundStyle(.secondary)
         }
         if !overdue.isEmpty { overdueSection(overdue, calendar: cal) }
-        if isToday, showsFreeTime, calendar.isReady, let findTime,
-          let summary = deadlineSummary(items, calendar: cal)
-        {
-          Button {
-            ledger.activity.record(ActivityEvents.screenOpen("today.deadlineLine"))
-            findTime(nil)
-          } label: {
-            HStack {
-              Text(summary).lineLimit(2)
-              Spacer(minLength: 4)
-              Image(systemName: "chevron.right").font(.caption2).accessibilityHidden(true)
-            }
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-          }
-          .buttonStyle(.plain)
-          .listRowSeparator(.hidden)
-          .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
-          .accessibilityHint("Preview openings and compare deadlines without changing them.")
-          .accessibilityIdentifier("today.deadlineLine")
-        }
         if !items.allDay.isEmpty || !items.externalAllDay.isEmpty {
           Section {
             AgendaHeader(title: "All day")
@@ -1156,7 +1152,7 @@
       }
       anytime.sort { ($0.flagged ? 0 : 1, $0.createdAt) < ($1.flagged ? 0 : 1, $1.createdAt) }
       let openings =
-        showsFreeTime && calendar.isReady
+        showsFreeTime && calendar.isReady && (!calendar.isOn || calendar.hasAccess)
         ? DaySchedule.freeGaps(busy: busy, day: day, now: now, minimum: 1, calendar: cal) : []
       let minimum = Double(Preferences.freeRowMinutes(stored: freeRowMinutes)) * 60
       timeline += openings.filter { $0.duration >= minimum }.map(TimelineItem.gap)
@@ -1178,7 +1174,7 @@
         }.sorted { $0.start < $1.start },
         anytime: anytime.filter {
           !isHidden(target($0), settlesToday: settlesToday, settledIDs: settledIDs)
-        }, openings: openings)
+        }, openings: openings, busy: busy)
     }
 
     /// Deleting a reminder never asks: the Undo toast is the safety net.
@@ -1656,43 +1652,6 @@
       }
     }
 
-    private func deadlineSummary(_ items: DayItems, calendar cal: Calendar) -> String? {
-      let timed = items.timeline.compactMap { item -> OneTask? in
-        guard case .due(let task) = item, !task.isDone else { return nil }
-        return task
-      }
-      let due = (items.anytime + timed).filter { $0.repeatRule == nil }
-        .sorted { $0.createdAt < $1.createdAt }
-      let estimates = due.map { $0.timeEstimate(calendar: cal) }
-      guard estimates.contains(where: { !$0.dueHasTime || $0.statedMinutes != nil }),
-        let range = cal.dateInterval(of: .day, for: now)
-      else { return nil }
-      let time = { (date: Date) in
-        date.plannerFormatted(date: .omitted, time: .shortened, runtime: presentation.runtime)
-      }
-      if due.count == 1,
-        let conclusion = GapFit.conclusion(
-          reminders: estimates, gaps: items.openings, now: now, calendar: cal)
-      {
-        return conclusion.text(title: { due[$0].title }, time: time)
-      }
-      let preview = TimePreview(
-        reminders: estimates, gaps: items.openings, range: range, now: now, calendar: cal)
-      if let issue = preview.unplaced.first {
-        let title = due[issue.index].title
-        switch issue.reason {
-        case .elapsed: return "Past due · " + title
-        case .noOpening: return "No opening long enough · " + title
-        case .competingWork: return "Competing deadlines · " + title
-        }
-      }
-      if let next = preview.slots.first {
-        return "Could start at " + time(next.interval.start) + " · " + due[next.index].title
-      }
-      return "\(due.count) due today · " + DurationLabel.text(minutes: preview.freeMinutes)
-        + " open on calendar"
-    }
-
     private func openFree(_ gap: DateInterval, from source: String, isPast: Bool) {
       guard !isPast else { return }
       ledger.activity.record(ActivityEvents.screenOpen(source))
@@ -1794,6 +1753,7 @@
     var timeline: [TimelineItem]
     var anytime: [OneTask]
     var openings: [DateInterval] = []
+    var busy: [DateInterval] = []
   }
 
   struct DayPlan {

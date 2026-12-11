@@ -113,7 +113,11 @@ jobs:
       # The Release workflow still compiles the app clean on every push to main.
       - id: dd
         if: steps.scope.outputs.app != 'false'
-        run: echo "prefix=dd-v1-$ImageVersion-$(basename "${DEVELOPER_DIR%/Contents/Developer}" .app)-${{ hashFiles('ios/project.yml', 'ios/Config/**', 'ios/Package.swift', 'ios/Dependencies/Package.resolved') }}-" >> "$GITHUB_OUTPUT"
+        # This job builds only Debug. Keep a compatible full-config fallback while
+        # the first main build seeds the Debug cache. Release still builds clean.
+        run: |
+          echo "prefix=dd-v1-$ImageVersion-$(basename "${DEVELOPER_DIR%/Contents/Developer}" .app)-${{ hashFiles('ios/project.yml', 'ios/Config/**', '!ios/Config/*-Release.xcconfig', 'ios/Package.swift', 'ios/Dependencies/Package.resolved') }}-" >> "$GITHUB_OUTPUT"
+          echo "legacy=dd-v1-$ImageVersion-$(basename "${DEVELOPER_DIR%/Contents/Developer}" .app)-${{ hashFiles('ios/project.yml', 'ios/Config/**', 'ios/Package.swift', 'ios/Dependencies/Package.resolved') }}-" >> "$GITHUB_OUTPUT"
       - if: steps.scope.outputs.app != 'false'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -121,7 +125,9 @@ jobs:
             ${{ runner.temp }}/today-ci/dd
             ~/Library/Caches/org.swift.swiftpm
           key: ${{ steps.dd.outputs.prefix }}${{ github.sha }}
-          restore-keys: ${{ steps.dd.outputs.prefix }}
+          restore-keys: |
+            ${{ steps.dd.outputs.prefix }}
+            ${{ steps.dd.outputs.legacy }}
       - if: steps.scope.outputs.app != 'false'
         run: python3 scripts/ci/job.py --build
       - if: github.event_name == 'push'
