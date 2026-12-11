@@ -6,13 +6,18 @@
   import TodayPlatform
   import TodayShared
 
+  extension OneEvent {
+    package var blocksTime: Bool { !isAllDay && busy != false && durationMinutes > 0 }
+  }
+
   /// One thing on the Calendar tab, whatever it came from: a system event (Apple Calendar, Google, …), an event
   /// Today created itself, or a task planned for a time. The views draw these; they never care where they came from.
   package struct CalEntry: Identifiable {
     package init(
       id: String, source: Source, title: String, location: String = "", start: Date, end: Date,
       isAllDay: Bool, color: Color, calendarTitle: String = "", repeats: Bool = false,
-      isBackground: Bool = false, isBirthday: Bool = false, isHoliday: Bool = false
+      isBackground: Bool = false, isBirthday: Bool = false, isHoliday: Bool = false,
+      isFree: Bool = false
     ) {
       self.id = id
       self.source = source
@@ -27,6 +32,7 @@
       self.isBackground = isBackground
       self.isBirthday = isBirthday
       self.isHoliday = isHoliday
+      self.isFree = isFree
     }
 
     package enum Source {
@@ -52,6 +58,17 @@
     package var isBackground = false
     package var isBirthday = false
     package var isHoliday = false
+    private let isFree: Bool
+
+    /// A deadline, a ring and an event marked free stay visible without reserving a slot.
+    package var blocksTime: Bool {
+      guard !isAllDay, !isBackground, end > start else { return false }
+      switch source {
+      case .system: return !isFree
+      case .local(let event): return event.blocksTime
+      case .task, .alarm: return false
+      }
+    }
 
     package var isTask: Bool { if case .task = source { true } else { false } }
     package var isAlarm: Bool { if case .alarm = source { true } else { false } }
@@ -135,7 +152,7 @@
             start: x.start, end: end, isAllDay: x.isAllDay, color: x.color,
             calendarTitle: x.calendarTitle,
             repeats: x.repeats, isBackground: x.isBackground, isBirthday: x.isBirthday,
-            isHoliday: x.isHoliday))
+            isHoliday: x.isHoliday, isFree: x.isFree))
       }
 
       for t in tasks where !t.isDone {

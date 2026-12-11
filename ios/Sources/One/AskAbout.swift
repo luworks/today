@@ -20,6 +20,9 @@
   extension AskSubject {
     package init(task: OneTask) {
       var details: [String] = []
+      if task.due == nil, let estimate = ReminderEstimate(minutes: task.durationMinutes).selection {
+        details.append("estimated effort \(estimate) min")
+      }
       if task.repeatRule != nil { details.append("repeats") }
       if !task.listName.isEmpty { details.append("list \(task.listName)") }
       if task.flagged { details.append("flagged") }

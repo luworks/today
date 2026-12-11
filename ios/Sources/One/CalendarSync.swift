@@ -29,12 +29,19 @@
     package var isBackground = false
     package var isBirthday = false
     package var isHoliday = false
+    /// Only an explicit Show As Free releases the time. Some calendars omit availability.
+    package let isFree: Bool
+
+    package var blocksTime: Bool {
+      !isAllDay && !isBackground && !isFree && end > start
+    }
 
     package init(
       id: String, eventIdentifier: String, title: String, location: String = "",
       start: Date, end: Date, isAllDay: Bool, calendarID: String = "", calendarTitle: String,
       color: Color, place: TravelPlace? = nil, repeats: Bool = false,
-      isBackground: Bool = false, isBirthday: Bool = false, isHoliday: Bool = false
+      isBackground: Bool = false, isBirthday: Bool = false, isHoliday: Bool = false,
+      isFree: Bool = false
     ) {
       self.id = id
       self.eventIdentifier = eventIdentifier
@@ -51,6 +58,7 @@
       self.isBackground = isBackground
       self.isBirthday = isBirthday
       self.isHoliday = isHoliday
+      self.isFree = isFree
     }
 
     package var durationMinutes: Int { max(1, Int(end.timeIntervalSince(start) / 60)) }
@@ -146,6 +154,8 @@
     package let colorComponents: [Double]
     package let repeats: Bool
     package let canDelete: Bool
+    package var isFree = false
+    package var isBackground = false
 
     @MainActor var event: ExternalEvent {
       ExternalEvent(
@@ -155,7 +165,7 @@
         color: colorComponents.count >= 3
           ? Color(
             .sRGB, red: colorComponents[0], green: colorComponents[1], blue: colorComponents[2])
-          : .blue, repeats: repeats)
+          : .blue, repeats: repeats, isBackground: isBackground, isFree: isFree)
     }
   }
 
@@ -202,7 +212,11 @@
             start: event.startDate, end: event.endDate, isAllDay: event.isAllDay,
             calendarTitle: event.calendar.title,
             colorComponents: (event.calendar.cgColor.components ?? []).map(Double.init),
-            repeats: repeats, canDelete: event.calendar.allowsContentModifications))
+            repeats: repeats, canDelete: event.calendar.allowsContentModifications,
+            isFree: event.availability == .free,
+            isBackground: YearLoad.isBackgroundCalendar(
+              isSubscription: event.calendar.type == .subscription,
+              isBirthday: event.calendar.type == .birthday, title: event.calendar.title)))
       }
       return result
     }
@@ -223,6 +237,7 @@
     let repeats: Bool
     let isSubscription: Bool
     let isBirthday: Bool
+    let isFree: Bool
 
     @MainActor var event: ExternalEvent {
       ExternalEvent(
@@ -235,7 +250,7 @@
           isSubscription: isSubscription, isBirthday: isBirthday, title: calendarTitle),
         isBirthday: isBirthday,
         isHoliday: YearEventMarks.isHolidayCalendar(
-          isSubscription: isSubscription, title: calendarTitle))
+          isSubscription: isSubscription, title: calendarTitle), isFree: isFree)
     }
   }
 
@@ -270,7 +285,7 @@
           calendarID: e.calendar.calendarIdentifier, calendarTitle: e.calendar.title,
           rgb: colors[e.calendar.calendarIdentifier] ?? [], repeats: e.hasRecurrenceRules,
           isSubscription: e.calendar.type == .subscription,
-          isBirthday: e.calendar.type == .birthday)
+          isBirthday: e.calendar.type == .birthday, isFree: e.availability == .free)
       }
     }
   }
@@ -592,7 +607,8 @@
               title: e.calendar.title),
             isBirthday: e.calendar.type == .birthday,
             isHoliday: YearEventMarks.isHolidayCalendar(
-              isSubscription: e.calendar.type == .subscription, title: e.calendar.title))
+              isSubscription: e.calendar.type == .subscription, title: e.calendar.title),
+            isFree: e.availability == .free)
           let identity = e.calendar.source.map {
             FocusIdentity(
               provider: "apple.calendar", account: $0.sourceIdentifier,

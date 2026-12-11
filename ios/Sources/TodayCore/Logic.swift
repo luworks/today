@@ -355,7 +355,7 @@ public enum DaySchedule {
 
 extension DaySchedule {
   /// Free time between items in waking hours (08:00, or now on today, until 21:00), at least `minimum` minutes.
-  /// `busy` should already include the suggested slots, so a suggestion uses up its part of a gap.
+  /// Only occupied spans split openings. Point deadlines and alarm rings take no time.
   public static func freeGaps(
     busy: [DateInterval], day: Date, now: Date, minimum: Int = 30,
     calendar: Calendar = .current
@@ -367,13 +367,19 @@ extension DaySchedule {
     else { return [] }
     var cursor = calendar.isDate(day, inSameDayAs: now) ? max(now, open) : open
     var gaps: [DateInterval] = []
-    for block in busy.sorted(by: { $0.start < $1.start }) where block.end > cursor {
+    for block in busy.sorted(by: { $0.start < $1.start })
+    where block.end > cursor && block.duration > 0 {
       if block.start >= close { break }
       if block.start > cursor { gaps.append(DateInterval(start: cursor, end: block.start)) }
       cursor = max(cursor, block.end)
     }
     if cursor < close { gaps.append(DateInterval(start: cursor, end: close)) }
-    return gaps.filter { $0.duration >= TimeInterval(minimum * 60) }
+    return gaps.compactMap { gap in
+      guard let start = GapFit.start(of: gap, now: now, calendar: calendar),
+        gap.end.timeIntervalSince(start) >= Double(minimum) * 60
+      else { return nil }
+      return DateInterval(start: start, end: gap.end)
+    }
   }
 
   /// "1 h 30 min", "45 min", "2 h".

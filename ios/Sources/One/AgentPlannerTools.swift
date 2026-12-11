@@ -159,11 +159,19 @@
   package final class AgentPlannerTools: AgentToolbox {
     package var history: AgentHistory
     package var book: AgentProposalBook
-    package var turn = AgentTurn(text: "", chinese: false, runID: "")
+    package var turn = AgentTurn(text: "", chinese: false, runID: "") {
+      didSet {
+        guard oldValue.runID != turn.runID else { return }
+        eveningAnswerID = turn.words == .user ? eveningTargetID : nil
+        eveningTargetID = nil
+      }
+    }
     package private(set) var cards: [String: AgentCard] = [:]
     package weak var sink: (any AgentCardSink)?
 
+    // An evening clarification belongs to one item and only the immediately following user turn.
     private var eveningTargetID: String?
+    private var eveningAnswerID: String?
     private var cachedTurnRunID: String?
     private var cachedLists: [OneList]?
     private var cachedAlarms: [OneAlarm]?
@@ -734,15 +742,25 @@
       }
     }
 
+    /// Calendar availability is independent of which rows are in focus today.
+    private func busyIntervals(in day: DateInterval, excluding target: String? = nil)
+      -> [DateInterval]?
+    {
+      guard calendar.isReady else { return nil }
+      return entries(
+        in: day, includeDone: false, includeEvents: true, includeTasks: false, includeAlarms: false
+      ).compactMap { entry in
+        guard entry.blocksTime else { return nil }
+        if let target, id(for: entry) == target { return nil }
+        return DateInterval(start: entry.start, end: entry.end)
+      }
+    }
+
     package func suggestCaptureTime(_ capture: Capture) -> Capture {
       guard let window = capture.timeWindow, capture.hour == nil,
-        let day = cal.dateInterval(of: .day, for: capture.day)
+        let day = cal.dateInterval(of: .day, for: capture.day),
+        let busy = busyIntervals(in: day)
       else { return capture }
-      let busy = entries(
-        in: day, includeDone: false, includeEvents: true, includeTasks: false, includeAlarms: false
-      ).filter {
-        !$0.isAllDay && !$0.isBackground && $0.end > $0.start
-      }.map { DateInterval(start: $0.start, end: $0.end) }
       let minutes = capture.kind == .event ? capture.durationMinutes ?? actions.newEventMinutes : 1
       var usual: Date?
       if capture.policyKind == .reminder {
@@ -768,17 +786,15 @@
     }
 
     private func freeTime(_ a: JSONValue) -> AgentToolOutcome {
-      guard let day = moment(a["day"]?.string)?.date else {
+      guard let day = moment(a["day"]?.string)?.date,
+        let interval = cal.dateInterval(of: .day, for: day)
+      else {
         return .error("unreadable_date", "Couldn't read that day. Ask the user which day.")
       }
-      let start = cal.startOfDay(for: day)
-      let interval = DateInterval(start: start, duration: 86_400)
-      let busy = entries(
-        in: interval, includeDone: false, includeEvents: true, includeTasks: false,
-        includeAlarms: false
-      ).filter {
-        !$0.isAllDay && !$0.isBackground
-      }.map { DateInterval(start: $0.start, end: max($0.end, $0.start)) }
+      guard let busy = busyIntervals(in: interval) else {
+        return .error("not_available", "Calendar is still loading. Try again shortly.")
+      }
+      let start = interval.start
       let minimum = max(5, a["min_minutes"]?.int ?? 30)
       let gaps = DaySchedule.freeGaps(
         busy: busy, day: start, now: now, minimum: minimum, calendar: cal)
@@ -924,6 +940,9 @@
         }
       }
       if kind == "alarm" || item["ring"]?.bool == true { c.ringsAsAlarm = true }
+      if c.timeWindow != nil, c.hour == nil, !calendar.isReady {
+        return .failure(.error("not_available", "Calendar is still loading. Try again shortly."))
+      }
       c = suggestCaptureTime(c)
       if c.timeWindow != nil, c.hour == nil {
         return .failure(
@@ -1281,8 +1300,10 @@
     private func edit(_ a: JSONValue) -> AgentToolOutcome {
       let shortID = a["id"]?.string ?? ""
       var fields = a
+      let originalTurn = turn
+      defer { turn = originalTurn }
       let answer = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
-      if eveningTargetID == shortID,
+      if eveningAnswerID == shortID,
         answer.range(of: #"^([1-9]|1[01])(?:[:：][0-5][0-9])?$"#, options: .regularExpression) != nil
       {
         let parts = answer.replacingOccurrences(of: "：", with: ":").split(separator: ":")
@@ -1290,16 +1311,18 @@
           object["when_text"] = .string(
             String(format: "%02d:%02d", hour + 12, parts.count > 1 ? Int(parts[1]) ?? 0 : 0))
           fields = .object(object)
+          eveningAnswerID = nil
           turn.askedForAction = true
           turn.text = "move this item to " + answer + " pm"
         }
       }
       var preResolved: Resolved?
       var preSnapshot: CalendarMoveSnapshot?
-      if let words = a["when_text"]?.string,
+      // A clock time supplied in a follow-up wins even if the tool repeats the old window.
+      if let words = fields["when_text"]?.string,
         ["evening", "tonight", "晚上", "改到晚上"].contains(words.lowercased())
       {
-        eveningTargetID = shortID
+        eveningTargetID = nil
         let start: Date?
         let duration: TimeInterval
         let target = resolve(shortID)
@@ -1329,19 +1352,17 @@
         guard let start, let interval = cal.dateInterval(of: .day, for: start),
           let evening = cal.date(bySettingHour: 18, minute: 0, second: 0, of: start)
         else { return .error("missing_day", "Ask which day to use.") }
-        let busy = entries(
-          in: interval, includeDone: false, includeEvents: true, includeTasks: false,
-          includeAlarms: false
-        ).filter {
-          self.id(for: $0) != shortID && !$0.isBackground
-        }.map { DateInterval(start: $0.start, end: max($0.start, $0.end)) }
+        guard let busy = busyIntervals(in: interval, excluding: shortID) else {
+          return .error("not_available", "Calendar is still loading. Try again shortly.")
+        }
+        if turn.words == .user, turn.askedForAction, AgentRouting.userAskedToMove(turn.text) {
+          eveningTargetID = shortID
+        }
         let gaps = DaySchedule.freeGaps(
           busy: busy, day: start, now: now, minimum: 1, calendar: cal)
         guard
-          let slot = gaps.map({ max($0.start, evening) }).first(where: { candidate in
-            gaps.contains {
-              $0.start <= candidate && $0.end >= candidate.addingTimeInterval(max(60, duration))
-            }
+          let gap = gaps.first(where: {
+            max($0.start, evening).addingTimeInterval(max(60, duration)) <= $0.end
           })
         else {
           return .error(
@@ -1349,6 +1370,7 @@
             "No full-duration evening slot is available on this date. Ask whether to use another day; do not move another item."
           )
         }
+        let slot = max(gap.start, evening)
         let f = Self.eveningSlotFormatter
         if f.timeZone != cal.timeZone { f.timeZone = cal.timeZone }
         if case .object(var object) = fields {

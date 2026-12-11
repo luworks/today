@@ -121,6 +121,7 @@
     @State private var pullWelcomes = 0
     @State private var showsSearch = false
     @State private var newItem: NewItem?
+    @State private var timePreview: FindTimeRequest?
     @State private var showsSettings = false
     @State private var showsActivity = false
     /// The left drawer (conversation history). See `Drawer.swift` for how the drag works.
@@ -504,6 +505,10 @@
       ) { _ in
         keyboardUp = false
       }
+      .sheet(item: $timePreview) { request in
+        FindTimeSheet(request: request, session: session)
+      }
+      .environment(\.findTime, { findTime(for: $0) })
       .sheet(isPresented: $showsSearch) {
         SearchView(calendar: session.calendar, defaults: session.defaults) { destination in
           PlannerEditor(destination: destination, toast: toast, composition: composition)
@@ -666,7 +671,8 @@
             if PerformanceTrace.enabled, PerformanceTrace.shared.launchComplete {
               // Covered roots cannot prove the visible page resumed. Keep those samples absent.
               if !askOverlay.isVisible, !showsSettings, !showsActivity, !showsSearch,
-                newItem == nil, !showsClock, !drawer.isOpen, remindersPath.isEmpty
+                newItem == nil, timePreview == nil, !showsClock, !drawer.isOpen,
+                remindersPath.isEmpty
               {
                 PerformanceTrace.shared.begin("resume_to_content_layout", destination: traceRoute)
               } else {
@@ -734,7 +740,8 @@
       prepareNewAsk()
       // The first keyboard of the process is slow to load; load it now so the first Chat tap is
       // as quick as later ones.
-      if !askOverlay.isVisible, editor == nil, newItem == nil, !showsSearch, !showsSettings,
+      if !askOverlay.isVisible, editor == nil, newItem == nil, timePreview == nil, !showsSearch,
+        !showsSettings,
         !showsActivity, !showsClock
       {
         KeyboardWarmup.run()
@@ -884,6 +891,7 @@
       showsSearch = false
       showsClock = false
       tidying = nil
+      timePreview = nil
       newItem = nil
       drawer.set(open: false, animated: false)
     }
@@ -943,7 +951,13 @@
       newItem = item
     }
 
-    /// + is the same menu everywhere: a reminder, an event or an alarm, then Timer in Clock.
+    private func findTime(for task: OneTask?) {
+      let days = lens == .month || lens == .year ? 30 : (lens == .week ? 7 : 1)
+      let day = task == nil && lens != .lists ? todayDay : presentation.now
+      timePreview = FindTimeRequest(day: day, days: days, selected: task?.persistentModelID)
+    }
+
+    /// Keep the direct creation paths ahead of the optional planning tools.
     private func plusButton<PlusLabel: View>(@ViewBuilder label: () -> PlusLabel) -> some View {
       Menu {
         Button {
@@ -967,13 +981,18 @@
         } label: {
           Label("Timer", systemImage: "timer")
         }
+        Button {
+          findTime(for: nil)
+        } label: {
+          Label("Find Time", systemImage: "calendar.badge.clock")
+        }
       } label: {
         label()
       }
       .tint(.primary)
       .accessibilityIdentifier("New")
       .accessibilityLabel("Add")
-      .accessibilityHint("Choose a reminder, event or alarm, or open Timer.")
+      .accessibilityHint("Add a reminder, event or alarm, open Timer, or find time.")
     }
 
   }

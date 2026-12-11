@@ -4,16 +4,16 @@
 
 ## Goal
 
-A minimal, AI-native planner for iPhone that puts calendar, reminders and alarms in one app, so people need fewer apps.
+Help people with many lists, fixed commitments and agent work decide what fits before a deadline. Read the [product philosophy](../PRODUCT_PHILOSOPHY.md) and [current constraints](../CLAUDE.md) alongside this rubric. Historical rounds below retain the behavior and evidence available when they were written.
 
 - **Data:** local. Apple Calendar and Apple Reminders are the source of truth, read and written live through EventKit. Alarms use AlarmKit. (Status, October 2026: Apple Calendar events are read and written through EventKit, and reminders and lists sync both ways with Apple Reminders through EventKit (`RemindersSync`; Apple wins on conflict). The app keeps a local SwiftData copy. Reminders have one date, the deadline; the separate planned time was retired in October 2026.)
 - **Roadmap (Yuan's words):** first **aggregate** (calendar + reminders + alarms in one place, with a very good Today tab that keeps people focused on now), then **optimize**, then **surpass**. Gestures and screens match Apple Calendar / Reminders as closely as possible before we improve on them.
-- **Information architecture (one page, five lenses; changed 2026-12-04):** Day · Week · Month · Year · ☑ Reminders, picked by a pill row at the top; Clock is a sheet (sidebar, + → Timer, timer row, Next alarm line). No habits. Week is a seven-day time grid, one week per swipe; Month and Year (Year day taps open Month with that date selected and its agenda below; Week headers and selected Month day taps open Day). Alarms lists real alarms (AlarmKit) plus items marked "Ring as alarm", with a kitchen timer on top. The bottom-right button is a **+** that opens the same menu on every page: New alarm / New reminder / New event (built). Top left is a menu button that opens the sidebar: Search, AI chat history, New chat, Settings.
-- **Gestures follow Apple:** tap the circle to complete; swipe left for Delete (with Undo) and Flag, with one shared look for swipe actions in every list; long-press menu (Show Details / Flag / Today / Tomorrow / Delete); system events open in Apple's own event viewer. Events are never moved by drag; only flexible tasks move.
-- **Next phase after aggregation (optimize):** an AI agent turns what the user types into reminders, events and alarms, edits existing items and tidies overdue reminders, always as a preview the user confirms. A rules-only fast lane (`FastLane`) handles the clear cases on the phone; everything else goes to one agent loop on the hosted Luna model with typed tools whose writes are only proposals (`docs/engineering/ai-agent-architecture.md`). Capture, edit and Tidy overdue are built (P4, November 2026).
+- **Navigation.** Day, Week, Month and Year share a date. Reminders opens from the sidebar and Clock opens as a sheet. The + menu preserves direct creation, Timer and Find Time. A pushed list keeps + in the dock.
+- **Direct manipulation.** A user can drag a single occurrence within the day. Keep event duration and the attendee and series safeguards. Never move a meeting in the background.
+- **Planning.** Give each reminder one deadline. An optional estimate helps compare work against openings. Find Time previews different orders without writes. Compare a fragmented day with a day where two reminders compete for one opening.
 - **Style:** Notion / Linear / ChatGPT mobile. Calm, dense, monochrome with one accent, system semantic colors, Dynamic Type.
 - **Coverage:** what people use Apple Calendar, Apple Reminders and Clock for, without their complexity.
-- **AI-native:** one typed or spoken line is the fastest way to do anything. AI prepares, the user decides: every AI change is a preview the user confirms (product principles in `CLAUDE.md`).
+- **Ask.** Clear reversible personal instructions apply with Undo unless Preview First is selected. Questions never write. Attendee and series consequences require confirmation. Keep fast direct controls alongside conversation.
 
 Vocabulary: the product says "reminder"; the code and older claims say "task" (`OneTask`). They are the same thing.
 
