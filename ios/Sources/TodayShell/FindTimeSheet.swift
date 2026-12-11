@@ -218,7 +218,7 @@
           ? "Now fits" : previous.map { "Instead of " + $0 }
         let latest = preview.startBy[slot.index].map { start in
           start > slot.interval.start
-            ? "Start by " + clock(start) + " in this order" : "No spare time in this order"
+            ? "Last start in this order · " + moment(start) : "No spare time in this order"
         }
         let day = days == 1 ? "" : session.ledger.dayLabel(slot.interval.start) + " · "
         return row(

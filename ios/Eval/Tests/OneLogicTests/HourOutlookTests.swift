@@ -163,6 +163,7 @@ final class HourOutlookTests: XCTestCase {
     XCTAssertEqual(plan.pressingStart(at: evening)?.index, 1)
     XCTAssertEqual(plan.startBy[1], at(555))
     XCTAssertEqual(plan.startBy[0], at(570))
+    XCTAssertEqual(plan.startBy[4], at(1485))
     XCTAssertEqual(plan.unplaced.map(\.index), [2])
     XCTAssertEqual(plan.unknown, [3])
     XCTAssertEqual(plan.slots.map(\.index), [1, 0, 4])

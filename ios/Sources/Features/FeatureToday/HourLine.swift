@@ -118,7 +118,7 @@
       } else if let next = plan.pressingStart(at: now), let latest = plan.startBy[next.index] {
         let task = due[next.index]
         let tomorrow = (task.due ?? .distantPast) >= range.end ? " · Due tomorrow" : ""
-        let start = latest == next.interval.start ? "Start at " : "Start by "
+        let start = latest == next.interval.start ? "Start at " : "Last start "
         hint = start + clock(latest) + " · " + task.title + tomorrow
       } else if let issue = plan.unplaced.first(where: { $0.reason == .competingWork })
         ?? plan.unplaced.first
