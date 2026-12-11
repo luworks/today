@@ -70,6 +70,19 @@
     var open: () -> Void
     private let work: (UUID) -> (title: String, open: () -> Void)?
     @State private var actionTicks = 0
+    @Environment(UndoToast.self) private var toast: UndoToast?
+
+    private func toggle(_ timer: RunningTimer) {
+      guard let current = controller.timers.first(where: { $0.id == timer.id }),
+        !controller.ringing.contains(timer.id), current.isPaused == timer.isPaused
+      else { return }
+      if timer.isPaused { controller.resume(timer.id) } else { controller.pause(timer.id) }
+      if controller.timers.contains(where: { $0.id == timer.id && $0.isPaused != timer.isPaused }) {
+        actionTicks += 1
+      } else {
+        toast?.showNotice(controller.message ?? "Couldn’t change the timer.")
+      }
+    }
 
     package init(
       controller: any TimerService, open: @escaping () -> Void,
@@ -86,12 +99,30 @@
       ForEach(split.shown) { timer in
         let ringing = controller.ringing.contains(timer.id)
         let reminder = work(timer.id)
-        Button(action: open) {
-          TimerLine(timer: timer, isRinging: ringing, workTitle: reminder?.title)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
+        HStack(spacing: 4) {
+          Button(action: open) {
+            TimerLine(timer: timer, isRinging: ringing, workTitle: reminder?.title)
+              .frame(minHeight: 44)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .accessibilityHint("Opens the Timer tab")
+          .accessibilityIdentifier("todayTimerRow")
+          if reminder != nil && !ringing {
+            Button {
+              toggle(timer)
+            } label: {
+              Image(systemName: timer.isPaused ? "play.circle.fill" : "pause.circle.fill")
+                .font(.title2)
+                .foregroundStyle(.orange)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(timer.isPaused ? "Resume work timer" : "Pause work timer")
+            .accessibilityIdentifier("today.workTimer.toggle")
+          }
         }
-        .buttonStyle(.plain)
         .listRowSeparator(.hidden)
         .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -100,10 +131,7 @@
             withAnimation(reduceMotion ? nil : .snappy) { controller.cancel(timer.id) }
           }
           if !ringing {
-            RowAction.timerPause(timer.isPaused) {
-              actionTicks += 1
-              if timer.isPaused { controller.resume(timer.id) } else { controller.pause(timer.id) }
-            }
+            RowAction.timerPause(timer.isPaused) { toggle(timer) }
           }
         }
         .contextMenu {
@@ -112,8 +140,7 @@
           }
           if !ringing {
             Button {
-              actionTicks += 1
-              timer.isPaused ? controller.resume(timer.id) : controller.pause(timer.id)
+              toggle(timer)
             } label: {
               Label(
                 timer.isPaused ? "Resume" : "Pause",
@@ -128,9 +155,7 @@
           }
         }
         .sensoryFeedback(InteractionFeedback.settle, trigger: actionTicks)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityHint("Opens the Timer tab")
-        .accessibilityIdentifier("todayTimerRow")
+
       }
       if split.more > 0 {
         Button(action: open) {

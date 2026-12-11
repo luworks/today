@@ -511,7 +511,7 @@
         keyboardUp = false
       }
       .sheet(item: $timePreview) { request in
-        FindTimeSheet(request: request, session: session) { timer, task in
+        FindTimeSheet(request: request, session: session, workTimers: workTimers) { timer, task in
           let running = Set(session.timers.timers.map(\.id))
           workTimers = workTimers.filter { running.contains($0.key) }
           workTimers[timer] = task
