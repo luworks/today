@@ -248,7 +248,7 @@
 
     private struct CalendarSnapshot {
       let request: CalendarRequest
-      /// Already deduplicated against SwiftData mirrored events when the snapshot arrived.
+      /// Keep the source intact. A local mirror may appear or disappear after this read.
       let events: [ExternalEvent]
     }
 
@@ -290,6 +290,13 @@
         calendarSnapshot.request == request
       else { return [] }
       return calendarSnapshot.events
+    }
+
+    /// Keep one range read per source version. Check local identities when consuming it,
+    /// so an insert hides the matching occurrence and a deletion immediately reveals it.
+    private var unmirrored: some Sequence<ExternalEvent> {
+      let mirrors = Set(events.compactMap(\.externalID))
+      return systemEvents.lazy.filter { !mirrors.contains($0.eventIdentifier) }
     }
 
     var body: some View {
@@ -405,9 +412,7 @@
           let values = await calendar.loadEvents(
             in: request.window(now: presentation.now), excluding: [])
           guard !Task.isCancelled else { return }
-          let mirrors = Set(events.compactMap(\.externalID))
-          let deduped = values.filter { !mirrors.contains($0.eventIdentifier) }
-          calendarSnapshot = CalendarSnapshot(request: request, events: deduped)
+          calendarSnapshot = CalendarSnapshot(request: request, events: values)
         } else {
           calendarSnapshot = nil
         }
@@ -466,7 +471,7 @@
         // The whole system calendar, two years either side of today (events Today mirrored are already deduplicated).
         let windowStart = cal.date(byAdding: .year, value: -2, to: now) ?? now
         let windowEnd = cal.date(byAdding: .year, value: 2, to: now) ?? now
-        for s in systemEvents
+        for s in unmirrored
         where s.start < windowEnd && s.end > windowStart
           && SearchMatch.matches(words: words, in: [s.title, s.location, s.calendarTitle])
         {
@@ -525,7 +530,7 @@
             start: next, color: calendar.color(forExternalID: e.externalID) ?? .blue,
             opened: .event(e))
         }
-        for s in systemEvents where s.start >= now && s.start < window.end {
+        for s in unmirrored where s.start >= now && s.start < window.end {
           hits.append(
             EventHit(
               id: "s\(s.id)", title: s.title, calendarName: s.calendarTitle,

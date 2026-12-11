@@ -7,6 +7,14 @@ on:
     branches: [main]
   # Manual only: the simulator-hosted non-UI suites (`full`). CI runs no UI tests.
   workflow_dispatch:
+    inputs:
+      suite:
+        description: Simulator coverage
+        type: choice
+        default: full
+        options:
+          - full
+          - integration
 permissions:
   contents: read
 concurrency:
@@ -165,6 +173,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
   full:
+    name: ${{ inputs.suite == 'integration' && 'integration' || 'full' }}
     if: github.event_name == 'workflow_dispatch'
     runs-on: xcode-27
     timeout-minutes: 60
@@ -173,10 +182,13 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 scripts/ci/job.py --command ./dev bootstrap --tool xcodegen
-      - run: python3 scripts/ci/job.py --command ./dev test unit --timeout 1800
-      - run: python3 scripts/ci/job.py --command ./dev test ios-unit --timeout 1800
+      - if: inputs.suite != 'integration'
+        run: python3 scripts/ci/job.py --command ./dev test unit --timeout 1800
+      - if: inputs.suite != 'integration'
+        run: python3 scripts/ci/job.py --command ./dev test ios-unit --timeout 1800
       - run: python3 scripts/ci/job.py --command ./dev test integration --timeout 1800
-      - run: python3 scripts/ci/job.py --command ./dev test snapshot --timeout 1800
+      - if: inputs.suite != 'integration'
+        run: python3 scripts/ci/job.py --command ./dev test snapshot --timeout 1800
       - if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

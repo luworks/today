@@ -74,7 +74,9 @@ Health, hosted AI or AlarmKit behaviour.
 
 ## Manual full coverage
 
-**Run workflow** (`workflow_dispatch`, no inputs) runs `full`: `./dev test unit`, `ios-unit`, `integration` and `snapshot`, one step each, in one job.
+**Run workflow** defaults to `full`. To investigate failures in the simulator integration suite, select `integration` or use `gh workflow run today.yml --ref <branch> -f suite=integration`. That run is labeled `integration` and executes the complete integration group without waiting for the other suites. PR and main checks are unchanged.
+
+The default `full` run includes `./dev test unit`, `ios-unit`, `integration` and `snapshot`, one step each, in one job.
 Not part of either gate: path-based risk selection, wrapper receipts,
 provenance and secret scans, the main acceptance artifact and the routine full suites. They
 were removed in PR #125.

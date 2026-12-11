@@ -88,6 +88,13 @@ final class ActionPolicyTests: XCTestCase {
     }
   }
 
+  func testClockAnswersNeverAuthorizeAnUnrelatedAction() {
+    for answer in ["8", " 8:30 ", "8 pm", "8：30PM", "8点半", "20:15"] {
+      XCTAssertFalse(ActionPolicy.asksForAction(answer), answer)
+    }
+    XCTAssertTrue(ActionPolicy.asksForAction("Move the review to 8 pm"))
+  }
+
   func testMissingInformationIsAskedNotGuessed() {
     let now = Date(timeIntervalSince1970: 1_800_000_000)
     XCTAssertTrue(ActionPolicy.autoAddReady(Capture(title: "Milk", day: now, hasDay: false)))

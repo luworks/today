@@ -251,3 +251,5 @@ These inputs verify the prototype behavior and do not measure real-world accurac
 ### Hour-by-hour planning
 
 The small inline synthetic examples live in `ios/Eval/Tests/OneLogicTests/`. `HourOutlookTests.swift` covers calls, overlapping intervals, midnight and alternate starts. `CalendarOpeningsTests.swift` covers selected days, adjacent meetings and uninterrupted time. `ReminderBudgetTests.swift` exercises a fixed block across an open list. `ButlerGreetingTests.swift` models ongoing and ended items. `ios/TodayIntegrationTests/AskInteractionTests.swift` keeps the empty composer and unsent draft examples inline. No personal calendars or reminders are required.
+
+Standalone numeric clock replies in `ActionPolicyTests.swift` are inline. The mounted Search regression reuses its synthetic calendar occurrence after the local mirror is removed. The upgrade test compares each complete identifier with sorted JSON keys using the existing `old.store` fixture.
