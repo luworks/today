@@ -46,7 +46,8 @@ final class HourOutlookTests: XCTestCase {
     let tasks = [work(15, due: 20), work(30, due: 90), work(15, due: 90), work(25, due: 90)]
     let trial = TimeTrial(
       reminders: tasks, gaps: [span(0, 20), span(35, 90)], range: span(0, 100),
-      now: at(0), calendar: calendar, selected: nil, first: nil, delay: 45)
+      now: at(0), calendar: calendar, selected: nil, first: nil,
+      pause: WorkPause(opening: span(0, 20), minutes: 45))
     XCTAssertEqual(trial.resume, at(45))
     XCTAssertEqual(trial.displaced, [0])
     XCTAssertEqual(trial.delayed, [1: at(35), 2: at(65)])
@@ -61,7 +62,7 @@ final class HourOutlookTests: XCTestCase {
     func trial(first: Int?) -> TimeTrial {
       TimeTrial(
         reminders: tasks, gaps: [span(0, 60)], range: span(0, 90),
-        now: at(0), calendar: calendar, selected: nil, first: first, delay: 0)
+        now: at(0), calendar: calendar, selected: nil, first: first, pause: nil)
     }
     XCTAssertEqual(trial(first: 1).displaced, [0])
     XCTAssertEqual(trial(first: 1).gained, [1])
@@ -74,9 +75,79 @@ final class HourOutlookTests: XCTestCase {
   func testDelayStartsFromFirstOpeningAndDoesNotPushTomorrowBackTwice() {
     let trial = TimeTrial(
       reminders: [work(30, due: 1500)], gaps: [span(10, 40), span(1440, 1500)],
-      range: span(0, 1510), now: at(0), calendar: calendar, selected: nil, first: nil, delay: 30)
+      range: span(0, 1510), now: at(0), calendar: calendar, selected: nil, first: nil,
+      pause: WorkPause(opening: span(10, 40), minutes: 30))
     XCTAssertEqual(trial.resume, at(40))
     XCTAssertEqual(trial.delayed, [0: at(10)])
     XCTAssertEqual(trial.plan.slots.first?.interval, span(1440, 1470))
+  }
+
+  func testPauseDoesNotRestartOnEveryClockOrCalendarRefresh() throws {
+    let pause = try XCTUnwrap(WorkPause(opening: span(0, 90), minutes: 30))
+    func refreshed(_ now: Int, opening: Int) -> TimeTrial {
+      TimeTrial(
+        reminders: [work(30, due: 90)], gaps: [span(opening, 90)], range: span(0, 120),
+        now: at(now), calendar: calendar, selected: nil, first: nil, pause: pause)
+    }
+    XCTAssertEqual(refreshed(10, opening: 10).plan.slots.first?.interval, span(30, 60))
+    let overrun = refreshed(12, opening: 43)
+    XCTAssertEqual(overrun.resume, at(30))
+    XCTAssertEqual(overrun.nextOpening, span(43, 90))
+    XCTAssertEqual(overrun.plan.slots.first?.interval, span(43, 73))
+    XCTAssertNil(refreshed(31, opening: 31).resume)
+    XCTAssertEqual(refreshed(31, opening: 31).plan.slots.first?.interval, span(31, 61))
+  }
+
+  func testLeavingTodayFreeExposesAnEarlyPromiseButNotAnExistingShortfall() throws {
+    let pause = try XCTUnwrap(WorkPause(through: at(0), calendar: calendar))
+    let tasks = [
+      work(60, due: 1440), work(30, due: 1500), work(120, due: 1440), work(25, due: 1440),
+    ]
+    let trial = TimeTrial(
+      reminders: tasks, gaps: [span(0, 60), span(1410, 1440)], range: span(0, 1501),
+      now: at(0), calendar: calendar, selected: nil, first: nil, pause: pause)
+    XCTAssertEqual(trial.displaced, [0])
+    XCTAssertEqual(trial.previousStarts[0], at(0))
+    XCTAssertEqual(trial.plan.unknown, [3])
+    XCTAssertEqual(trial.plan.slots.map(\.index), [1])
+    XCTAssertEqual(trial.plan.unplaced.map(\.index), [2, 0])
+  }
+
+  func testTryingAPriorityBeforePausingDoesNotBlameThePauseForThatChoice() {
+    let trial = TimeTrial(
+      reminders: [work(45, due: 50), work(30, due: 55)], gaps: [span(0, 60)],
+      range: span(0, 90), now: at(0), calendar: calendar, selected: nil, first: 1,
+      pause: WorkPause(opening: span(0, 60), minutes: 15))
+    XCTAssertEqual(trial.plan.slots.map(\.index), [1])
+    XCTAssertTrue(trial.displaced.isEmpty)
+    XCTAssertTrue(trial.gained.isEmpty)
+    XCTAssertEqual(trial.delayed[1], at(0))
+  }
+
+  func testLeavingTheDayFreeUsesMidnightRatherThanTwentyFourHours() throws {
+    var local = Calendar(identifier: .gregorian)
+    local.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+    for (month, day, hours) in [(3, 8, 23), (11, 1, 25)] {
+      let start = try XCTUnwrap(
+        local.date(from: DateComponents(year: 2026, month: month, day: day)))
+      let pause = try XCTUnwrap(WorkPause(through: start, calendar: local))
+      XCTAssertEqual(pause.until.timeIntervalSince(start), Double(hours * 3600))
+      XCTAssertNil(pause.active(at: pause.until))
+    }
+  }
+
+  func testOnlyExplicitTomorrowDeadlinesTooEarlyForAnEmptyMorningComeForward() throws {
+    let tomorrow = try XCTUnwrap(TomorrowWindow(now: at(0), calendar: calendar))
+    XCTAssertTrue(tomorrow.needsEarlierOpening(work(60, due: 1410)))
+    XCTAssertFalse(tomorrow.needsEarlierOpening(work(30, due: 1410)))
+    XCTAssertFalse(tomorrow.needsEarlierOpening(work(25, due: 1381)))
+    XCTAssertFalse(tomorrow.needsEarlierOpening(work(60, due: 0)))
+    XCTAssertFalse(tomorrow.needsEarlierOpening(work(60, due: 2850)))
+    var item = work(60, due: 1410)
+    item.repeats = true
+    XCTAssertFalse(tomorrow.needsEarlierOpening(item))
+    item.repeats = false
+    item.dueHasTime = false
+    XCTAssertFalse(tomorrow.needsEarlierOpening(item))
   }
 }

@@ -53,7 +53,11 @@
         .accessibilityLabel(
           "\(hour.minutes == 0 ? "Less than one" : String(hour.minutes)) minutes. \(detail.title). \(detail.hint)"
         )
-        .accessibilityHint("Find time and try a different start without changing deadlines.")
+        .accessibilityHint(
+          items.earlyTomorrow.isEmpty
+            ? "Find time and try a different start without changing deadlines."
+            : "An estimate needs time before tomorrow’s 8 AM planning window. Review the next seven days."
+        )
         .accessibilityIdentifier("today.hour")
       }
     }
@@ -90,15 +94,23 @@
         guard case .due(let task) = item, !task.isDone else { return nil }
         return task
       }
-      let due = (items.anytime + timed).filter { $0.repeatRule == nil }
+      let due = (items.anytime + timed + items.earlyTomorrow).filter { $0.repeatRule == nil }
         .sorted { $0.createdAt < $1.createdAt }
       let plan = TimePreview(
         reminders: due.map { $0.timeEstimate(calendar: calendar) }, gaps: items.openings,
-        range: range, now: now, calendar: calendar)
+        range: range, now: now, calendar: calendar, scope: .openList)
       let hint: String
       if let issue = plan.unplaced.first {
         let reason = issue.reason == .competingWork ? "Competes for time" : "No slot left"
-        hint = reason + " · " + due[issue.index].title
+        if let deadline = due[issue.index].due, deadline >= range.end {
+          hint = "Due tomorrow " + clock(deadline) + " · " + due[issue.index].title
+        } else {
+          hint = reason + " · " + due[issue.index].title
+        }
+      } else if let slot = plan.slots.first, let deadline = due[slot.index].due,
+        deadline >= range.end
+      {
+        hint = "Start today · " + due[slot.index].title + " due " + clock(deadline) + " tomorrow"
       } else if let slot = plan.slots.first {
         let starts =
           slot.interval.start.timeIntervalSince(now) < 60 && !hour.isBusy

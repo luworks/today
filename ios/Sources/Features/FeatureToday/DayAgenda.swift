@@ -30,6 +30,7 @@
     /// Opens "Tidy overdue" for these reminders (a preview; nothing changes until Apply). Nil hides the button.
     let openTidy: (@MainActor ([OneTask]) -> Void)?
     let openAlarms: (@MainActor () -> Void)?
+    let lookAhead: (@MainActor () -> Void)?
 
     package init(
       day: Binding<Date>, nowRequest: Binding<Bool> = .constant(false),
@@ -41,7 +42,8 @@
       ledger: Ledger, travel: any TravelTimeProviding, presentation: PlannerPresentation,
       showsUndoToast: Bool = false,
       openTidy: (@MainActor ([OneTask]) -> Void)? = nil,
-      openAlarms: (@MainActor () -> Void)? = nil, workTimers: [UUID: PersistentIdentifier] = [:]
+      openAlarms: (@MainActor () -> Void)? = nil, lookAhead: (@MainActor () -> Void)? = nil,
+      workTimers: [UUID: PersistentIdentifier] = [:]
     ) {
       self.actions = actions
       self.calendar = calendar
@@ -76,6 +78,7 @@
       self.openTimer = openTimer
       self.openTidy = openTidy
       self.openAlarms = openAlarms
+      self.lookAhead = lookAhead
       self.workTimers = workTimers
     }
 
@@ -445,7 +448,7 @@
         {
           HourLine(items: items, now: now, calendar: cal, connected: calendar.isOn) {
             ledger.activity.record(ActivityEvents.screenOpen("today.hour"))
-            findTime(nil)
+            if let lookAhead, !items.earlyTomorrow.isEmpty { lookAhead() } else { findTime(nil) }
           }
         }
         if isToday {
@@ -1136,8 +1139,19 @@
           && (!isToday || !plannerIsOverdue($0, now: now, calendar: cal))
       }
       var anytime: [OneTask] = []
+      var earlyTomorrow: [OneTask] = []
+      let tomorrow =
+        isToday && showsFreeTime && calendar.isReady && (!calendar.isOn || calendar.hasAccess)
+        ? TomorrowWindow(now: now, calendar: cal) : nil
       for task in open {
-        guard let due = task.due, cal.isDate(due, inSameDayAs: day) else { continue }
+        guard let due = task.due else { continue }
+        if let tomorrow, due >= tomorrow.day.start, due < tomorrow.day.end,
+          tomorrow.needsEarlierOpening(task.timeEstimate(calendar: cal)),
+          !isHidden(target(task), settlesToday: settlesToday, settledIDs: settledIDs)
+        {
+          earlyTomorrow.append(task)
+        }
+        guard cal.isDate(due, inSameDayAs: day) else { continue }
         if plannerDueHasTime(task, calendar: presentation.calendar) {
           timeline.append(.due(task))
         } else {
@@ -1174,7 +1188,7 @@
         }.sorted { $0.start < $1.start },
         anytime: anytime.filter {
           !isHidden(target($0), settlesToday: settlesToday, settledIDs: settledIDs)
-        }, openings: openings, busy: busy)
+        }, openings: openings, busy: busy, earlyTomorrow: earlyTomorrow)
     }
 
     /// Deleting a reminder never asks: the Undo toast is the safety net.
@@ -1754,6 +1768,7 @@
     var anytime: [OneTask]
     var openings: [DateInterval] = []
     var busy: [DateInterval] = []
+    var earlyTomorrow: [OneTask] = []
   }
 
   struct DayPlan {
