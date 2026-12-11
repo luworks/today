@@ -30,6 +30,16 @@ package struct TimePreview {
   /// Latest starts in this order, within these openings. No new reservation is made.
   package let startBy: [Int: Date]
 
+  /// An impossible estimate should not obscure a start that could still save other work.
+  /// If a different order could change the choice, let the person resolve it first.
+  package func pressingStart(at now: Date) -> Slot? {
+    guard let slot = slots.first, let latest = startBy[slot.index],
+      latest >= now, latest.timeIntervalSince(now) <= 3600,
+      !unplaced.contains(where: { $0.reason == .competingWork })
+    else { return nil }
+    return slot
+  }
+
   private struct Work {
     let index: Int
     let deadline: Date

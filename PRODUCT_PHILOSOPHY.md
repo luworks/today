@@ -16,6 +16,8 @@ At 9:10 I have until 10. At 9:12 a call comes in. It is a small interruption onl
 
 **Tomorrow can need time today.** A one-hour review due at 8:30 tomorrow cannot wait for an 8:00 start. Surface that conflict while I can act. When I try a break, hold its end still as the clock moves. Show me which promise the break would displace and let me get the original plan back in one tap.
 
+**Show the choice that is still open.** At six, a chapter that needs two hours cannot fit before dinner. Starting the address check by 6:15 still leaves an hour to review tomorrow’s handoff. Put the last useful start in view. Keep the chapter visible for a different decision. If the two tasks genuinely compete, name the conflict and let me choose.
+
 **Silence is a successful outcome.** If the hour is mine, I can leave it empty. A decision to rest needs no task, no explanation and no follow-up notification.
 
 ## Whom we build for

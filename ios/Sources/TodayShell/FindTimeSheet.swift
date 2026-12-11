@@ -210,6 +210,24 @@
         selected: choice,
         first: reminders.firstIndex { $0.persistentModelID == first }, pause: pause)
       let preview = trial.plan
+      let suggestion = { (slot: TimePreview.Slot) in
+        let span = clock(slot.interval.start) + "–" + clock(slot.interval.end)
+        let previous = trial.delayed[slot.index].map { moment($0) }
+        let change =
+          trial.gained.contains(slot.index)
+          ? "Now fits" : previous.map { "Instead of " + $0 }
+        let latest = preview.startBy[slot.index].map { start in
+          start > slot.interval.start
+            ? "Start by " + clock(start) + " in this order" : "No spare time in this order"
+        }
+        let day = days == 1 ? "" : session.ledger.dayLabel(slot.interval.start) + " · "
+        return row(
+          reminders[slot.index], detail: day + span,
+          change: change ?? latest,
+          paused: work.paused[reminders[slot.index].persistentModelID],
+          nearNow: work.occupied == nil && slot.interval.start.timeIntervalSince(now) < 60
+            && !busy.contains { $0.start < slot.interval.start && $0.end > now })
+      }
       if currentDay, let occupied = work.occupied {
         if let conflict = work.conflict(in: busy) {
           Label(
@@ -296,6 +314,10 @@
         }
       }
       let other = preview.unplaced.filter { !trial.displaced.contains($0.index) }
+      let pressing = lost.isEmpty && !other.isEmpty ? preview.pressingStart(at: now) : nil
+      if let pressing {
+        Section("Next start") { suggestion(pressing) }
+      }
       if !other.isEmpty {
         Section(
           trial.resume != nil || first != nil ? "Already needed a decision" : "Needs a decision"
@@ -305,25 +327,11 @@
           }
         }
       }
-      if !preview.slots.isEmpty {
-        Section("Suggested times") {
-          ForEach(preview.slots, id: \.index) { slot in
-            let span = clock(slot.interval.start) + "–" + clock(slot.interval.end)
-            let previous = trial.delayed[slot.index].map { moment($0) }
-            let change =
-              trial.gained.contains(slot.index)
-              ? "Now fits" : previous.map { "Instead of " + $0 }
-            let latest = preview.startBy[slot.index].map { start in
-              start > slot.interval.start
-                ? "Start by " + clock(start) + " in this order" : "No spare time in this order"
-            }
-            let day = days == 1 ? "" : session.ledger.dayLabel(slot.interval.start) + " · "
-            row(
-              reminders[slot.index], detail: day + span,
-              change: change ?? latest,
-              paused: work.paused[reminders[slot.index].persistentModelID],
-              nearNow: work.occupied == nil && slot.interval.start.timeIntervalSince(now) < 60
-                && !busy.contains { $0.start < slot.interval.start && $0.end > now })
+      let later = preview.slots.dropFirst(pressing == nil ? 0 : 1)
+      if !later.isEmpty {
+        Section(pressing == nil ? "Suggested times" : "Later suggestions") {
+          ForEach(later, id: \.index) { slot in
+            suggestion(slot)
           }
         }
       }
