@@ -69,7 +69,7 @@ public enum GapFit {
             r.dueHasTime
             ? due
             : calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: due)) ?? due
-          if start.addingTimeInterval(TimeInterval((r.statedMinutes ?? 0) * 60)) > deadline
+          if start.addingTimeInterval(Double(r.statedMinutes ?? 0) * 60) > deadline
             || start >= deadline
           {
             continue
@@ -142,11 +142,17 @@ public enum GapFit {
       return calendar.isDate(d, inSameDayAs: now)
     }
     guard !due.isEmpty else { return nil }
-    let open = gaps.filter { $0.end > now }.sorted { $0.start < $1.start }
+    guard let end = calendar.dateInterval(of: .day, for: now)?.end else { return nil }
+    let open = gaps.compactMap { gap -> DateInterval? in
+      guard let start = start(of: gap, now: now, calendar: calendar), start < end else {
+        return nil
+      }
+      return DateInterval(start: start, end: min(end, gap.end))
+    }.sorted { $0.start < $1.start }
     if let index = due.first(where: { reminders[$0].statedMinutes != nil }),
       let need = reminders[index].statedMinutes
     {
-      if let opening = open.first(where: { $0.duration >= TimeInterval(need * 60) }) {
+      if let opening = open.first(where: { $0.duration >= Double(need) * 60 }) {
         return Conclusion(kind: .fits(index: index, minutes: need), opening: opening)
       }
       return Conclusion(kind: .tooLong(index: index, minutes: need), opening: nil)

@@ -24,6 +24,7 @@
 
     @State private var title: String
     @State private var note: String
+    @State private var estimate: ReminderEstimate
     @State private var hasDue: Bool
     @State private var due: Date
     @State private var reminder: Int?
@@ -62,6 +63,8 @@
       _baselineExternalID = State(initialValue: task?.externalID)
       _title = State(initialValue: task?.title ?? "")
       _note = State(initialValue: task?.note ?? "")
+      _estimate = State(
+        initialValue: ReminderEstimate(minutes: task?.durationMinutes ?? GapFit.unstatedMinutes))
       _hasDue = State(initialValue: task == nil || task?.due != nil)
       _due = State(
         initialValue: task?.due
@@ -179,6 +182,16 @@
           if hasDue {
             DatePicker("Due", selection: $due)
           }
+          Picker(selection: $estimate.selection) {
+            Text("Not set").tag(Int?.none)
+            ForEach(estimate.choices, id: \.self) { minutes in
+              Text(DurationLabel.text(minutes: minutes)).tag(Int?.some(minutes))
+            }
+          } label: {
+            Label("Estimated time", systemImage: "hourglass")
+          }
+          .accessibilityIdentifier("task.estimate")
+          .accessibilityHint("Helps Today find openings without changing the deadline.")
           Picker(selection: $repeatRule) {
             Text("Never").tag(RepeatRule?.none)
             ForEach(RepeatRule.choices(including: repeatRule), id: \.self) {
@@ -494,7 +507,7 @@
       TaskSnapshot(
         title: title.trimmingCharacters(in: .whitespacesAndNewlines), note: note,
         isDone: baseline?.isDone ?? false, doneAt: baseline?.doneAt,
-        durationMinutes: baseline?.durationMinutes ?? 25, due: effectiveDue,
+        durationMinutes: estimate.minutes, due: effectiveDue,
         createdAt: baseline?.createdAt ?? presentation.now, reminderOffsetMinutes: reminder,
         listName: listName, tags: cleanedTags, flagged: flagged, repeatRule: repeatRule?.rawValue,
         checklist: checklist, ringsAsAlarm: effectiveRingsAsAlarm,
@@ -503,10 +516,21 @@
 
     private var workingTask: OneTask? { task ?? savedTask }
 
+    /// Compare raw fields before normalizing imported titles, tags or repeat rules.
+    private func detailsUnchanged(_ original: TaskSnapshot) -> Bool {
+      title == original.title && note == original.note && selectedDate == original.due
+        && reminder == original.reminderOffsetMinutes && listName == original.listName
+        && tagsText == original.tags.joined(separator: ", ") && flagged == original.flagged
+        && repeatRule == original.repeatRule.flatMap(RepeatRule.init(rawValue:))
+        && checklist == original.checklist && ringsAsAlarm == original.ringsAsAlarm
+    }
+
     private var canSave: Bool {
-      !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        && (workingTask == nil || draft != baseline
-          || !newItem.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || pendingSync)
+      guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+      guard let baseline, !pendingSync else { return true }
+      return estimate.minutes != baseline.durationMinutes
+        || !newItem.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        || (!detailsUnchanged(baseline) && draft != baseline)
     }
 
     private func complete(_ task: OneTask) {
@@ -562,6 +586,19 @@
       let creating = workingTask == nil
       let t = workingTask ?? OneTask(title: "")
       let previous = baseline
+      if let previous, !pendingSync, detailsUnchanged(previous) {
+        if previous.durationMinutes != estimate.minutes {
+          t.durationMinutes = estimate.minutes
+          do { try context.save() } catch {
+            t.durationMinutes = previous.durationMinutes
+            saveError = "Couldn’t save the estimate. " + error.localizedDescription
+            return
+          }
+          recordEstimate(t)
+        }
+        dismiss()
+        return
+      }
       var accepted = pendingEditReceipt
       if let previous, !creating,
         RemindersSync.fingerprint(of: draft) != RemindersSync.fingerprint(of: previous)
@@ -576,6 +613,7 @@
       }
       t.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
       t.note = note
+      t.durationMinutes = estimate.minutes
       // A repeating reminder needs a date (Apple Reminders refuses one without): like Apple's app, today.
       t.due = effectiveDue
       t.reminderOffsetMinutes = creating && t.due == nil ? nil : reminder
@@ -609,11 +647,39 @@
         ledger.record(
           .created, task: t, title: t.title,
           after: ledger.timeLabel(t.due, none: ""), context: context)
+      } else if estimate.original != estimate.minutes {
+        recordEstimate(t)
       }
       baseline = Ledger.snapshot(of: t)
       baselineExternalID = t.externalID
       reminders.didPersistEdit(t, accepted: accepted)
       dismiss()
+    }
+
+    private func recordEstimate(_ task: OneTask) {
+      let saved = Ledger.snapshot(of: task)
+      let externalID = task.externalID
+      let before = ReminderEstimate(minutes: estimate.original)
+      let entry = ledger.record(
+        .edited, task: task, title: task.title, before: "Estimate " + before.label,
+        after: "Estimate " + estimate.label, context: context)
+      let message =
+        estimate.selection == nil ? "Estimate cleared" : "Estimate set to " + estimate.label
+      toast?.show(message) { [weak toast, context, ledger, estimate] in
+        guard !task.isDeleted, task.modelContext === context, task.externalID == externalID,
+          let previous = estimate.previousMinutes(saved: saved, current: Ledger.snapshot(of: task))
+        else {
+          toast?.showNotice("This reminder changed. The estimate was left alone.")
+          return
+        }
+        task.durationMinutes = previous
+        do { try context.save() } catch {
+          task.durationMinutes = saved.durationMinutes
+          toast?.showNotice("Couldn’t restore the estimate.")
+          return
+        }
+        ledger.recordUndo(of: entry, task: task, context: context)
+      }
     }
 
     private func restore(_ value: TaskSnapshot, to task: OneTask) {

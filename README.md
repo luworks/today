@@ -4,11 +4,12 @@
 
 **Calendar, reminders and alarms, together in one native iPhone app.** Today brings the things you need to do and the time you have into a single view, with an AI assistant to help you make changes.
 
-[Explore the iOS app](ios/README.md) · [Build from source](#build-from-source) · [Contribute](#contributing) · [Report an issue](https://github.com/luworks/today/issues)
+[Product philosophy](PRODUCT_PHILOSOPHY.md) · [Explore the iOS app](ios/README.md) · [Build from source](#build-from-source) · [Contribute](#contributing) · [Report an issue](https://github.com/luworks/today/issues)
 
 ## A day that makes sense at a glance
 
 - **One timeline.** See events, reminders, alarms and free time together, with overdue items kept visible.
+- **[Find Time](ios/README.md#find-time).** See what fits before your deadlines. Try another order or estimate across one, seven or thirty days without moving a single reminder.
 - **Familiar Apple data.** Connect to Apple Calendar and Reminders; their stores remain the source of truth. Alarms use AlarmKit.
 - **Ask in your own words.** Create or change plans with AI. Clear requests can be applied directly with Undo; changes with wider consequences wait for confirmation. Preview First is available in Settings.
 - **See what’s next.** Widgets and a Lock Screen Live Activity surface upcoming items. Timers, a world clock and an optional Health summary round out the day.

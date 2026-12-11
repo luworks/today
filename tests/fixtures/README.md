@@ -31,6 +31,10 @@ The four images in [`design-refs/due-quick-add-20261030`](design-refs/due-quick-
 | [`week-alarm-afternoon.json`](week-alarm-afternoon.json) | `CalendarAlarmTests.testWeekLateAlarmOpensItsEditorWithoutOtherEntries`. Minimal issue #53 reproduction: one Take medicine alarm at 13:00, no events/reminders/chats; clock pinned to 09:00 and alarms on. Distinguishes late-grid touch delivery from event density or task gestures. |
 | [`repeating-reminder-daily-home.json`](repeating-reminder-daily-home.json) | `RepeatingReminderTests.setUp()` for `testCompletingARepeatingReminderMovesItToItsNextDay` and `testUndoBringsBackTheSameRowAtTheSameTime`. Replaces its temporary JSON generator: Home list (color 1), daily `Clean the drain filter`, due today at 07:00. Clock pinned to 09:41. |
 
+## Find Time inputs
+
+[TimePreviewTests](../../ios/Eval/Tests/OneLogicTests/TimePreviewTests.swift) uses inline March 2026 Los Angeles instants across spring DST, competing tasks, unknown effort and short or fragmented gaps. [ReminderEstimateTests](../../ios/Eval/Tests/OneLogicTests/ReminderEstimateTests.swift) keeps synthetic estimate and Undo snapshots inline. [AgentPlannerToolsTests](../../ios/TodayIntegrationTests/AgentPlannerToolsTests.swift) uses its in-memory fixture for free/busy, calendar readiness and explicit follow-up questions. None of these fixtures requires a personal calendar.
+
 ## Dates, defaults and isolation
 
 Dates are relative: `day: 0` means the local start of the day the fixture loads,

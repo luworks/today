@@ -13,6 +13,9 @@
     struct Row: Identifiable {
       let task: OneTask
       let detail: String
+      let start: Date
+      let snapshot: TaskSnapshot
+      let externalID: String?
       var id: PersistentIdentifier { task.persistentModelID }
     }
 
@@ -20,7 +23,7 @@
     let subtitle: String
     let rows: [Row]
     let footer: String
-    let place: (OneTask) -> Void
+    let place: (Row) -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -33,11 +36,13 @@
             ForEach(rows) { row in
               Button {
                 dismiss()
-                place(row.task)
+                place(row)
               } label: {
                 VStack(alignment: .leading, spacing: 3) {
                   Text(row.task.title).foregroundStyle(.primary)
                   Text(row.detail).font(.footnote).foregroundStyle(.secondary)
+                  Text("Set due time").font(.footnote.weight(.medium)).foregroundStyle(
+                    Color.accentColor)
                 }
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())

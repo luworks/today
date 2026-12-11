@@ -13,6 +13,73 @@
   @Suite(.serialized)
   struct AgentPlannerToolsTests {
     @Test
+    func freeTimeAndFlexibleCaptureShareTheVisibleCalendarsBusySpans() async throws {
+      let a = try AgentFixture()
+      defer { a.dispose() }
+      let cal = a.runtime.calendar
+      let tomorrow = try #require(cal.date(byAdding: .day, value: 1, to: a.now))
+      let day = try #require(cal.dateInterval(of: .day, for: tomorrow))
+      let six = try #require(cal.date(bySettingHour: 18, minute: 0, second: 0, of: tomorrow))
+      let eight = six.addingTimeInterval(7200)
+      let local = OneEvent(title: "Optional", start: six, durationMinutes: 60)
+      local.busy = false
+      let banner = OneEvent(title: "Anniversary", start: day.start, durationMinutes: 1440)
+      banner.isAllDay = true
+      a.context.insert(local)
+      a.context.insert(banner)
+      let task = a.task("Due", due: six)
+      task.durationMinutes = 90
+      try a.context.save()
+      let calendar = a.services.calendar
+      await calendar.setEnabled(true)
+      calendar.queryEvents = [
+        ExternalEvent(
+          id: "busy", eventIdentifier: "busy", title: "Meeting", start: six, end: eight,
+          isAllDay: false, calendarTitle: "Work", color: .blue),
+        ExternalEvent(
+          id: "free", eventIdentifier: "free", title: "Optional", start: eight,
+          end: eight.addingTimeInterval(3600), isAllDay: false, calendarTitle: "Work",
+          color: .blue, isFree: true),
+        ExternalEvent(
+          id: "feed", eventIdentifier: "feed", title: "Feed", start: eight,
+          end: eight.addingTimeInterval(3600), isAllDay: false, calendarTitle: "Sports",
+          color: .blue, isBackground: true),
+      ]
+      let imported = await calendar.loadEvents(in: day, excluding: [])
+      let entries = CalendarEntries.make(
+        in: day, events: [local, banner], tasks: [task], calendarService: calendar, now: a.now,
+        calendar: cal, systemEvents: imported)
+      #expect(entries.count == 6, "Every item is still visible")
+      #expect(entries.filter(\.blocksTime).map(\.title) == ["Meeting"])
+      #expect(imported.filter(\.blocksTime).map(\.title) == ["Meeting"])
+      let read = await a.call("free_time", ["day": "tomorrow"])
+      #expect(read["free"]?.array?.compactMap { $0["minutes"]?.int } == [600, 60])
+      var capture = Capture(
+        title: "Review", day: day.start, hasDay: true, durationMinutes: 60, kind: .event)
+      capture.timeWindow = .evening
+      #expect(a.tools.suggestCaptureTime(capture).clockTime(calendar: cal) == eight)
+      capture.hour = 19
+      #expect(a.tools.suggestCaptureTime(capture) == capture)
+      #expect(try a.rows().isEmpty)
+      #expect(a.sink.shown.isEmpty)
+    }
+
+    @Test
+    func loadingCalendarProvidesNoFalseOpenings() async throws {
+      let a = try AgentFixture()
+      defer { a.dispose() }
+      await a.services.calendar.setEnabled(true)
+      a.services.calendar.isReady = false
+      let read = await a.call("free_time", ["day": "today"])
+      #expect(read["error"] == "not_available")
+      #expect(read["free"] == nil)
+      var capture = Capture(title: "Review", day: a.now, hasDay: true, kind: .event)
+      capture.timeWindow = .evening
+      #expect(a.tools.suggestCaptureTime(capture).hour == nil)
+      #expect(try a.rows().isEmpty)
+    }
+
+    @Test
     func flexibleCaptureChecksAgendaAndRetainsEditedTimeAcrossReopen() async throws {
       let a = try AgentFixture()
       defer { a.dispose() }
@@ -90,6 +157,51 @@
       let answered = await a.tools.apply(answerID)
       #expect(answered.kind == .applied)
       #expect(event.start == day.addingTimeInterval(20 * 3600))
+    }
+
+    @Test
+    func explicitEveningAnswerWinsWhenTheAgentRepeatsTheWindow() async throws {
+      let a = try AgentFixture()
+      defer { a.dispose() }
+      let event = OneEvent(title: "Planning", start: a.now, durationMinutes: 60)
+      a.context.insert(event)
+      try a.context.save()
+      let found = await a.call("find_items", ["query": "Planning"])
+      let id = try #require(found["items"]?.array?.first?["id"]?.string)
+      let window: JSONValue = ["id": .string(id), "when_text": "evening"]
+
+      a.tools.turn = AgentTurn(
+        text: "Could I move Planning to the evening?", chinese: false, runID: "question")
+      _ = await a.call("propose_edit", window)
+      a.tools.turn = AgentTurn(text: "8", chinese: false, runID: "number")
+      let refused = await a.call("propose_edit", ["id": .string(id), "when_text": "8pm"])
+      #expect(refused["reason"] == "meetingsStayFixed")
+
+      a.tools.turn = AgentTurn(text: "Move Planning to the evening", chinese: false, runID: "move")
+      _ = await a.call("propose_edit", window)
+      a.tools.turn = AgentTurn(text: "8", chinese: false, runID: "answer")
+      let answer = await a.call("propose_edit", window)
+      let cardID = try #require(answer["proposal_id"]?.string)
+      let card = try #require(a.tools.cards[cardID])
+      guard case .change(let change) = card.body else {
+        Issue.record("Expected a move proposal")
+        return
+      }
+      let eight = try #require(
+        a.runtime.calendar.date(bySettingHour: 20, minute: 0, second: 0, of: a.now))
+      #expect(change.operation == .move(eight))
+      #expect(card.tier == .direct)
+      #expect(!a.tools.turn.askedForAction)
+      let repeated = await a.call("propose_edit", ["id": .string(id), "when_text": "8pm"])
+      #expect(repeated["reason"] == "meetingsStayFixed")
+      a.tools.turn = AgentTurn(text: "Move Planning to the evening", chinese: false, runID: "again")
+      _ = await a.call("propose_edit", window)
+      a.tools.turn = AgentTurn(text: "What else is due?", chinese: false, runID: "other")
+      a.tools.turn = AgentTurn(text: "8", chinese: false, runID: "later")
+      let stale = await a.call("propose_edit", ["id": .string(id), "when_text": "8pm"])
+      #expect(stale["reason"] == "meetingsStayFixed")
+      #expect(event.start == a.now)
+      #expect(try a.rows().isEmpty)
     }
 
     @Test

@@ -136,6 +136,7 @@
     @State private var historyDay: Date?
     @State private var historyRevision = 0
     @State private var lastObservedKey: ObserveKey?
+    @Environment(\.findTime) private var findTime
     @State private var freeChoice: FreeTimeChoice?
     @State private var settledOpen = false
     @State private var viewport = TimelineViewport()
@@ -475,8 +476,28 @@
           Text(error).font(.footnote).foregroundStyle(.secondary)
         }
         if !overdue.isEmpty { overdueSection(overdue, calendar: cal) }
-        if isToday, showsFreeTime, let conclusion = deadlineConclusion(items, calendar: cal) {
-          conclusionLine(conclusion, anytime: items.anytime, isPast: isPast)
+        if isToday, showsFreeTime, calendar.isReady, let findTime,
+          let summary = deadlineSummary(items, calendar: cal)
+        {
+          Button {
+            ledger.activity.record(ActivityEvents.screenOpen("today.deadlineLine"))
+            findTime(nil)
+          } label: {
+            HStack {
+              Text(summary).lineLimit(2)
+              Spacer(minLength: 4)
+              Image(systemName: "chevron.right").font(.caption2).accessibilityHidden(true)
+            }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .listRowSeparator(.hidden)
+          .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
+          .accessibilityHint("Preview openings and compare deadlines without changing them.")
+          .accessibilityIdentifier("today.deadlineLine")
         }
         if !items.allDay.isEmpty || !items.externalAllDay.isEmpty {
           Section {
@@ -1106,13 +1127,13 @@
         } else {
           for start in starts {
             timeline.append(.event(e, start))
-            busy.append(DateInterval(start: start, duration: TimeInterval(e.durationMinutes * 60)))
+            if e.blocksTime { busy.append(DateInterval(start: start, duration: e.duration)) }
           }
         }
       }
       for e in external where !e.isAllDay {
         timeline.append(.external(e))
-        busy.append(DateInterval(start: e.start, end: max(e.start, e.end)))
+        if e.blocksTime { busy.append(DateInterval(start: e.start, end: e.end)) }
       }
       let open = tasks.filter {
         !$0.isDone
@@ -1123,7 +1144,6 @@
         guard let due = task.due, cal.isDate(due, inSameDayAs: day) else { continue }
         if plannerDueHasTime(task, calendar: presentation.calendar) {
           timeline.append(.due(task))
-          busy.append(DateInterval(start: due, duration: TimeInterval(task.durationMinutes * 60)))
         } else {
           anytime.append(task)
         }
@@ -1135,12 +1155,11 @@
         timeline.append(.due(task))
       }
       anytime.sort { ($0.flagged ? 0 : 1, $0.createdAt) < ($1.flagged ? 0 : 1, $1.createdAt) }
-      if showsFreeTime {
-        timeline += DaySchedule.freeGaps(
-          busy: busy, day: day, now: now,
-          minimum: Preferences.freeRowMinutes(stored: freeRowMinutes), calendar: cal
-        ).map(TimelineItem.gap)
-      }
+      let openings =
+        showsFreeTime && calendar.isReady
+        ? DaySchedule.freeGaps(busy: busy, day: day, now: now, minimum: 1, calendar: cal) : []
+      let minimum = Double(Preferences.freeRowMinutes(stored: freeRowMinutes)) * 60
+      timeline += openings.filter { $0.duration >= minimum }.map(TimelineItem.gap)
       let rings =
         showsAlarms
         ? CalendarAlarms.occurrences(of: alarms.map(\.spec), on: day, now: now, calendar: cal)
@@ -1159,7 +1178,7 @@
         }.sorted { $0.start < $1.start },
         anytime: anytime.filter {
           !isHidden(target($0), settlesToday: settlesToday, settledIDs: settledIDs)
-        })
+        }, openings: openings)
     }
 
     /// Deleting a reminder never asks: the Undo toast is the safety net.
@@ -1628,13 +1647,6 @@
       }
     }
 
-    private func gapReminder(_ task: OneTask) -> GapFit.Reminder {
-      GapFit.Reminder(
-        minutes: task.durationMinutes, due: task.due,
-        dueHasTime: plannerDueHasTime(task, calendar: presentation.calendar),
-        repeats: task.repeatRule != nil, flagged: task.flagged)
-    }
-
     private func openTasks(calendar cal: Calendar) -> [OneTask] {
       let settlesToday = SettleGate.applies(to: day, now: now, calendar: cal)
       let settledIDs =
@@ -1644,40 +1656,41 @@
       }
     }
 
-    private func deadlineConclusion(_ items: DayItems, calendar cal: Calendar) -> GapFit.Conclusion?
-    {
-      let gaps = items.timeline.compactMap { item -> DateInterval? in
-        if case .gap(let free) = item { return free }
-        return nil
+    private func deadlineSummary(_ items: DayItems, calendar cal: Calendar) -> String? {
+      let timed = items.timeline.compactMap { item -> OneTask? in
+        guard case .due(let task) = item, !task.isDone else { return nil }
+        return task
       }
-      return GapFit.conclusion(
-        reminders: items.anytime.map(gapReminder), gaps: gaps, now: now, calendar: cal)
-    }
-
-    private func conclusionLine(
-      _ conclusion: GapFit.Conclusion, anytime: [OneTask], isPast: Bool
-    ) -> some View {
-      let text = conclusion.text(
-        title: { anytime.indices.contains($0) ? anytime[$0].title : "" },
-        time: {
-          $0.plannerFormatted(date: .omitted, time: .shortened, runtime: presentation.runtime)
-        })
-      return Button {
-        if let opening = conclusion.opening {
-          openFree(opening, from: "today.deadlineLine", isPast: isPast)
+      let due = (items.anytime + timed).filter { $0.repeatRule == nil }
+        .sorted { $0.createdAt < $1.createdAt }
+      let estimates = due.map { $0.timeEstimate(calendar: cal) }
+      guard estimates.contains(where: { !$0.dueHasTime || $0.statedMinutes != nil }),
+        let range = cal.dateInterval(of: .day, for: now)
+      else { return nil }
+      let time = { (date: Date) in
+        date.plannerFormatted(date: .omitted, time: .shortened, runtime: presentation.runtime)
+      }
+      if due.count == 1,
+        let conclusion = GapFit.conclusion(
+          reminders: estimates, gaps: items.openings, now: now, calendar: cal)
+      {
+        return conclusion.text(title: { due[$0].title }, time: time)
+      }
+      let preview = TimePreview(
+        reminders: estimates, gaps: items.openings, range: range, now: now, calendar: cal)
+      if let issue = preview.unplaced.first {
+        let title = due[issue.index].title
+        switch issue.reason {
+        case .elapsed: return "Past due · " + title
+        case .noOpening: return "No opening long enough · " + title
+        case .competingWork: return "Competing deadlines · " + title
         }
-      } label: {
-        Text(text)
-          .font(.footnote)
-          .foregroundStyle(.secondary)
-          .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
-          .contentShape(Rectangle())
       }
-      .buttonStyle(.plain)
-      .allowsHitTesting(conclusion.opening != nil)
-      .listRowSeparator(.hidden)
-      .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
-      .accessibilityIdentifier("today.deadlineLine")
+      if let next = preview.slots.first {
+        return "Could start at " + time(next.interval.start) + " · " + due[next.index].title
+      }
+      return "\(due.count) due today · " + DurationLabel.text(minutes: preview.freeMinutes)
+        + " open on calendar"
     }
 
     private func openFree(_ gap: DateInterval, from source: String, isPast: Bool) {
@@ -1690,20 +1703,24 @@
       let cal = currentCalendar
       let open = openTasks(calendar: cal)
       let result = GapFit.candidates(
-        for: choice.gap, reminders: open.map(gapReminder), now: presentation.now, calendar: cal)
+        for: choice.gap, reminders: open.map { $0.timeEstimate(calendar: cal) },
+        now: presentation.now, calendar: cal)
       let format = { (date: Date) in
         date.plannerFormatted(date: .omitted, time: .shortened, runtime: presentation.runtime)
       }
       let span = format(choice.gap.start) + "–" + format(choice.gap.end)
-      let rows = (result?.candidates ?? []).map { candidate in
+      let rows = (result?.candidates ?? []).compactMap { candidate -> FreeTimeSheet.Row? in
+        guard let result else { return nil }
         let task = open[candidate.index]
         let length =
           candidate.fit == .fits
           ? "Fits · " + DurationLabel.text(minutes: task.durationMinutes) : "Length not set"
         let move =
           ledger.timeLabel(task.due, none: "No date") + " → "
-          + ledger.timeLabel(result?.start, none: "")
-        return FreeTimeSheet.Row(task: task, detail: length + " · " + move)
+          + ledger.timeLabel(result.start, none: "")
+        return FreeTimeSheet.Row(
+          task: task, detail: length + " · " + move, start: result.start,
+          snapshot: Ledger.snapshot(of: task), externalID: task.externalID)
       }
       let tooLong = result?.tooLong ?? 0
       return FreeTimeSheet(
@@ -1716,12 +1733,26 @@
         place: { place($0, in: choice.gap) })
     }
 
-    private func place(_ task: OneTask, in gap: DateInterval) {
+    private func place(_ row: FreeTimeSheet.Row, in gap: DateInterval) {
+      let task = row.task
       let cal = currentCalendar
+      let current = presentation.now
+      let today = cal.isDate(day, inSameDayAs: current)
+      let active = today ? actions.focus.activeSettledIdentities(on: day, calendar: cal) : []
       let open = openTasks(calendar: cal)
-      guard
+      guard !task.isDeleted, task.modelContext === context, task.externalID == row.externalID,
+        Ledger.snapshot(of: task) == row.snapshot, cal.isDate(day, inSameDayAs: gap.start),
+        calendar.isReady,
         let result = GapFit.candidates(
-          for: gap, reminders: open.map(gapReminder), now: presentation.now, calendar: cal),
+          for: gap, reminders: open.map { $0.timeEstimate(calendar: cal) }, now: current,
+          calendar: cal),
+        result.start == row.start,
+        items(
+          on: day, now: current, calendar: cal, isPast: false, isToday: today,
+          settlesToday: today, settledIDs: active
+        ).openings.contains(where: {
+          $0.start <= row.start && $0.end >= gap.end
+        }),
         result.candidates.contains(where: { open[$0.index] === task })
       else {
         toast?.showNotice("This free time changed. Tap it again.")
@@ -1762,6 +1793,7 @@
     var externalAllDay: [ExternalEvent]
     var timeline: [TimelineItem]
     var anytime: [OneTask]
+    var openings: [DateInterval] = []
   }
 
   struct DayPlan {

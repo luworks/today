@@ -51,6 +51,7 @@
 
     @ViewBuilder private var menu: some View {
       AskAIMenuButton(AskSubject(entry: entry))
+      if case .task(let task) = entry.source { FindTimeButton(task: task) }
       Button {
         open(entry)
       } label: {
