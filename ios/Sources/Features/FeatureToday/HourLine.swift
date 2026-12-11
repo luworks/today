@@ -42,9 +42,12 @@
             .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             .frame(maxWidth: .infinity, alignment: .leading)
             if !typeSize.isAccessibilitySize {
-              Image(systemName: "arrow.up.right.circle.fill")
-                .font(.title2).symbolRenderingMode(.hierarchical).foregroundStyle(.tint)
-                .accessibilityHidden(true)
+              Image(
+                systemName: detail.unplaced > 0
+                  ? "exclamationmark.circle" : "arrow.up.right.circle.fill"
+              )
+              .font(.title2).symbolRenderingMode(.hierarchical).foregroundStyle(.tint)
+              .accessibilityHidden(true)
             }
           }
           .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
@@ -55,6 +58,7 @@
         .listRowSeparator(.hidden)
         .accessibilityLabel(
           "\(hour.minutes == 0 ? "Less than one" : String(hour.minutes)) minutes. \(detail.title). \(detail.hint)"
+            + (detail.unplaced > 0 ? ". \(detail.unplaced) without a slot" : "")
         )
         .accessibilityHint(
           items.earlyTomorrow.isEmpty
@@ -81,7 +85,7 @@
     }
 
     private func direction(_ hour: HourOutlook, range: DateInterval) -> (
-      title: String, hint: String
+      title: String, hint: String, unplaced: Int
     ) {
       let title: String
       let boundary = clock(hour.boundary)
@@ -111,7 +115,14 @@
         hint =
           conflict <= now
           ? "Work timer overlaps an event" : "Work timer runs past " + clock(conflict)
-      } else if let issue = plan.unplaced.first {
+      } else if let next = plan.pressingStart(at: now), let latest = plan.startBy[next.index] {
+        let task = due[next.index]
+        let tomorrow = (task.due ?? .distantPast) >= range.end ? " · Due tomorrow" : ""
+        let start = latest == next.interval.start ? "Start at " : "Last start "
+        hint = start + clock(latest) + " · " + task.title + tomorrow
+      } else if let issue = plan.unplaced.first(where: { $0.reason == .competingWork })
+        ?? plan.unplaced.first
+      {
         let reason = issue.reason == .competingWork ? "Competes for time" : "No slot left"
         if let deadline = due[issue.index].due, deadline >= range.end {
           hint = "Due tomorrow " + clock(deadline) + " · " + due[issue.index].title
@@ -126,8 +137,6 @@
         let starts: String
         if slot.interval.start.timeIntervalSince(now) >= 60 || hour.isBusy {
           starts = "Fits at " + clock(slot.interval.start)
-        } else if let latest = plan.startBy[slot.index], latest.timeIntervalSince(now) <= 3600 {
-          starts = latest == slot.interval.start ? "Fits now" : "Start by " + clock(latest)
         } else {
           starts = "Fits now"
         }
@@ -141,7 +150,7 @@
       } else {
         hint = "Find time for your reminders"
       }
-      return (connected ? title : "Local · " + title, hint)
+      return (connected ? title : "Local · " + title, hint, plan.unplaced.count)
     }
   }
 #endif

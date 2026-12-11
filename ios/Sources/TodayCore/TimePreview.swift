@@ -27,8 +27,18 @@ package struct TimePreview {
   package let unplaced: [Shortfall]
   package let unknown: [Int]
   package let freeMinutes: Int
-  /// Latest starts in this order, within these openings. No new reservation is made.
+  /// A second feasible sequence, as late as possible in the same order. It can span openings.
   package let startBy: [Int: Date]
+
+  /// An impossible estimate should not obscure a start that could still save other work.
+  /// If a different order could change the choice, let the person resolve it first.
+  package func pressingStart(at now: Date) -> Slot? {
+    guard let slot = slots.first, let latest = startBy[slot.index],
+      latest >= now, latest.timeIntervalSince(now) <= 3600,
+      !unplaced.contains(where: { $0.reason == .competingWork })
+    else { return nil }
+    return slot
+  }
 
   private struct Work {
     let index: Int
@@ -52,16 +62,7 @@ package struct TimePreview {
       scheduled.append(item)
     }
 
-    /// Work backwards from each boundary so an earlier task cannot spend time its
-    /// successors need. Keep suggestions on whole minutes, even at a sub-minute end.
-    func emit(into slots: inout [Slot], startBy: inout [Int: Date]) {
-      var end = span.end
-      for item in scheduled.reversed() {
-        let limit = min(item.deadline, end)
-        let wholeMinutes = Int(limit.timeIntervalSince(span.start) / 60)
-        end = span.start.addingTimeInterval(Double(wholeMinutes - item.minutes) * 60)
-        startBy[item.index] = end
-      }
+    func emit(into slots: inout [Slot]) {
       var next = span.start
       for item in scheduled {
         let interval = DateInterval(start: next, duration: item.seconds)
@@ -69,6 +70,31 @@ package struct TimePreview {
         next = interval.end
       }
     }
+  }
+
+  /// Walk the same sequence backwards across all openings. A later task with room
+  /// tomorrow must not make tonight look urgent. Never split work across a boundary.
+  /// The forward plan guarantees a fit at least as early as each original slot.
+  private static func latestStarts(in openings: [Opening]) -> [Int: Date] {
+    var result: [Int: Date] = [:]
+    var cursor = openings.count
+    var end = Date.distantFuture
+    for opening in openings.reversed() {
+      for item in opening.scheduled.reversed() {
+        while cursor > 0 {
+          let gap = openings[cursor - 1].span
+          let limit = min(end, gap.end, item.deadline)
+          let minutes = Int(limit.timeIntervalSince(gap.start) / 60)
+          if minutes >= item.minutes {
+            end = gap.start.addingTimeInterval(Double(minutes - item.minutes) * 60)
+            result[item.index] = end
+            break
+          }
+          cursor -= 1
+        }
+      }
+    }
+    return result
   }
 
   /// If a short suggestion blocks the only long opening, try one relocation.
@@ -210,10 +236,9 @@ package struct TimePreview {
       openings[chosen].append(item)
     }
     var slots: [Slot] = []
-    var startBy: [Int: Date] = [:]
-    for opening in openings { opening.emit(into: &slots, startBy: &startBy) }
+    for opening in openings { opening.emit(into: &slots) }
     self.slots = slots
-    self.startBy = startBy
+    self.startBy = Self.latestStarts(in: openings)
     self.unplaced = unplaced
     self.unknown = unknown
   }

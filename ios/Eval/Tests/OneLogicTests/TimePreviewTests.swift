@@ -181,6 +181,7 @@ final class TimePreviewTests: XCTestCase {
         XCTAssertEqual(
           (plan.slots.map(\.index) + plan.unplaced.map(\.index)).sorted(), Array(inputs.indices))
         var end = at(9)
+        var latestEnd = at(9)
         for slot in plan.slots {
           let item = inputs[slot.index]
           XCTAssertGreaterThanOrEqual(slot.interval.start, end)
@@ -190,6 +191,9 @@ final class TimePreviewTests: XCTestCase {
             gaps.contains { $0.start <= slot.interval.start && slot.interval.end <= $0.end })
           let by = plan.startBy[slot.index]!
           XCTAssertGreaterThanOrEqual(by, slot.interval.start)
+          XCTAssertGreaterThanOrEqual(by, latestEnd)
+          latestEnd = by.addingTimeInterval(slot.interval.duration)
+          XCTAssertTrue(gaps.contains { $0.start <= by && latestEnd <= $0.end })
           XCTAssertLessThanOrEqual(by.addingTimeInterval(slot.interval.duration), item.due!)
           end = slot.interval.end
         }

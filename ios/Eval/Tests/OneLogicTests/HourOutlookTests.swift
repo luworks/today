@@ -144,6 +144,48 @@ final class HourOutlookTests: XCTestCase {
     XCTAssertEqual(refreshed(31, opening: 31).plan.slots.first?.interval, span(31, 61))
   }
 
+  func testTheEveningStillHasAnActionEvenWhenTheChapterCannotFit() throws {
+    // 18:00, dinner at 19:30, tomorrow's first half hour is too short for the review.
+    let tasks = [
+      work(60, due: 1410), work(15, due: 600), work(120, due: 660),
+      work(25, due: 900), work(15, due: 1500),
+    ]
+    let atDinner = span(630, 720)
+    let range = span(-540, 2340)
+    let evening = at(540)
+    let gaps = TimePreview.gaps(in: range, busy: [atDinner], now: evening, calendar: calendar)
+    func trial(_ minutes: Int) -> TimeTrial {
+      TimeTrial(
+        reminders: tasks, gaps: gaps, range: range, now: evening, calendar: calendar,
+        selected: nil, first: nil, pause: WorkPause(opening: gaps[0], minutes: minutes))
+    }
+    let plan = trial(0).plan
+    XCTAssertEqual(plan.pressingStart(at: evening)?.index, 1)
+    XCTAssertEqual(plan.startBy[1], at(555))
+    XCTAssertEqual(plan.startBy[0], at(570))
+    XCTAssertEqual(plan.startBy[4], at(1485))
+    XCTAssertEqual(plan.unplaced.map(\.index), [2])
+    XCTAssertEqual(plan.unknown, [3])
+    XCTAssertEqual(plan.slots.map(\.index), [1, 0, 4])
+    XCTAssertTrue(trial(15).displaced.isEmpty)
+    let late = trial(30)
+    XCTAssertEqual(late.displaced, [0])
+    XCTAssertNil(late.plan.pressingStart(at: evening))
+    XCTAssertEqual(late.plan.slots.map(\.index), [1, 4])
+    XCTAssertEqual(trial(0).plan.slots, plan.slots)
+  }
+
+  func testTheHourDoesNotHideAChoiceOrPromoteAGenerousWindow() {
+    func plan(_ minutes: Int) -> TimePreview {
+      TimePreview(
+        reminders: [work(45, due: 150), work(30, due: 180)],
+        gaps: [span(0, minutes)], range: span(0, 200), now: at(0), calendar: calendar)
+    }
+    XCTAssertNil(plan(60).pressingStart(at: at(0)))
+    XCTAssertNil(plan(136).pressingStart(at: at(0)))
+    XCTAssertEqual(plan(135).pressingStart(at: at(0))?.index, 0)
+  }
+
   func testLeavingTodayFreeExposesAnEarlyPromiseButNotAnExistingShortfall() throws {
     let pause = try XCTUnwrap(WorkPause(through: at(0), calendar: calendar))
     let tasks = [
