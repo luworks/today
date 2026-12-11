@@ -112,9 +112,14 @@
       {
         hint = "Start today · " + due[slot.index].title + " due " + clock(deadline) + " tomorrow"
       } else if let slot = plan.slots.first {
-        let starts =
-          slot.interval.start.timeIntervalSince(now) < 60 && !hour.isBusy
-          ? "Fits now" : "Fits at " + clock(slot.interval.start)
+        let starts: String
+        if slot.interval.start.timeIntervalSince(now) >= 60 || hour.isBusy {
+          starts = "Fits at " + clock(slot.interval.start)
+        } else if let latest = plan.startBy[slot.index], latest.timeIntervalSince(now) <= 3600 {
+          starts = latest == slot.interval.start ? "Fits now" : "Start by " + clock(latest)
+        } else {
+          starts = "Fits now"
+        }
         hint = starts + " · " + due[slot.index].title
       } else if let next = hour.nextMeeting, next != hour.boundary, let name = meeting(at: next) {
         hint = clock(next) + " · " + name
