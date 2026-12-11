@@ -33,7 +33,7 @@
     @State private var first: PersistentIdentifier?
     @State private var estimates: [PersistentIdentifier: Int] = [:]
     @State private var editing: OneTask?
-    @State private var delay = 0
+    @State private var pause: WorkPause?
     @State private var startingTimer = false
     @State private var timerFailure: String?
 
@@ -75,6 +75,9 @@
                   Text("30 days").tag(30)
                 }
                 .pickerStyle(.segmented)
+                .onChange(of: days) { _, value in
+                  if value == 1, pause?.minutes == nil { pause = nil }
+                }
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.clear)
               } footer: {
@@ -87,6 +90,9 @@
               } else {
                 ProgressView("Reading calendar…")
               }
+            }
+            .onChange(of: now) { _, value in
+              if let pause, pause.until <= value { self.pause = nil }
             }
             .task(id: read) {
               guard read.active, read.ready else {
@@ -104,10 +110,10 @@
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
           ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
-          if first != nil || !estimates.isEmpty || delay > 0 {
+          if first != nil || !estimates.isEmpty || pause != nil {
             ToolbarItem(placement: .confirmationAction) {
               Button("Reset") {
-                delay = 0
+                pause = nil
                 first = nil
                 estimates = [:]
               }
@@ -182,10 +188,10 @@
       let trial = TimeTrial(
         reminders: inputs, gaps: gaps, range: range, now: now, calendar: cal,
         selected: reminders.firstIndex { $0.persistentModelID == request.selected },
-        first: reminders.firstIndex { $0.persistentModelID == first }, delay: delay)
+        first: reminders.firstIndex { $0.persistentModelID == first }, pause: pause)
       let preview = trial.plan
       if let opening = gaps.first {
-        experiment(opening: opening, trial: trial, reminders: reminders)
+        experiment(opening: opening, trial: trial, reminders: reminders, now: now)
       } else {
         Text("No calendar openings between 8 AM and 9 PM.").foregroundStyle(.secondary)
       }
@@ -194,13 +200,30 @@
       {
         Text("This reminder is no longer available for this preview.").foregroundStyle(.secondary)
       }
-      if !preview.unplaced.isEmpty {
-        Section("Needs a decision") {
-          ForEach(preview.unplaced, id: \.index) { issue in
-            let lost = trial.displaced.contains(issue.index)
+      let lost = preview.unplaced.filter { trial.displaced.contains($0.index) }
+      if !lost.isEmpty {
+        Section {
+          ForEach(lost, id: \.index) { issue in
+            let start = trial.previousStarts[issue.index].map { moment($0) }
             row(
-              reminders[issue.index], detail: lost ? "Would lose its slot" : explanation(issue),
+              reminders[issue.index], detail: start.map { "Previously fit at " + $0 },
               warning: true)
+          }
+          Button(trial.resume == nil ? "Use deadline order" : "Restore earlier start") {
+            if trial.resume != nil { pause = nil } else { first = nil }
+          }
+          .accessibilityIdentifier("findTime.restore")
+        } header: {
+          Text("Would lose a slot")
+        }
+      }
+      let other = preview.unplaced.filter { !trial.displaced.contains($0.index) }
+      if !other.isEmpty {
+        Section(
+          trial.resume != nil || first != nil ? "Already needed a decision" : "Needs a decision"
+        ) {
+          ForEach(other, id: \.index) { issue in
+            row(reminders[issue.index], detail: explanation(issue), warning: true)
           }
         }
       }
@@ -261,55 +284,94 @@
       return day + clock(date)
     }
 
-    private func experiment(opening: DateInterval, trial: TimeTrial, reminders: [OneTask])
-      -> some View
-    {
+    private func experiment(
+      opening: DateInterval, trial: TimeTrial, reminders: [OneTask], now: Date
+    ) -> some View {
+      let active = pause?.active(at: now)
+      let skippingToday = active != nil && active?.minutes == nil
       let firstLost = trial.plan.unplaced.first { trial.displaced.contains($0.index) }
       let firstDelayed = trial.plan.slots.first { trial.delayed[$0.index] != nil }
+      let isToday = presentation.calendar.isDate(opening.start, inSameDayAs: now)
       return Section {
-        VStack(alignment: .leading, spacing: 10) {
-          HStack(alignment: .firstTextBaseline) {
-            Text("First opening").foregroundStyle(.secondary)
-            Spacer()
-            Text(DurationLabel.text(minutes: Int(opening.duration / 60)))
-              .fontWeight(.semibold)
-          }.font(.subheadline)
-          Text(moment(opening.start) + "–" + clock(opening.end))
-            .font(.title3.weight(.semibold).monospacedDigit())
-            .fixedSize(horizontal: false, vertical: true)
-          Divider()
-          Text("What if I start later?").font(.subheadline.weight(.medium))
-          Picker("Delay from the first opening", selection: $delay) {
-            Text("On time").tag(0)
-            Text("+15 min").tag(15)
-            Text("+30 min").tag(30)
-            Text("+1 h").tag(60)
+        VStack(alignment: .leading, spacing: 8) {
+          if let next = trial.nextOpening {
+            HStack(alignment: .firstTextBaseline) {
+              Text(active == nil ? "First opening" : "Next opening after the break")
+                .foregroundStyle(.secondary)
+              Spacer()
+              Text(DurationLabel.text(minutes: Int(next.duration / 60))).fontWeight(.semibold)
+            }.font(.subheadline)
+            Text(moment(next.start) + "–" + clock(next.end))
+              .font(.title3.weight(.semibold).monospacedDigit())
+              .fixedSize(horizontal: false, vertical: true)
+          } else {
+            Text("No opening left in this range").font(.headline)
           }
-          .pickerStyle(.segmented)
-          .accessibilityIdentifier("findTime.delay")
+          if skippingToday {
+            Button("Include today again", systemImage: "arrow.uturn.backward") {
+              pause = nil
+            }
+            .frame(minHeight: 44)
+            .buttonStyle(.borderless)
+          } else {
+            Text("What if I start later?").font(.subheadline.weight(.medium))
+            Picker(
+              "Delay from the first opening",
+              selection: Binding(
+                get: { active?.minutes ?? 0 },
+                set: { pause = WorkPause(opening: opening, minutes: $0) }
+              )
+            ) {
+              Text("On time").tag(0)
+              Text("+15 min").tag(15)
+              Text("+30 min").tag(30)
+              Text("+1 h").tag(60)
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("findTime.delay")
+            if isToday {
+              Button {
+                pause = WorkPause(through: now, calendar: presentation.calendar)
+                if days == 1 { days = 7 }
+              } label: {
+                HStack {
+                  Label("What if I stop for today?", systemImage: "moon")
+                  Spacer()
+                  Text(days == 30 ? "30 days" : "7 days").foregroundStyle(.secondary)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+              }
+              .buttonStyle(.borderless)
+              .accessibilityHint("Compare upcoming deadlines with the rest of today left free.")
+              .accessibilityIdentifier("findTime.stopToday")
+            }
+          }
           if let lost = firstLost {
             Label(
               "Would lose its slot · " + reminders[lost.index].title,
-              systemImage: "exclamationmark.circle"
-            )
-            .foregroundStyle(.primary)
+              systemImage: "exclamationmark.circle")
           } else if let moved = firstDelayed {
             Label(
               reminders[moved.index].title + " now fits at " + moment(moved.interval.start),
               systemImage: "arrow.right")
-          } else if delay > 0 || !trial.gained.isEmpty {
+          } else if active != nil || !trial.gained.isEmpty {
             if trial.plan.slots.isEmpty {
               Text("No suggested times to compare.").foregroundStyle(.secondary)
             } else {
               Label("Every previous suggestion still fits.", systemImage: "checkmark")
             }
           }
-          if let resume = trial.resume {
+          if let active {
             Text(
-              "Earliest start " + moment(resume) + " · "
-                + DurationLabel.text(minutes: trial.plan.freeMinutes) + " left in openings"
+              skippingToday
+                ? "Keeping the rest of today free" : "Preview from " + moment(active.until)
             )
             .foregroundStyle(.secondary)
+            if !trial.plan.unknown.isEmpty {
+              Text("Missing estimates · \(trial.plan.unknown.count) left out").foregroundStyle(
+                .secondary)
+            }
           }
         }
         .font(.footnote)

@@ -28,27 +28,51 @@ package struct HourOutlook: Equatable {
   }
 }
 
+/// The clock runs while the sheet is open. Anchor a trial only on the user's tap.
+/// An end-of-day choice follows the local day boundary, including on DST weekends.
+package struct WorkPause: Equatable {
+  package let until: Date
+  package let minutes: Int?
+
+  package init?(opening: DateInterval, minutes: Int) {
+    guard minutes > 0 else { return nil }
+    self.minutes = minutes
+    until = opening.start.addingTimeInterval(Double(minutes) * 60)
+  }
+
+  package init?(through day: Date, calendar: Calendar) {
+    guard let end = calendar.dateInterval(of: .day, for: day)?.end else { return nil }
+    until = end
+    minutes = nil
+  }
+
+  package func active(at now: Date) -> WorkPause? { now < until ? self : nil }
+}
+
 /// Delay the first possible start by wall-clock time. A meeting during the delay
 /// already consumes those minutes. Never deduct the overlap twice or move a deadline.
 package struct TimeTrial {
   package let plan: TimePreview
   package let resume: Date?
+  package let previousStarts: [Int: Date]
+  package let nextOpening: DateInterval?
   package let displaced: Set<Int>
   package let delayed: [Int: Date]
   package let gained: Set<Int>
 
   package init(
     reminders: [GapFit.Reminder], gaps: [DateInterval], range: DateInterval, now: Date,
-    calendar: Calendar, selected: Int?, first: Int?, delay: Int
+    calendar: Calendar, selected: Int?, first: Int?, pause: WorkPause?
   ) {
     let baseline = TimePreview(
       reminders: reminders, gaps: gaps, range: range, now: now, calendar: calendar,
-      selected: selected)
-    let start = gaps.map(\.start).min().map { max(now, $0, range.start) }
-    let resume = delay > 0 ? start?.addingTimeInterval(Double(delay) * 60) : nil
+      selected: selected, first: pause?.active(at: now) == nil ? nil : first)
+    let resume = pause?.active(at: now)?.until
     self.resume = resume
     guard resume != nil || first != nil else {
       plan = baseline
+      previousStarts = [:]
+      nextOpening = gaps.first
       displaced = []
       delayed = [:]
       gained = []
@@ -56,8 +80,10 @@ package struct TimeTrial {
     }
     let available = gaps.compactMap { gap -> DateInterval? in
       guard let resume else { return gap }
-      guard gap.end > resume else { return nil }
-      return DateInterval(start: max(resume, gap.start), end: gap.end)
+      guard let start = GapFit.start(of: gap, now: resume, calendar: calendar),
+        gap.end.timeIntervalSince(start) >= 60
+      else { return nil }
+      return DateInterval(start: start, end: gap.end)
     }
     let proposed = TimePreview(
       reminders: reminders, gaps: available, range: range, now: now, calendar: calendar,
@@ -67,11 +93,38 @@ package struct TimeTrial {
     let after = Dictionary(
       uniqueKeysWithValues: proposed.slots.map { ($0.index, $0.interval.start) })
     plan = proposed
+    nextOpening = available.first
+    previousStarts = before
     displaced = Set(before.keys).subtracting(after.keys)
     gained = Set(after.keys).subtracting(before.keys)
     delayed = before.filter { index, start in
       guard let new = after[index] else { return false }
       return new > start
     }
+  }
+}
+
+/// An upper bound, using only the planning day. If an estimate cannot fit even on an
+/// empty tomorrow, it competes for today's openings. Do not imply tomorrow is free.
+package struct TomorrowWindow {
+  package let day: DateInterval
+  private let opening: DateInterval
+
+  package init?(now: Date, calendar: Calendar) {
+    guard let tomorrow = calendar.dateInterval(of: .day, for: now)?.end,
+      let day = calendar.dateInterval(of: .day, for: tomorrow),
+      let opening = DaySchedule.freeGaps(
+        busy: [], day: tomorrow, now: now, minimum: 1, calendar: calendar
+      ).first
+    else { return nil }
+    self.day = day
+    self.opening = opening
+  }
+
+  package func needsEarlierOpening(_ item: GapFit.Reminder) -> Bool {
+    guard !item.repeats, let minutes = item.statedMinutes, let due = item.due,
+      due >= day.start, due < day.end, item.dueHasTime
+    else { return false }
+    return min(opening.end, due).timeIntervalSince(opening.start) < Double(minutes) * 60
   }
 }

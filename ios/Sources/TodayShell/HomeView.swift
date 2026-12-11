@@ -456,7 +456,10 @@
                 reminders: session.reminders, ledger: session.ledger, travel: session.travel,
                 presentation: presentation, showsUndoToast: false,
                 openTidy: { tidying = TidyRoute(overdue: $0) },
-                openAlarms: { openClock(.alarms) }, workTimers: workTimers
+                openAlarms: { openClock(.alarms) },
+                lookAhead: {
+                  timePreview = FindTimeRequest(day: todayDay, days: 7, selected: nil)
+                }, workTimers: workTimers
               )
               .overlay(alignment: .bottom) {
                 DrawerGatedUndoToast(drawer: drawer, isVisible: !keyboardUp)

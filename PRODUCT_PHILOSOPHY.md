@@ -14,6 +14,8 @@ At 9:10 I have until 10. At 9:12 a call comes in. It is a small interruption onl
 
 **Make changing my mind cheaper than defending a bad plan.** Let me spend thirty minutes twice in separate experiments and once in a real plan. Show the difference by name. A task that was already impossible must never be blamed on the interruption. When I return, preserve the thread of my work without inferring that a timer finishing means I finished.
 
+**Tomorrow can need time today.** A one-hour review due at 8:30 tomorrow cannot wait for an 8:00 start. Surface that conflict while I can act. When I try a break, hold its end still as the clock moves. Show me which promise the break would displace and let me get the original plan back in one tap.
+
 **Silence is a successful outcome.** If the hour is mine, I can leave it empty. A decision to rest needs no task, no explanation and no follow-up notification.
 
 ## Whom we build for
