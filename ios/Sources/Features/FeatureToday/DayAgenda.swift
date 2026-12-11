@@ -454,13 +454,22 @@
           }
         }
         if isToday {
-          TodayTimerRows(controller: timers, open: openTimer) { timerID in
-            guard let id = workTimers[timerID],
+          TodayTimerRows(controller: timers, open: openTimer) { timer in
+            guard let id = workTimers[timer.id],
               let task = tasks.first(where: { !$0.isDeleted && $0.persistentModelID == id }),
               !task.isDone,
               !isHidden(target(task), settlesToday: settlesToday, settledIDs: settledIDs)
             else { return nil }
-            return (task.title, { openTask(task) })
+            var resuming: WorkReturn?
+            if timer.isPaused, calendar.isReady, !calendar.isOn || calendar.hasAccess,
+              let dayEnd = cal.dateInterval(of: .day, for: now)?.end
+            {
+              resuming = WorkReturn(
+                timer: timer, now: now, dayEnd: dayEnd, busy: items.busy,
+                deadline: plannerDueHasTime(task, calendar: cal) ? task.due : nil,
+                occupied: items.work?.occupied)
+            }
+            return (task.title, resuming, { openTask(task) })
           }
         }
         if isToday, let openAlarms, let next = nextAlarm {

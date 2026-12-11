@@ -262,4 +262,4 @@ Use TodayMock with `-uiTesting -uiTestingNow 18:00 -dataset <absolute path to ea
 
 `TimePreviewTests.swift` keeps synthetic openings, alternative priorities and 25 pairs of estimated lengths inline. Cases check that moving one suggestion preserves earlier deadlines, each reminder is accounted for exactly once and latest starts leave room for the following work.
 
-`ios/Eval/Tests/OneLogicTests/WorkClockTests.swift` uses synthetic timers, task links and a fixed UTC morning for pause, resume, overlapping events, expiry, ringing and relaunch. No real alarms or user records are involved.
+`ios/Eval/Tests/OneLogicTests/WorkClockTests.swift` uses synthetic timers, task links and a fixed UTC morning for pause, resume, overlapping events, expiry, ringing and relaunch. Return examples include a fractional minute, a call, an earlier deadline, concurrent work and midnight. No real alarms or user records are involved.

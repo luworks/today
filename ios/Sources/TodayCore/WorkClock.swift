@@ -43,3 +43,36 @@ package struct WorkClock<ID: Hashable> {
     }.map { max($0.start, occupied.start) }.min()
   }
 }
+
+/// Only a linked, paused countdown can answer "what if I resume now?".
+/// The day query knows nothing about events past midnight. Keep that boundary explicit.
+package struct WorkReturn: Equatable {
+  package enum Limit: Equatable { case event, deadline, midnight, otherWork }
+  package let limit: Limit
+  package let boundary: Date
+  package let latest: Date
+
+  package init?(
+    timer: RunningTimer, now: Date, dayEnd: Date, busy: [DateInterval],
+    deadline: Date?, occupied: DateInterval?
+  ) {
+    guard let remaining = timer.pausedRemaining, remaining > 0, dayEnd > now else { return nil }
+    var limit = Limit.midnight
+    var boundary = dayEnd
+    if let deadline, deadline < boundary {
+      limit = .deadline
+      boundary = deadline
+    }
+    for event in busy where event.duration > 0 && event.end > now && event.start < boundary {
+      limit = .event
+      boundary = event.start
+    }
+    if let occupied, occupied.start <= now, occupied.end > now, boundary > now {
+      limit = .otherWork
+      boundary = now
+    }
+    self.limit = limit
+    self.boundary = boundary
+    latest = boundary.addingTimeInterval(-remaining)
+  }
+}
