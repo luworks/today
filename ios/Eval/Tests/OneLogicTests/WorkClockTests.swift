@@ -48,6 +48,51 @@ final class WorkClockTests: XCTestCase {
     XCTAssertTrue(resumed.paused.isEmpty)
   }
 
+  func testReturningUsesRemainingSecondsAgainstTheFirstRealBoundary() throws {
+    let pause = timer(45).paused(now: now.addingTimeInterval(15 * 60 + 20))
+    let back = now.addingTimeInterval(25 * 60)
+    let call = DateInterval(start: now.addingTimeInterval(3600), duration: 1800)
+    let past = DateInterval(start: now, end: back)
+    let point = DateInterval(start: back, duration: 0)
+    let dayEnd = now.addingTimeInterval(15 * 3600)
+    let window = try XCTUnwrap(
+      WorkReturn(
+        timer: pause, now: back, dayEnd: dayEnd, busy: [point, past, call],
+        deadline: call.end, occupied: nil))
+    XCTAssertEqual(window.limit, .event)
+    XCTAssertEqual(window.boundary, call.start)
+    XCTAssertEqual(window.latest, now.addingTimeInterval(30 * 60 + 20))
+    XCTAssertEqual(pause.resumed(now: window.latest).endsAt, call.start)
+    XCTAssertGreaterThan(
+      try XCTUnwrap(pause.resumed(now: window.latest.addingTimeInterval(1)).endsAt), call.start)
+    let due = back.addingTimeInterval(10 * 60)
+    let deadline = try XCTUnwrap(
+      WorkReturn(
+        timer: pause, now: back, dayEnd: dayEnd, busy: [call], deadline: due, occupied: nil))
+    XCTAssertEqual(deadline.limit, .deadline)
+    XCTAssertLessThan(deadline.latest, back)
+    XCTAssertTrue(pause.isPaused)
+  }
+
+  func testReturnDistinguishesOccupiedTimeAndUnknownNextDay() throws {
+    let active = timer(30)
+    let pause = active.paused(now: now)
+    let end = now.addingTimeInterval(600)
+    let event = DateInterval(start: now.addingTimeInterval(-60), end: end)
+    func outcome(_ timer: RunningTimer, events: [DateInterval] = [], work: DateInterval? = nil)
+      -> WorkReturn?
+    {
+      WorkReturn(
+        timer: timer, now: now, dayEnd: end, busy: events,
+        deadline: nil, occupied: work)
+    }
+    XCTAssertNil(outcome(active))
+    XCTAssertEqual(outcome(pause, events: [event])?.limit, .event)
+    XCTAssertEqual(outcome(pause, work: event)?.limit, .otherWork)
+    XCTAssertEqual(outcome(pause)?.limit, .midnight)
+    XCTAssertLessThan(try XCTUnwrap(outcome(pause)).latest, now)
+  }
+
   func testRingExpiryCancellationAndLostLinksNeverHideAReminder() {
     let work = timer(30)
     let links = [work.id: "review"]

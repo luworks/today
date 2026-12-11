@@ -17,15 +17,54 @@
     let timer: RunningTimer
     let isRinging: Bool
     var workTitle: String? = nil
+    var resuming: WorkReturn? = nil
 
     package var body: some View {
+      if let resuming, timer.isPaused, !isRinging {
+        // Revisit the hint on the actual cutoff even when it falls between minute ticks.
+        TimelineView(
+          .explicit(
+            [
+              presentation.now, resuming.latest.addingTimeInterval(-3600),
+              resuming.latest.addingTimeInterval(0.01), resuming.boundary,
+            ].sorted())
+        ) { _ in
+          line(hint: returnHint(resuming, now: presentation.now))
+        }
+      } else {
+        line(hint: nil)
+      }
+    }
+
+    private func returnHint(_ value: WorkReturn, now: Date) -> String? {
+      func clock(_ time: Date) -> String {
+        time.plannerFormatted(date: .omitted, time: .shortened, runtime: presentation.runtime)
+      }
+      if value.latest >= now {
+        return value.latest.timeIntervalSince(now) <= 3600
+          ? "Resume by " + clock(value.latest) : nil
+      }
+      switch value.limit {
+      case .event:
+        return value.boundary <= now
+          ? "Event in progress" : "Overlaps " + clock(value.boundary) + " event"
+      case .deadline:
+        return value.boundary <= now
+          ? "Deadline passed" : "Past " + clock(value.boundary) + " deadline"
+      case .midnight: return "Runs past midnight"
+      case .otherWork: return "Work timer running"
+      }
+    }
+
+    private func line(hint: String?) -> some View {
       HStack(spacing: 10) {
         Image(systemName: isRinging ? "bell.fill" : (timer.isPaused ? "pause.circle" : "timer"))
           .foregroundStyle(Color.orange)
           .frame(width: 20)
         VStack(alignment: .leading, spacing: 0) {
           Text(workTitle ?? TimerList.title(timer)).lineLimit(1)
-          Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+          Text(hint ?? subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(
+            hint == nil ? 1 : 2)
         }
         Spacer(minLength: 8)
         countdown
@@ -37,7 +76,8 @@
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(
         (workTitle.map { $0 + ". " } ?? "")
-          + TimerList.spoken(timer, ringing: isRinging, now: presentation.now))
+          + TimerList.spoken(timer, ringing: isRinging, now: presentation.now)
+          + (hint.map { ". " + $0 } ?? ""))
     }
 
     private var subtitle: String {
@@ -68,7 +108,7 @@
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let controller: any TimerService
     var open: () -> Void
-    private let work: (UUID) -> (title: String, open: () -> Void)?
+    private let work: (RunningTimer) -> (title: String, resuming: WorkReturn?, open: () -> Void)?
     @State private var actionTicks = 0
     @Environment(UndoToast.self) private var toast: UndoToast?
 
@@ -86,7 +126,8 @@
 
     package init(
       controller: any TimerService, open: @escaping () -> Void,
-      work: @escaping (UUID) -> (title: String, open: () -> Void)? = { _ in nil }
+      work: @escaping (RunningTimer) -> (title: String, resuming: WorkReturn?, open: () -> Void)? =
+        { _ in nil }
     ) {
       self.work = work
       self.controller = controller
@@ -98,12 +139,15 @@
         controller.timers, ringing: controller.ringing, now: presentation.now)
       ForEach(split.shown) { timer in
         let ringing = controller.ringing.contains(timer.id)
-        let reminder = work(timer.id)
+        let reminder = work(timer)
         HStack(spacing: 4) {
           Button(action: open) {
-            TimerLine(timer: timer, isRinging: ringing, workTitle: reminder?.title)
-              .frame(minHeight: 44)
-              .contentShape(Rectangle())
+            TimerLine(
+              timer: timer, isRinging: ringing, workTitle: reminder?.title,
+              resuming: reminder?.resuming
+            )
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
           .accessibilityHint("Opens the Timer tab")
