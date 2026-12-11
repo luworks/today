@@ -18,6 +18,7 @@
   struct FindTimeSheet: View {
     let request: FindTimeRequest
     let session: PlannerSession
+    let workTimers: [UUID: PersistentIdentifier]
     let onStart: (UUID, PersistentIdentifier) -> Void
     @Environment(PlannerPresentation.self) private var presentation
     @Environment(\.dismiss) private var dismiss
@@ -38,10 +39,11 @@
     @State private var timerFailure: String?
 
     init(
-      request: FindTimeRequest, session: PlannerSession,
+      request: FindTimeRequest, session: PlannerSession, workTimers: [UUID: PersistentIdentifier],
       onStart: @escaping (UUID, PersistentIdentifier) -> Void
     ) {
       self.onStart = onStart
+      self.workTimers = workTimers
       self.request = request
       self.session = session
       _days = State(initialValue: request.days)
@@ -174,7 +176,13 @@
     @ViewBuilder
     private func results(range: DateInterval, now: Date) -> some View {
       let cal = presentation.calendar
-      let reminders = candidates(range: range, now: now)
+      let work = WorkClock(
+        timers: session.timers.timers, ringing: session.timers.ringing,
+        links: workTimers, now: now)
+      let currentDay = cal.isDate(range.start, inSameDayAs: now)
+      let reminders = candidates(range: range, now: now).filter {
+        !currentDay || !work.running.contains($0.persistentModelID)
+      }
       let inputs = reminders.map { task in
         var value = task.timeEstimate(calendar: cal)
         if let trial = estimates[task.persistentModelID] { value.minutes = trial }
@@ -184,18 +192,35 @@
         in: range, events: events, tasks: [], calendarService: session.calendar, now: now,
         calendar: cal, systemEvents: external)
       let busy = entries.filter(\.blocksTime).map { DateInterval(start: $0.start, end: $0.end) }
-      let gaps = TimePreview.gaps(in: range, busy: busy, now: now, calendar: cal)
+      let gaps = TimePreview.gaps(
+        in: range, busy: work.includingWork(in: busy), now: now, calendar: cal)
       let trial = TimeTrial(
         reminders: inputs, gaps: gaps, range: range, now: now, calendar: cal,
         selected: reminders.firstIndex { $0.persistentModelID == request.selected },
         first: reminders.firstIndex { $0.persistentModelID == first }, pause: pause)
       let preview = trial.plan
+      if currentDay, let occupied = work.occupied {
+        if let conflict = work.conflict(in: busy) {
+          Label(
+            conflict <= now
+              ? "Work timer overlaps a calendar event"
+              : "Work timer runs past the event at " + clock(conflict),
+            systemImage: "exclamationmark.circle"
+          )
+          .font(.subheadline)
+        } else {
+          Label(
+            "Work timer until " + clock(occupied.end) + " · Time set aside", systemImage: "timer"
+          )
+          .font(.subheadline)
+        }
+      }
       if let opening = gaps.first {
         experiment(opening: opening, trial: trial, reminders: reminders, now: now)
       } else {
         Text("No calendar openings between 8 AM and 9 PM.").foregroundStyle(.secondary)
       }
-      if let selected = request.selected,
+      if let selected = request.selected, !(currentDay && work.running.contains(selected)),
         !reminders.contains(where: { $0.persistentModelID == selected })
       {
         Text("This reminder is no longer available for this preview.").foregroundStyle(.secondary)
@@ -243,7 +268,8 @@
             row(
               reminders[slot.index], detail: day + span,
               change: change ?? latest,
-              nearNow: slot.interval.start.timeIntervalSince(now) < 60
+              paused: work.paused[reminders[slot.index].persistentModelID],
+              nearNow: work.occupied == nil && slot.interval.start.timeIntervalSince(now) < 60
                 && !busy.contains { $0.start < slot.interval.start && $0.end > now })
           }
         }
@@ -259,10 +285,14 @@
       }
       Section {
         if reminders.isEmpty {
-          Text("No one-off reminders due in this range.").foregroundStyle(.secondary)
+          Text(
+            currentDay && work.occupied != nil
+              ? "No other one-off reminders due in this range."
+              : "No one-off reminders due in this range."
+          ).foregroundStyle(.secondary)
         }
         DisclosureGroup(
-          "Calendar openings · "
+          (currentDay && work.occupied != nil ? "Open after work · " : "Calendar openings · ")
             + DurationLabel.text(
               minutes: gaps.reduce(0) { $0 + Int($1.duration / 60) })
         ) {
@@ -385,6 +415,13 @@
 
     private func startTimer(minutes: Int, taskID: PersistentIdentifier) {
       guard !startingTimer, let seconds = IntentTimer.seconds(minutes: minutes) else { return }
+      let work = WorkClock(
+        timers: session.timers.timers, ringing: session.timers.ringing,
+        links: workTimers, now: presentation.now)
+      guard work.occupied == nil, work.paused[taskID] == nil else {
+        timerFailure = "Check the existing work timer in Clock."
+        return
+      }
       startingTimer = true
       Task { @MainActor in
         defer { startingTimer = false }
@@ -409,7 +446,8 @@
     }
 
     private func row(
-      _ task: OneTask, detail: String?, change: String? = nil, nearNow: Bool = false,
+      _ task: OneTask, detail: String?, change: String? = nil, paused: RunningTimer? = nil,
+      nearNow: Bool = false,
       warning: Bool = false
     ) -> some View {
       let id = task.persistentModelID
@@ -476,7 +514,29 @@
         }
         .buttonStyle(.borderless)
         .accessibilityHint("Try a different order or length, open the reminder, or ask AI.")
-        if nearNow, let minutes, IntentTimer.seconds(minutes: minutes) != nil {
+        if nearNow, let paused, let remaining = paused.pausedRemaining, let minutes {
+          if remaining <= Double(minutes) * 60 {
+            Button {
+              session.timers.resume(paused.id)
+              if session.timers.timers.contains(where: { $0.id == paused.id && !$0.isPaused }) {
+                dismiss()
+              } else {
+                timerFailure = session.timers.message ?? "The timer is no longer paused."
+              }
+            } label: {
+              Label(
+                "Resume " + TimerList.totalText(Int(remaining.rounded(.up))) + " timer",
+                systemImage: "play.fill"
+              )
+              .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityHint("Resumes the existing timer. The reminder stays open.")
+          } else {
+            Text("The paused timer needs more time than this estimate.").font(.footnote)
+              .foregroundStyle(.secondary)
+          }
+        } else if nearNow, let minutes, IntentTimer.seconds(minutes: minutes) != nil {
           Button {
             startTimer(minutes: minutes, taskID: id)
           } label: {

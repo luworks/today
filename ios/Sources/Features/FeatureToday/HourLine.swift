@@ -1,11 +1,12 @@
 #if os(iOS)
   import One
+  import SwiftData
   import SwiftUI
   import TodayCore
   import TodayDesignSystem
   import TodayPlannerUI
 
-  /// The leading number always describes the calendar. The second line is a disposable choice.
+  /// The leading number describes continuous time including active work. The second line is a disposable choice.
   struct HourLine: View {
     let items: DayItems
     let now: Date
@@ -17,7 +18,9 @@
 
     var body: some View {
       if let range = calendar.dateInterval(of: .day, for: now) {
-        let hour = HourOutlook(now: now, dayEnd: range.end, busy: items.busy)
+        let hour = HourOutlook(
+          now: now, dayEnd: range.end,
+          busy: items.work?.includingWork(in: items.busy) ?? items.busy)
         let detail = direction(hour, range: range)
         Button(action: open) {
           let layout =
@@ -82,8 +85,10 @@
     ) {
       let title: String
       let boundary = clock(hour.boundary)
-      if hour.isBusy {
-        title = hour.boundary == range.end ? "Booked through midnight" : "Booked until " + boundary
+      if let timerEnd = items.work?.occupied?.end, timerEnd == hour.boundary {
+        title = "Work timer until " + boundary
+      } else if hour.isBusy {
+        title = hour.boundary == range.end ? "Busy through midnight" : "Busy until " + boundary
       } else if hour.nextMeeting == hour.boundary {
         title = meeting(at: hour.boundary).map { boundary + " · " + $0 } ?? "Open until " + boundary
       } else {
@@ -94,13 +99,19 @@
         guard case .due(let task) = item, !task.isDone else { return nil }
         return task
       }
-      let due = (items.anytime + timed + items.earlyTomorrow).filter { $0.repeatRule == nil }
-        .sorted { $0.createdAt < $1.createdAt }
+      let due = (items.anytime + timed + items.earlyTomorrow).filter {
+        $0.repeatRule == nil && items.work?.running.contains($0.persistentModelID) != true
+      }
+      .sorted { $0.createdAt < $1.createdAt }
       let plan = TimePreview(
         reminders: due.map { $0.timeEstimate(calendar: calendar) }, gaps: items.openings,
         range: range, now: now, calendar: calendar, scope: .openList)
       let hint: String
-      if let issue = plan.unplaced.first {
+      if let conflict = items.work?.conflict(in: items.busy) {
+        hint =
+          conflict <= now
+          ? "Work timer overlaps an event" : "Work timer runs past " + clock(conflict)
+      } else if let issue = plan.unplaced.first {
         let reason = issue.reason == .competingWork ? "Competes for time" : "No slot left"
         if let deadline = due[issue.index].due, deadline >= range.end {
           hint = "Due tomorrow " + clock(deadline) + " · " + due[issue.index].title

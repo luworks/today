@@ -261,3 +261,5 @@ Standalone numeric clock replies in `ActionPolicyTests.swift` are inline. The mo
 Use TodayMock with `-uiTesting -uiTestingNow 18:00 -dataset <absolute path to early-promise.json>`. [early-promise.json](early-promise.json) sets up a 90-minute gap, followed by dinner. Open the seven-day Find Time view. The 15-minute address check and 60-minute handoff fit before dinner. A 30-minute delay displaces the handoff. The chapter was already too long and the gift still needs an estimate. Stopping today displaces the address check too. Restoring the earlier start must keep each deadline intact. This is a manual acceptance scenario.
 
 `TimePreviewTests.swift` keeps synthetic openings, alternative priorities and 25 pairs of estimated lengths inline. Cases check that moving one suggestion preserves earlier deadlines, each reminder is accounted for exactly once and latest starts leave room for the following work.
+
+`ios/Eval/Tests/OneLogicTests/WorkClockTests.swift` uses synthetic timers, task links and a fixed UTC morning for pause, resume, overlapping events, expiry, ringing and relaunch. No real alarms or user records are involved.

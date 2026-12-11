@@ -209,6 +209,8 @@
           if showsUndoToast { UndoToastView() }
         }
         .onAppear { refreshClock() }
+        .onChange(of: workTimers) { _, _ in refreshClock() }
+        .onChange(of: workTimers.isEmpty ? [] : timers.timers) { _, _ in refreshClock() }
         .task(id: nowRequest) {
           guard nowRequest else { return }
           refreshClock()
@@ -1165,9 +1167,12 @@
         timeline.append(.due(task))
       }
       anytime.sort { ($0.flagged ? 0 : 1, $0.createdAt) < ($1.flagged ? 0 : 1, $1.createdAt) }
+      let work = isToday && showsFreeTime ? workClock(at: now) : nil
       let openings =
         showsFreeTime && calendar.isReady && (!calendar.isOn || calendar.hasAccess)
-        ? DaySchedule.freeGaps(busy: busy, day: day, now: now, minimum: 1, calendar: cal) : []
+        ? DaySchedule.freeGaps(
+          busy: work?.includingWork(in: busy) ?? busy, day: day, now: now, minimum: 1, calendar: cal
+        ) : []
       let minimum = Double(Preferences.freeRowMinutes(stored: freeRowMinutes)) * 60
       timeline += openings.filter { $0.duration >= minimum }.map(TimelineItem.gap)
       let rings =
@@ -1188,7 +1193,7 @@
         }.sorted { $0.start < $1.start },
         anytime: anytime.filter {
           !isHidden(target($0), settlesToday: settlesToday, settledIDs: settledIDs)
-        }, openings: openings, busy: busy, earlyTomorrow: earlyTomorrow)
+        }, openings: openings, busy: busy, earlyTomorrow: earlyTomorrow, work: work)
     }
 
     /// Deleting a reminder never asks: the Undo toast is the safety net.
@@ -1657,12 +1662,19 @@
       }
     }
 
+    private func workClock(at date: Date) -> WorkClock<PersistentIdentifier>? {
+      guard !workTimers.isEmpty else { return nil }
+      return WorkClock(timers: timers.timers, ringing: timers.ringing, links: workTimers, now: date)
+    }
+
     private func openTasks(calendar cal: Calendar) -> [OneTask] {
       let settlesToday = SettleGate.applies(to: day, now: now, calendar: cal)
       let settledIDs =
         settlesToday ? actions.focus.activeSettledIdentities(on: day, calendar: cal) : []
+      let running = settlesToday ? workClock(at: presentation.now)?.running : nil
       return tasks.filter {
-        !$0.isDone && !isHidden(target($0), settlesToday: settlesToday, settledIDs: settledIDs)
+        !$0.isDone && running?.contains($0.persistentModelID) != true
+          && !isHidden(target($0), settlesToday: settlesToday, settledIDs: settledIDs)
       }
     }
 
@@ -1769,6 +1781,7 @@
     var openings: [DateInterval] = []
     var busy: [DateInterval] = []
     var earlyTomorrow: [OneTask] = []
+    var work: WorkClock<PersistentIdentifier>?
   }
 
   struct DayPlan {
