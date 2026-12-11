@@ -16,6 +16,7 @@
     @Environment(PlannerPresentation.self) private var presentation
     let timer: RunningTimer
     let isRinging: Bool
+    var workTitle: String? = nil
 
     package var body: some View {
       HStack(spacing: 10) {
@@ -23,7 +24,7 @@
           .foregroundStyle(Color.orange)
           .frame(width: 20)
         VStack(alignment: .leading, spacing: 0) {
-          Text(TimerList.title(timer)).lineLimit(1)
+          Text(workTitle ?? TimerList.title(timer)).lineLimit(1)
           Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
         }
         Spacer(minLength: 8)
@@ -34,7 +35,9 @@
           .frame(maxWidth: 110, alignment: .trailing)
       }
       .accessibilityElement(children: .ignore)
-      .accessibilityLabel(TimerList.spoken(timer, ringing: isRinging, now: presentation.now))
+      .accessibilityLabel(
+        (workTitle.map { $0 + ". " } ?? "")
+          + TimerList.spoken(timer, ringing: isRinging, now: presentation.now))
     }
 
     private var subtitle: String {
@@ -65,9 +68,14 @@
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let controller: any TimerService
     var open: () -> Void
+    private let work: (UUID) -> (title: String, open: () -> Void)?
     @State private var actionTicks = 0
 
-    package init(controller: any TimerService, open: @escaping () -> Void) {
+    package init(
+      controller: any TimerService, open: @escaping () -> Void,
+      work: @escaping (UUID) -> (title: String, open: () -> Void)? = { _ in nil }
+    ) {
+      self.work = work
       self.controller = controller
       self.open = open
     }
@@ -77,8 +85,9 @@
         controller.timers, ringing: controller.ringing, now: presentation.now)
       ForEach(split.shown) { timer in
         let ringing = controller.ringing.contains(timer.id)
+        let reminder = work(timer.id)
         Button(action: open) {
-          TimerLine(timer: timer, isRinging: ringing)
+          TimerLine(timer: timer, isRinging: ringing, workTitle: reminder?.title)
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
@@ -98,6 +107,9 @@
           }
         }
         .contextMenu {
+          if let reminder {
+            Button("Open Reminder", systemImage: "checklist", action: reminder.open)
+          }
           if !ringing {
             Button {
               actionTicks += 1

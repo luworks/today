@@ -383,13 +383,14 @@
       else {
         return ButlerGreeting.Day(isComplete: false)
       }
-      let tasks =
-        (try? context.fetch(FetchDescriptor<OneTask>(predicate: #Predicate { !$0.isDone }))) ?? []
-      let events =
-        (try? context.fetch(
-          FetchDescriptor<OneEvent>(predicate: #Predicate { $0.start < dayAfterTomorrow }))) ?? []
-      let alarms =
-        (try? context.fetch(FetchDescriptor<OneAlarm>(predicate: #Predicate { $0.isOn }))) ?? []
+      guard
+        let tasks = try? context.fetch(
+          FetchDescriptor<OneTask>(predicate: #Predicate { !$0.isDone })),
+        let events = try? context.fetch(
+          FetchDescriptor<OneEvent>(predicate: #Predicate { $0.start < dayAfterTomorrow })),
+        let alarms = try? context.fetch(
+          FetchDescriptor<OneAlarm>(predicate: #Predicate { $0.isOn }))
+      else { return ButlerGreeting.Day(isComplete: false) }
       let (all, settledIDs) = buildItemsAndSettled(
         tasks: tasks, events: events, alarms: alarms, now: now, calendar: calendar,
         dayCount: 2, includeTravel: false)
@@ -401,19 +402,25 @@
         return !settledIdentities.contains(id)
       }
       func greetingItem(_ item: WidgetItem) -> ButlerGreeting.Item {
-        ButlerGreeting.Item(
+        let kind: ButlerGreeting.Item.Kind
+        switch item.kind {
+        case .event: kind = .event
+        case .alarm: kind = .alarm
+        case .reminder: kind = .reminder
+        }
+        let continuation = item.startedEarlier == true && item.start >= tomorrow
+        return ButlerGreeting.Item(
           title: item.title, start: item.start,
-          isAllDay: item.isAllDay || item.startedEarlier == true)
+          isAllDay: item.isAllDay || continuation, end: item.end, kind: kind)
       }
       let day = ButlerGreeting.Day(
         today: items.filter {
           calendar.isDate($0.start, inSameDayAs: now)
-            && NextItems.isLeft($0, now: now, calendar: calendar)
+            && ($0.kind == .reminder || NextItems.isLeft($0, now: now, calendar: calendar))
         }.map(greetingItem),
         anytime: open.filter { task in
           guard let due = task.due, calendar.isDate(due, inSameDayAs: now) else { return false }
-          return UpNextLive.timedDue(due, isDone: task.isDone, calendar: calendar).map { $0 <= now }
-            ?? true
+          return UpNextLive.timedDue(due, isDone: task.isDone, calendar: calendar) == nil
         }.count,
         overdue: open.filter { $0.due.map { $0 < today } == true }.count,
         tomorrow: items.filter { calendar.isDate($0.start, inSameDayAs: tomorrow) }.map(

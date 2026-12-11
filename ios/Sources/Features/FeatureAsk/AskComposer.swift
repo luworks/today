@@ -16,6 +16,12 @@
     init(quick: AskQuickDraft? = nil) {
       self.quick = quick
     }
+
+    func insertQuestion(_ question: String) {
+      guard draft.isEmpty, quick == nil else { return }
+      draft = question
+      focused = true
+    }
   }
 
   /// Isolated bottom composer, quick-kind selector, quick-time panel and draft matches.
@@ -26,6 +32,7 @@
     let isPresented: Bool
     let revealed: Bool
     let hasSubject: Bool
+    let question: String?
     let runtime: PlannerRuntime
     let defaults: UserDefaults
     let now: () -> Date
@@ -42,6 +49,9 @@
     var body: some View {
       let trimmed = composer.draft.trimmingCharacters(in: .whitespacesAndNewlines)
       let isEmpty = trimmed.isEmpty
+      let offered =
+        isPresented && !hasSubject && composer.draft.isEmpty && composer.quick == nil
+          && voice.state == .idle ? question : nil
       VStack(spacing: 8) {
         if isPresented, composer.quick == nil, trimmed.count >= DraftMatch.minimumLength {
           DraftMatchesHost(
@@ -75,13 +85,30 @@
             .frame(maxWidth: .infinity)
             .overlay(alignment: .topLeading) {
               if composer.draft.isEmpty {
-                Text(composer.quick?.kind.placeholder ?? "Ask AI or add anything")
+                Text(composer.quick?.kind.placeholder ?? offered ?? "Ask AI or add anything")
+                  .font(offered == nil ? .body : .callout)
+                  .lineLimit(1)
+                  .minimumScaleFactor(0.9)
                   .foregroundStyle(.secondary)
                   .allowsHitTesting(false)
                   .accessibilityHidden(true)
               }
             }
             .padding(.vertical, 8)
+          }
+          if let offered {
+            Button {
+              guard voice.state == .idle else { return }
+              composer.insertQuestion(offered)
+            } label: {
+              Image(systemName: "arrow.up.left")
+                .font(.body.weight(.medium))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Draft question. " + offered)
+            .accessibilityHint("Adds it to the editor for you to review before sending.")
+            .accessibilityIdentifier("ask.draftQuestion")
           }
           if !(composer.quick?.canSend(composer.draft) ?? !isEmpty) || voice.state == .listening {
             Button {

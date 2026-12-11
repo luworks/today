@@ -3,6 +3,14 @@ import Foundation
 /// One possible allocation of continuous calendar openings. Indices belong to this input only.
 /// Nothing here is persisted or turned into a reminder date.
 package struct TimePreview {
+  package enum Scope {
+    /// One-off deadlines inside the calendar horizon, plus an explicitly selected reminder.
+    case deadlines
+    /// Every currently open reminder in a user-selected list, including undated work and the
+    /// current occurrence of a repeat. Never expand future occurrences or change the series.
+    case openList
+  }
+
   package struct Slot: Equatable {
     package let index: Int
     package let interval: DateInterval
@@ -46,25 +54,29 @@ package struct TimePreview {
     return result
   }
 
-  /// Due within the range, plus a single reminder explicitly brought in by the user.
   /// Start with the earliest deadline. Within one deadline, protect flagged and longer work.
   /// An explicit "Try first" changes only this simulation.
   package init(
     reminders: [GapFit.Reminder], gaps: [DateInterval], range: DateInterval,
-    now: Date, calendar: Calendar, selected: Int? = nil, first: Int? = nil
+    now: Date, calendar: Calendar, selected: Int? = nil, first: Int? = nil,
+    scope: Scope = .deadlines
   ) {
     var work: [(index: Int, deadline: Date, minutes: Int)] = []
     var unknown: [Int] = []
-    for (index, reminder) in reminders.enumerated() where !reminder.repeats {
+    for (index, reminder) in reminders.enumerated() {
+      if scope == .deadlines && reminder.repeats { continue }
       let deadline: Date
       if let due = reminder.due {
-        guard index == selected || (due >= range.start && due < range.end) else { continue }
+        guard scope == .openList || index == selected || (due >= range.start && due < range.end)
+        else { continue }
         if reminder.dueHasTime {
           deadline = due
         } else {
           guard let end = calendar.dateInterval(of: .day, for: due)?.end else { continue }
           deadline = end
         }
+      } else if scope == .openList {
+        deadline = .distantFuture
       } else if index == selected {
         deadline = range.end
       } else {

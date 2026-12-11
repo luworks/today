@@ -19,7 +19,7 @@ content, so only changed files recompile); a push to `main` then saves the cache
 is clean any more: the Release workflow below is the clean compile of the app on every push to
 `main`. If a cache ever goes bad, delete the `dd-v1-` and `logic-v1-` caches (`gh cache delete`)
 and the next run builds cold. A change to
-`ios/project.yml`, `ios/Config/`, `ios/Package.swift`, the package lock, the Xcode version or the runner image picks a
+`ios/project.yml`, `ios/Config/` (except Release-only `*-Release.xcconfig`), `ios/Package.swift`, the package lock, the Xcode version or the runner image picks a
 different cache and builds cold. `xcodebuild` runs in a minimal environment (`HOME`, `PATH`,
 `DEVELOPER_DIR`) because per-job runner variables would otherwise invalidate SwiftPM's manifest
 cache (saved with DerivedData) and the link tasks.

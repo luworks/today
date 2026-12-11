@@ -18,6 +18,7 @@
   struct FindTimeSheet: View {
     let request: FindTimeRequest
     let session: PlannerSession
+    let onStart: (UUID, PersistentIdentifier) -> Void
     @Environment(PlannerPresentation.self) private var presentation
     @Environment(\.dismiss) private var dismiss
     @Environment(\.askAbout) private var askAbout
@@ -32,10 +33,15 @@
     @State private var first: PersistentIdentifier?
     @State private var estimates: [PersistentIdentifier: Int] = [:]
     @State private var editing: OneTask?
+    @State private var delay = 0
     @State private var startingTimer = false
     @State private var timerFailure: String?
 
-    init(request: FindTimeRequest, session: PlannerSession) {
+    init(
+      request: FindTimeRequest, session: PlannerSession,
+      onStart: @escaping (UUID, PersistentIdentifier) -> Void
+    ) {
+      self.onStart = onStart
       self.request = request
       self.session = session
       _days = State(initialValue: request.days)
@@ -74,7 +80,9 @@
               } footer: {
                 Text(scope(range) + " · Preview only. Deadlines stay put.")
               }
-              if loaded == read && read.ready {
+              if read.connected && !session.calendar.hasAccess {
+                Text("Calendar access is unavailable. Check access before finding time.")
+              } else if loaded == read && read.ready {
                 results(range: range, now: now)
               } else {
                 ProgressView("Reading calendar…")
@@ -96,9 +104,10 @@
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
           ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
-          if first != nil || !estimates.isEmpty {
+          if first != nil || !estimates.isEmpty || delay > 0 {
             ToolbarItem(placement: .confirmationAction) {
               Button("Reset") {
+                delay = 0
                 first = nil
                 estimates = [:]
               }
@@ -170,10 +179,16 @@
         calendar: cal, systemEvents: external)
       let busy = entries.filter(\.blocksTime).map { DateInterval(start: $0.start, end: $0.end) }
       let gaps = TimePreview.gaps(in: range, busy: busy, now: now, calendar: cal)
-      let preview = TimePreview(
+      let trial = TimeTrial(
         reminders: inputs, gaps: gaps, range: range, now: now, calendar: cal,
         selected: reminders.firstIndex { $0.persistentModelID == request.selected },
-        first: reminders.firstIndex { $0.persistentModelID == first })
+        first: reminders.firstIndex { $0.persistentModelID == first }, delay: delay)
+      let preview = trial.plan
+      if let opening = gaps.first {
+        experiment(opening: opening, trial: trial, reminders: reminders)
+      } else {
+        Text("No calendar openings between 8 AM and 9 PM.").foregroundStyle(.secondary)
+      }
       if let selected = request.selected,
         !reminders.contains(where: { $0.persistentModelID == selected })
       {
@@ -182,7 +197,10 @@
       if !preview.unplaced.isEmpty {
         Section("Needs a decision") {
           ForEach(preview.unplaced, id: \.index) { issue in
-            row(reminders[issue.index], detail: explanation(issue))
+            let lost = trial.displaced.contains(issue.index)
+            row(
+              reminders[issue.index], detail: lost ? "Would lose its slot" : explanation(issue),
+              warning: true)
           }
         }
       }
@@ -190,10 +208,16 @@
         Section("Suggested times") {
           ForEach(preview.slots, id: \.index) { slot in
             let span = clock(slot.interval.start) + "–" + clock(slot.interval.end)
+            let previous = trial.delayed[slot.index].map { moment($0) }
+            let change =
+              trial.gained.contains(slot.index)
+              ? "Now fits" : previous.map { "Instead of " + $0 }
             let day = days == 1 ? "" : session.ledger.dayLabel(slot.interval.start) + " · "
             row(
               reminders[slot.index], detail: day + span,
-              nearNow: slot.interval.start.timeIntervalSince(now) < 60)
+              change: change,
+              nearNow: slot.interval.start.timeIntervalSince(now) < 60
+                && !busy.contains { $0.start < slot.interval.start && $0.end > now })
           }
         }
       }
@@ -210,7 +234,11 @@
         if reminders.isEmpty {
           Text("No one-off reminders due in this range.").foregroundStyle(.secondary)
         }
-        DisclosureGroup("Calendar openings · " + DurationLabel.text(minutes: preview.freeMinutes)) {
+        DisclosureGroup(
+          "Calendar openings · "
+            + DurationLabel.text(
+              minutes: gaps.reduce(0) { $0 + Int($1.duration / 60) })
+        ) {
           ForEach(gaps, id: \.start) { gap in
             LabeledContent(
               session.ledger.dayLabel(gap.start),
@@ -228,6 +256,82 @@
       }
     }
 
+    private func moment(_ date: Date) -> String {
+      let day = days == 1 ? "" : session.ledger.dayLabel(date) + " · "
+      return day + clock(date)
+    }
+
+    private func experiment(opening: DateInterval, trial: TimeTrial, reminders: [OneTask])
+      -> some View
+    {
+      let firstLost = trial.plan.unplaced.first { trial.displaced.contains($0.index) }
+      let firstDelayed = trial.plan.slots.first { trial.delayed[$0.index] != nil }
+      return Section {
+        VStack(alignment: .leading, spacing: 10) {
+          HStack(alignment: .firstTextBaseline) {
+            Text("First opening").foregroundStyle(.secondary)
+            Spacer()
+            Text(DurationLabel.text(minutes: Int(opening.duration / 60)))
+              .fontWeight(.semibold)
+          }.font(.subheadline)
+          Text(moment(opening.start) + "–" + clock(opening.end))
+            .font(.title3.weight(.semibold).monospacedDigit())
+            .fixedSize(horizontal: false, vertical: true)
+          Divider()
+          Text("What if I start later?").font(.subheadline.weight(.medium))
+          Picker("Delay from the first opening", selection: $delay) {
+            Text("On time").tag(0)
+            Text("+15 min").tag(15)
+            Text("+30 min").tag(30)
+            Text("+1 h").tag(60)
+          }
+          .pickerStyle(.segmented)
+          .accessibilityIdentifier("findTime.delay")
+          if let lost = firstLost {
+            Label(
+              "Would lose its slot · " + reminders[lost.index].title,
+              systemImage: "exclamationmark.circle"
+            )
+            .foregroundStyle(.primary)
+          } else if let moved = firstDelayed {
+            Label(
+              reminders[moved.index].title + " now fits at " + moment(moved.interval.start),
+              systemImage: "arrow.right")
+          } else if delay > 0 || !trial.gained.isEmpty {
+            if trial.plan.slots.isEmpty {
+              Text("No suggested times to compare.").foregroundStyle(.secondary)
+            } else {
+              Label("Every previous suggestion still fits.", systemImage: "checkmark")
+            }
+          }
+          if let resume = trial.resume {
+            Text(
+              "Earliest start " + moment(resume) + " · "
+                + DurationLabel.text(minutes: trial.plan.freeMinutes) + " left in openings"
+            )
+            .foregroundStyle(.secondary)
+          }
+        }
+        .font(.footnote)
+        .padding(.vertical, 4)
+      }
+    }
+
+    private func startTimer(minutes: Int, taskID: PersistentIdentifier) {
+      guard !startingTimer, let seconds = IntentTimer.seconds(minutes: minutes) else { return }
+      startingTimer = true
+      Task { @MainActor in
+        defer { startingTimer = false }
+        // Never put a private reminder title on the Lock Screen.
+        if let timer = await session.timers.start(seconds: seconds, label: "Work session") {
+          onStart(timer.id, taskID)
+          dismiss()
+        } else {
+          timerFailure = session.timers.message ?? "Try again in a moment."
+        }
+      }
+    }
+
     private func explanation(_ issue: TimePreview.Shortfall) -> String {
       let length = DurationLabel.text(minutes: issue.longestMinutes)
       switch issue.reason {
@@ -238,75 +342,97 @@
       }
     }
 
-    private func row(_ task: OneTask, detail: String?, nearNow: Bool = false) -> some View {
+    private func row(
+      _ task: OneTask, detail: String?, change: String? = nil, nearNow: Bool = false,
+      warning: Bool = false
+    ) -> some View {
       let id = task.persistentModelID
       let estimate = ReminderEstimate(minutes: task.durationMinutes)
       let minutes = estimates[id] ?? estimate.selection
       let due = task.due == nil ? "No date" : "Due " + session.ledger.timeLabel(task.due)
       let length = minutes.map { DurationLabel.text(minutes: $0) } ?? ""
       let suffix = minutes == nil ? "" : " · " + length + (estimates[id] == nil ? "" : " trial")
-      return Menu {
-        if nearNow, let minutes, let seconds = IntentTimer.seconds(minutes: minutes) {
-          Button("Start " + length + " timer now", systemImage: "timer") {
-            guard !startingTimer else { return }
-            startingTimer = true
-            Task { @MainActor in
-              defer { startingTimer = false }
-              // A neutral label keeps private titles off the Lock Screen and avoids replacing a Focus preset.
-              if await session.timers.start(seconds: seconds, label: "Work session") != nil {
-                dismiss()
-              } else {
-                timerFailure = session.timers.message ?? "Try again in a moment."
+      return VStack(alignment: .leading, spacing: 0) {
+        Menu {
+          if minutes != nil {
+            Button(first == id ? "Use deadline order" : "Try first") {
+              first = first == id ? nil : id
+            }
+          }
+          Menu("Try a length") {
+            if estimates[id] != nil {
+              Button("Use saved estimate") { estimates[id] = nil }
+            }
+            ForEach(estimate.choices, id: \.self) { value in
+              Button(DurationLabel.text(minutes: value)) { estimates[id] = value }
+            }
+          }
+          Button("Show Details", systemImage: "info.circle") {
+            editing = task
+          }
+          if let askAbout {
+            Button("Ask AI", systemImage: "sparkles") {
+              let subject = AskSubject(task: task)
+              dismiss()
+              askAbout(subject)
+            }
+          }
+        } label: {
+          HStack {
+            VStack(alignment: .leading, spacing: 3) {
+              if let detail {
+                HStack(spacing: 5) {
+                  if warning {
+                    Image(systemName: "exclamationmark.circle").accessibilityHidden(true)
+                  }
+                  Text(detail)
+                }
+                .font(.footnote.weight(.medium).monospacedDigit())
+                .foregroundStyle(warning ? Color.primary : Color.accentColor)
+              }
+              if let change {
+                Text(change).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+              }
+              Text(task.title).font(.body.weight(.medium)).foregroundStyle(.primary).lineLimit(2)
+              Text(due + suffix).font(.footnote).foregroundStyle(.secondary)
+              if !task.listName.isEmpty {
+                Text(task.listName).font(.caption).foregroundStyle(.secondary)
               }
             }
-          }.disabled(startingTimer)
-        }
-        if minutes != nil {
-          Button(first == id ? "Use deadline order" : "Try first") {
-            first = first == id ? nil : id
-          }
-        }
-        Menu("Try a length") {
-          if estimates[id] != nil {
-            Button("Use saved estimate") { estimates[id] = nil }
-          }
-          ForEach(estimate.choices, id: \.self) { value in
-            Button(DurationLabel.text(minutes: value)) { estimates[id] = value }
-          }
-        }
-        Button("Show Details", systemImage: "info.circle") {
-          editing = task
-        }
-        if let askAbout {
-          Button("Ask AI", systemImage: "sparkles") {
-            let subject = AskSubject(task: task)
-            dismiss()
-            askAbout(subject)
-          }
-        }
-      } label: {
-        HStack {
-          VStack(alignment: .leading, spacing: 3) {
-            if let detail {
-              Text(detail).font(.footnote.weight(.medium).monospacedDigit()).foregroundStyle(
-                Color.accentColor)
+            Spacer(minLength: 4)
+            if first == id {
+              Image(systemName: "arrow.up.to.line").accessibilityLabel("First choice")
             }
-            Text(task.title).foregroundStyle(.primary).lineLimit(2)
-            Text(due + suffix).font(.footnote).foregroundStyle(.secondary)
-            if !task.listName.isEmpty {
-              Text(task.listName).font(.caption).foregroundStyle(.secondary)
+            Image(systemName: "ellipsis").accessibilityHidden(true)
+          }
+          .frame(minHeight: 44)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityHint("Try a different order or length, open the reminder, or ask AI.")
+        if nearNow, let minutes, IntentTimer.seconds(minutes: minutes) != nil {
+          Button {
+            startTimer(minutes: minutes, taskID: id)
+          } label: {
+            Label("Start " + length + " timer", systemImage: "play.fill")
+              .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
+          }
+          .buttonStyle(.borderless)
+          .disabled(startingTimer)
+          .accessibilityHint("Starts a work timer. The reminder stays open.")
+        } else if minutes == nil {
+          HStack(spacing: 8) {
+            ForEach([15, 30, 60], id: \.self) { value in
+              Button(DurationLabel.text(minutes: value)) { estimates[id] = value }
+                .font(.footnote.weight(.medium))
+                .buttonStyle(.borderless)
+                .frame(minWidth: 54, minHeight: 44)
+                .accessibilityLabel(
+                  "Try " + DurationLabel.text(minutes: value) + " for " + task.title)
             }
           }
-          Spacer(minLength: 4)
-          if first == id {
-            Image(systemName: "arrow.up.to.line").accessibilityLabel("First choice")
-          }
-          Image(systemName: "ellipsis").accessibilityHidden(true)
         }
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
       }
-      .accessibilityHint("Try a different order or length, open the reminder, or ask AI.")
     }
   }
 #endif

@@ -37,6 +37,7 @@
 
     /// Which list is open. Kept by `HomeView`, so switching tabs and back returns to the same list.
     @Binding var path: [ReminderTarget]
+    @State private var budget: ReminderBudget?
     @State private var addingList = false
     @State private var editing: OneList?
     @State private var pendingDelete: PendingListDeletion?
@@ -90,6 +91,11 @@
     private var layout: SmartListLayout { SmartListLayout(order: smartOrder, hidden: smartHidden) }
 
     package var body: some View {
+      TimelineView(.everyMinute) { _ in listsPage }
+    }
+
+    @ViewBuilder
+    private var listsPage: some View {
       let stats = RemindersStats(
         tasks: tasks.filter { !$0.isDeleted }, now: presentation.now,
         calendar: presentation.calendar)
@@ -120,6 +126,12 @@
             onTogglePinList: togglePinned,
             onDeleteList: askDelete)
           List {
+            if (stats.smart[.all] ?? 0) > 0 {
+              ReminderBudgetPicker(budget: nil) { offered in
+                budget = offered
+                path.append(.smart(.all))
+              }
+            }
             myLists(stats, orderedLists: orderedLists)
             if showsAccessOff {
               Section {
@@ -158,7 +170,8 @@
         .toolbar(.hidden, for: .navigationBar)
         .navigationDestination(for: ReminderTarget.self) {
           ReminderListScreen(
-            target: $0, actions: actions, ledger: ledger, reminders: sync, alarms: alarms)
+            target: $0, budget: budget, actions: actions, ledger: ledger, reminders: sync,
+            alarms: alarms)
         }
       }
       // Apple's Reminders is blue whatever the app's accent is.
@@ -185,7 +198,10 @@
       .task {
         await requestAccess()
       }
-      .onChange(of: path.count) { _, n in isPushed = n > 0 }
+      .onChange(of: path.count) { _, n in
+        isPushed = n > 0
+        if n == 0 { budget = nil }
+      }
       .onAppear { isPushed = !path.isEmpty }
       .onDisappear { isPushed = false }
       .environment(actions)
@@ -235,7 +251,7 @@
           } label: {
             ListRow(
               name: "Reminders", color: ReminderPalette.color(6), symbol: "list.bullet",
-              count: stats.open[""] ?? 0)
+              count: stats.open[""] ?? 0, due: stats.due[""] ?? ListDueCounts())
           }
           .moveDisabled(true)
           .deleteDisabled(true)
@@ -299,7 +315,7 @@
       } label: {
         ListRow(
           name: displayName, color: list.color, symbol: list.symbol,
-          count: openCount, pinned: list.pinned)
+          count: openCount, due: stats.due[list.name] ?? ListDueCounts(), pinned: list.pinned)
       }
       .buttonStyle(.plain)
       .stackedCardRow()
@@ -320,7 +336,7 @@
         // Keep the presented card a drag source after the context menu opens.
         ListRow(
           name: displayName, color: list.color, symbol: list.symbol,
-          count: openCount, pinned: list.pinned
+          count: openCount, due: stats.due[list.name] ?? ListDueCounts(), pinned: list.pinned
         )
         .draggable(list.name)
       }
@@ -329,7 +345,7 @@
       .draggable(list.name) {
         ListRow(
           name: displayName, color: list.color, symbol: list.symbol,
-          count: openCount, pinned: list.pinned)
+          count: openCount, due: stats.due[list.name] ?? ListDueCounts(), pinned: list.pinned)
       }
       .dropDestination(for: String.self) { names, _ in
         guard let name = names.first else { return false }
@@ -365,18 +381,32 @@
     }
   }
 
+  private struct ListDueCounts {
+    var overdue = 0
+    var today = 0
+
+    var summary: String {
+      var facts: [String] = []
+      if overdue > 0 { facts.append("\(overdue) overdue") }
+      if today > 0 { facts.append("\(today) due today") }
+      return facts.joined(separator: " · ")
+    }
+  }
+
   /// Counts for the pills and rows, computed in one pass per body with hoisted day boundaries.
   @MainActor
   private struct RemindersStats {
     let smart: [SmartList: Int]
     let open: [String: Int]
     let total: [String: Int]
+    let due: [String: ListDueCounts]
 
     init(tasks: [OneTask], now: Date, calendar cal: Calendar) {
       let startOfToday = cal.startOfDay(for: now)
       let startOfTomorrow =
         cal.date(byAdding: .day, value: 1, to: startOfToday)
         ?? startOfToday.addingTimeInterval(86_400)
+      var dueCounts: [String: ListDueCounts] = [:]
       var openCounts: [String: Int] = [:]
       var totalCounts: [String: Int] = [:]
       var todayCount = 0
@@ -394,10 +424,18 @@
           if t.flagged { flaggedCount += 1 }
           if let due = t.due {
             scheduledCount += 1
-            if due < startOfTomorrow { todayCount += 1 }
+            if due < startOfTomorrow {
+              todayCount += 1
+              if due < startOfToday || (due < now && plannerDueHasTime(t, calendar: cal)) {
+                dueCounts[t.listName, default: ListDueCounts()].overdue += 1
+              } else {
+                dueCounts[t.listName, default: ListDueCounts()].today += 1
+              }
+            }
           }
         }
       }
+      due = dueCounts
       open = openCounts
       total = totalCounts
       smart = [
@@ -672,51 +710,62 @@
     }
   }
 
-  /// A list card uses its own color identity with adaptive text, preserving its name, open count and pinned state.
+  /// The count at the trailing edge includes every open item. The subtitle names just the
+  /// deadlines that need attention, so the person can compare many lists without opening each.
   private struct ListRow: View {
     let name: String
     let color: Color
     let symbol: String
     let count: Int
+    let due: ListDueCounts
     var pinned = false
 
-    @Environment(\.colorScheme) private var colorScheme
-    @ScaledMetric private var minimumHeight = 82
-
     var body: some View {
-      StackedCard(fill: color.opacity(colorScheme == .dark ? 0.30 : 0.18)) {
-        HStack(spacing: 12) {
-          Image(systemName: symbol)
-            .font(.title3.weight(.semibold))
-            .frame(width: 28)
-          Text(name)
-            .font(.title3.weight(.bold))
-            .fixedSize(horizontal: false, vertical: true)
-          if pinned {
-            Image(systemName: "pin.fill")
-              .font(.caption)
+      let summary = due.summary
+      HStack(spacing: 12) {
+        Image(systemName: symbol)
+          .font(.body.weight(.semibold))
+          .foregroundStyle(color)
+          .frame(width: 32, height: 32)
+          .background(color.opacity(0.14), in: Circle())
+        VStack(alignment: .leading, spacing: 2) {
+          HStack(spacing: 4) {
+            Text(name)
+              .font(.body.weight(.medium))
+              .lineLimit(summary.isEmpty ? 2 : 1)
+            if pinned {
+              Image(systemName: "pin.fill")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
           }
-          Spacer(minLength: 8)
-          Text("\(count)")
-            .font(.system(.largeTitle, design: .rounded, weight: .bold).monospacedDigit())
-            .fixedSize()
-          Image(systemName: "chevron.right")
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
+          if !summary.isEmpty {
+            Text(summary)
+              .font(.caption)
+              .foregroundStyle(due.overdue > 0 ? Color.red : Color.secondary)
+          }
         }
-        .foregroundStyle(.primary)
-        .padding(.vertical, 12)
-        .frame(minHeight: minimumHeight)
+        Spacer(minLength: 4)
+        Text("\(count)")
+          .font(.headline.monospacedDigit())
+          .contentTransition(.numericText())
+          .fixedSize()
+        Image(systemName: "chevron.right")
+          .font(.caption.weight(.semibold))
+          .foregroundStyle(.tertiary)
       }
+      .padding(.vertical, 4)
+      .frame(minHeight: 48)
+      .contentShape(Rectangle())
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(
-        pinned
-          ? "\(name), pinned, \(reminderCountText(count))" : "\(name), \(reminderCountText(count))")
+        [name, pinned ? "pinned" : "", reminderCountText(count), summary]
+          .filter { !$0.isEmpty }.joined(separator: ", "))
     }
   }
 
   extension SmartList {
-    /// Today: due today or planned today, plus overdue. Scheduled: has a deadline or a planned time.
+    /// Today includes overdue reminders. Scheduled includes everything with a deadline.
     /// All: every open reminder. Flagged: open and flagged. Completed: done.
     @MainActor package func includes(_ task: OneTask, now: Date, calendar: Calendar) -> Bool {
       if self == .completed { return task.isDone }

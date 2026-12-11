@@ -6,6 +6,16 @@ Imagine someone with four lists, two agents working in parallel, a fixed call in
 
 A full calendar can be a bad plan. An empty hour can be a good decision.
 
+## The hour belongs to the person
+
+At 9:10 I have until 10. At 9:12 a call comes in. It is a small interruption only if I can still keep my promises. I want the names of the things that would slip, while I still have a choice. At 9:42 I want to return to the work without rebuilding the plan. At 10:00 I want the meeting to start on time, even if I never touched Today.
+
+**Every hour deserves a fresh decision.** The calendar tells me when I am expected. My lists tell me what I owe. Only I know whether I have the energy, attention or desire to work. That is why “my calendar has a gap” and “I have thirty minutes” are different starting points. The first should show the next hard boundary. The second should take my word for it and help me choose from every list.
+
+**Make changing my mind cheaper than defending a bad plan.** Let me spend thirty minutes twice in separate experiments and once in a real plan. Show the difference by name. A task that was already impossible must never be blamed on the interruption. When I return, preserve the thread of my work without inferring that a timer finishing means I finished.
+
+**Silence is a successful outcome.** If the hour is mine, I can leave it empty. A decision to rest needs no task, no explanation and no follow-up notification.
+
 ## Whom we build for
 
 People who have more possible work than time. They already know how to use a calendar. They switch between commitments to other people, their own flexible work and work they have handed off. Their expensive mistake is having to reconstruct the whole day whenever one thing changes.
