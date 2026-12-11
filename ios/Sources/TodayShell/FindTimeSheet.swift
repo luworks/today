@@ -235,10 +235,14 @@
             let change =
               trial.gained.contains(slot.index)
               ? "Now fits" : previous.map { "Instead of " + $0 }
+            let latest = preview.startBy[slot.index].map { start in
+              start > slot.interval.start
+                ? "Start by " + clock(start) + " in this order" : "No spare time in this order"
+            }
             let day = days == 1 ? "" : session.ledger.dayLabel(slot.interval.start) + " · "
             row(
               reminders[slot.index], detail: day + span,
-              change: change,
+              change: change ?? latest,
               nearNow: slot.interval.start.timeIntervalSince(now) < 60
                 && !busy.contains { $0.start < slot.interval.start && $0.end > now })
           }
@@ -274,7 +278,7 @@
         let source = session.calendar.isOn ? "Visible calendars" : "Local events only"
         Text(
           source
-            + " · 8 AM–9 PM. Allow for travel, all-day plans and subscribed calendars. One-off reminders go in deadline order unless you choose Try first."
+            + " · 8 AM–9 PM. Allow for travel, all-day plans and subscribed calendars. Deadlines guide the order. A shorter task can move to make room. Try first keeps your choice in its first opening."
         )
       }
     }

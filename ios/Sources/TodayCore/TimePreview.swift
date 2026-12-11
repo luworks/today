@@ -27,6 +27,76 @@ package struct TimePreview {
   package let unplaced: [Shortfall]
   package let unknown: [Int]
   package let freeMinutes: Int
+  /// Latest starts in this order, within these openings. No new reservation is made.
+  package let startBy: [Int: Date]
+
+  private struct Work {
+    let index: Int
+    let deadline: Date
+    let minutes: Int
+    var seconds: TimeInterval { Double(minutes) * 60 }
+  }
+
+  private struct Opening {
+    let span: DateInterval
+    var scheduled: [Work] = []
+    var used: TimeInterval = 0
+    var cursor: Date { span.start.addingTimeInterval(used) }
+
+    func room(until deadline: Date) -> Int {
+      max(0, Int(min(deadline, span.end).timeIntervalSince(cursor) / 60))
+    }
+
+    mutating func append(_ item: Work) {
+      used += item.seconds
+      scheduled.append(item)
+    }
+
+    /// Work backwards from each boundary so an earlier task cannot spend time its
+    /// successors need. Keep suggestions on whole minutes, even at a sub-minute end.
+    func emit(into slots: inout [Slot], startBy: inout [Int: Date]) {
+      var end = span.end
+      for item in scheduled.reversed() {
+        let limit = min(item.deadline, end)
+        let wholeMinutes = Int(limit.timeIntervalSince(span.start) / 60)
+        end = span.start.addingTimeInterval(Double(wholeMinutes - item.minutes) * 60)
+        startBy[item.index] = end
+      }
+      var next = span.start
+      for item in scheduled {
+        let interval = DateInterval(start: next, duration: item.seconds)
+        slots.append(Slot(index: item.index, interval: interval))
+        next = interval.end
+      }
+    }
+  }
+
+  /// If a short suggestion blocks the only long opening, try one relocation.
+  /// Only the last item in an opening may move, and only if both deadlines still hold.
+  /// The search budget caps extra work across the entire preview on a crowded calendar.
+  private static func makeRoom(
+    for item: Work, in openings: inout [Opening], first: Int?, budget: inout Int
+  ) -> Bool {
+    guard openings.count > 1, budget > 0 else { return false }
+    for source in openings.indices {
+      let from = openings[source]
+      guard let last = from.scheduled.last, last.index != first,
+        from.cursor.addingTimeInterval(item.seconds - last.seconds)
+          <= min(item.deadline, from.span.end)
+      else { continue }
+      for destination in openings.indices where source != destination {
+        guard budget > 0 else { return false }
+        budget -= 1
+        guard openings[destination].room(until: last.deadline) >= last.minutes else { continue }
+        openings[source].scheduled.removeLast()
+        openings[source].used -= last.seconds
+        openings[source].append(item)
+        openings[destination].append(last)
+        return true
+      }
+    }
+    return false
+  }
 
   package static func range(from day: Date, days: Int, now: Date, calendar: Calendar)
     -> DateInterval?
@@ -61,7 +131,7 @@ package struct TimePreview {
     now: Date, calendar: Calendar, selected: Int? = nil, first: Int? = nil,
     scope: Scope = .deadlines
   ) {
-    var work: [(index: Int, deadline: Date, minutes: Int)] = []
+    var work: [Work] = []
     var unknown: [Int] = []
     for (index, reminder) in reminders.enumerated() {
       if scope == .deadlines && reminder.repeats { continue }
@@ -86,7 +156,7 @@ package struct TimePreview {
         unknown.append(index)
         continue
       }
-      work.append((index, deadline, minutes))
+      work.append(Work(index: index, deadline: deadline, minutes: minutes))
     }
     work.sort { a, b in
       if a.index != b.index && (a.index == first || b.index == first) { return a.index == first }
@@ -109,16 +179,15 @@ package struct TimePreview {
       cursor = end
     }
     freeMinutes = remaining.reduce(0) { $0 + Int($1.duration / 60) }
-    let original = remaining
-    var slots: [Slot] = []
+    var openings = remaining.map { Opening(span: $0) }
+    var budget = 64 * openings.count
     var unplaced: [Shortfall] = []
     for item in work {
       var longest = 0
       var chosen: Int?
-      for i in remaining.indices {
-        let gap = remaining[i]
-        guard gap.start < item.deadline else { break }
-        let room = Int(min(item.deadline, gap.end).timeIntervalSince(gap.start) / 60)
+      for i in openings.indices {
+        guard openings[i].cursor < item.deadline else { break }
+        let room = openings[i].room(until: item.deadline)
         longest = max(longest, room)
         if room >= item.minutes {
           chosen = i
@@ -126,8 +195,11 @@ package struct TimePreview {
         }
       }
       guard let chosen else {
-        let fitsAlone = original.contains { gap in
+        let fitsAlone = remaining.contains { gap in
           min(gap.end, item.deadline).timeIntervalSince(gap.start) >= Double(item.minutes) * 60
+        }
+        if fitsAlone, Self.makeRoom(for: item, in: &openings, first: first, budget: &budget) {
+          continue
         }
         let reason: Shortfall.Reason =
           item.deadline <= now
@@ -135,12 +207,13 @@ package struct TimePreview {
         unplaced.append(Shortfall(index: item.index, longestMinutes: longest, reason: reason))
         continue
       }
-      let gap = remaining[chosen]
-      let slot = DateInterval(start: gap.start, duration: Double(item.minutes) * 60)
-      slots.append(Slot(index: item.index, interval: slot))
-      remaining[chosen] = DateInterval(start: slot.end, end: gap.end)
+      openings[chosen].append(item)
     }
-    self.slots = slots.sorted { $0.interval.start < $1.interval.start }
+    var slots: [Slot] = []
+    var startBy: [Int: Date] = [:]
+    for opening in openings { opening.emit(into: &slots, startBy: &startBy) }
+    self.slots = slots
+    self.startBy = startBy
     self.unplaced = unplaced
     self.unknown = unknown
   }

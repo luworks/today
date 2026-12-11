@@ -123,4 +123,77 @@ final class TimePreviewTests: XCTestCase {
     let event = AskSubject(kind: .event, title: "Call", start: at(0), minutes: 25)
     XCTAssertTrue(event.whenLabel(calendar: cal).contains("00:00, 25 min"))
   }
+
+  func testShorterSuggestionCanLeaveTheOnlyHourToWorkThatNeedsIt() {
+    let inputs = [task(30, by: at(11)), task(60, by: at(12))]
+    let gaps = [
+      DateInterval(start: at(9), end: at(10)),
+      DateInterval(start: at(10, 30), end: at(11)),
+    ]
+    let plan = TimePreview(reminders: inputs, gaps: gaps, range: today, now: at(9), calendar: cal)
+    XCTAssertTrue(plan.unplaced.isEmpty)
+    XCTAssertEqual(plan.slots.map(\.index), [1, 0])
+    XCTAssertEqual(plan.slots.map(\.interval), gaps)
+    XCTAssertEqual(plan.startBy, [0: at(10, 30), 1: at(9)])
+    let pinned = TimePreview(
+      reminders: inputs, gaps: gaps, range: today, now: at(9), calendar: cal, first: 0)
+    XCTAssertEqual(pinned.slots.map(\.index), [0])
+    XCTAssertEqual(pinned.unplaced.map(\.index), [1])
+  }
+
+  func testAnEarlierDeadlineCannotBeSacrificedToRepairAnotherSlot() {
+    let plan = TimePreview(
+      reminders: [task(30, by: at(10, 59)), task(60, by: at(12))],
+      gaps: [
+        DateInterval(start: at(9), end: at(10)), DateInterval(start: at(10, 30), end: at(11)),
+      ],
+      range: today, now: at(9), calendar: cal)
+    XCTAssertEqual(plan.slots.map(\.index), [0])
+    XCTAssertEqual(plan.unplaced.map(\.index), [1])
+    XCTAssertEqual(plan.startBy[0], at(9, 30))
+  }
+
+  func testStartByProtectsOtherWorkAndRoundsDownAtAFractionalBoundary() {
+    let plan = TimePreview(
+      reminders: [task(15, by: at(10)), task(30, by: at(10, 15)), task(20, by: at(14))],
+      gaps: [
+        DateInterval(start: at(9), end: at(10).addingTimeInterval(55)),
+        DateInterval(start: at(11), end: at(13)),
+      ], range: today, now: at(9), calendar: cal)
+    XCTAssertEqual(plan.startBy[0], at(9, 15))
+    XCTAssertEqual(plan.startBy[1], at(9, 30))
+    XCTAssertEqual(plan.startBy[2], at(12, 40))
+  }
+
+  func testRepairPreservesUniquenessAndAllDeadlinesAcrossSmallCalendars() {
+    for firstLength in [15, 30, 45, 60, 75] {
+      for secondLength in [10, 15, 30, 45, 60] {
+        let inputs = [
+          task(firstLength, by: at(11)), task(secondLength, by: at(12)),
+          task(15, by: at(12)), task(60, by: at(13)), task(20, by: at(14)),
+        ]
+        let gaps = [
+          DateInterval(start: at(9), end: at(10)), DateInterval(start: at(10, 30), end: at(11)),
+          DateInterval(start: at(11, 30), end: at(12, 20)),
+        ]
+        let plan = TimePreview(
+          reminders: inputs, gaps: gaps, range: today, now: at(9), calendar: cal)
+        XCTAssertEqual(
+          (plan.slots.map(\.index) + plan.unplaced.map(\.index)).sorted(), Array(inputs.indices))
+        var end = at(9)
+        for slot in plan.slots {
+          let item = inputs[slot.index]
+          XCTAssertGreaterThanOrEqual(slot.interval.start, end)
+          XCTAssertLessThanOrEqual(slot.interval.end, item.due!)
+          XCTAssertEqual(slot.interval.duration, Double(item.minutes) * 60)
+          XCTAssertTrue(
+            gaps.contains { $0.start <= slot.interval.start && slot.interval.end <= $0.end })
+          let by = plan.startBy[slot.index]!
+          XCTAssertGreaterThanOrEqual(by, slot.interval.start)
+          XCTAssertLessThanOrEqual(by.addingTimeInterval(slot.interval.duration), item.due!)
+          end = slot.interval.end
+        }
+      }
+    }
+  }
 }
