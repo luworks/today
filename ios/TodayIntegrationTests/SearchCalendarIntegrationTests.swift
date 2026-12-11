@@ -95,6 +95,10 @@
       try container.mainContext.save()
       try await Task.sleep(for: .milliseconds(100))
       #expect(reads == 2, "Removing a local mirror only changes memory filtering")
+      let afterRemoval = try searchLabels(host)
+      #expect(
+        afterRemoval.components(separatedBy: title).count == 2,
+        "The cached occurrence returns exactly once when its local mirror disappears")
       await calendar.setEnabled(false)
       try await Task.sleep(for: .milliseconds(100))
       #expect(reads == 2, "Disabling Calendar clears its snapshot without a range read")

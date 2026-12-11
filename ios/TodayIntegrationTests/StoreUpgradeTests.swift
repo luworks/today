@@ -59,8 +59,8 @@
         let checklistIDs: [UUID] = task.checklist.map(\.id)
         #expect(checklistIDs == [Self.uid(10), Self.uid(11)])
         #expect(task.due != nil)
-        let itemIDs: [Data] = thread.items.map(Self.encoded)
-        let expectedIDs: [Data] = [
+        let itemIDs: [Data] = try thread.items.map(Self.encoded)
+        let expectedIDs: [Data] = try [
           Self.encoded(task.persistentModelID), Self.encoded(meeting.persistentModelID),
           Self.encoded(wake.persistentModelID),
         ]
@@ -78,8 +78,12 @@
     }
 
     /// Compares persistent IDs by their complete encoding (decoded IDs don't compare reliably with `==`).
-    private static func encoded(_ id: PersistentIdentifier) -> Data {
-      (try? JSONEncoder().encode(id)) ?? Data()
+    private static func encoded(_ id: PersistentIdentifier) throws -> Data {
+      // JSON object key order is unspecified. Include every field, canonicalize the
+      // order, and fail the test if an identifier cannot be encoded.
+      let encoder = JSONEncoder()
+      encoder.outputFormatting = [.sortedKeys]
+      return try encoder.encode(id)
     }
   }
 #endif

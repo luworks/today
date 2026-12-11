@@ -226,6 +226,14 @@ public enum ActionPolicy {
   public static func asksForAction(_ text: String) -> Bool {
     let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !t.isEmpty, !FastLane.isReportedSpeech(t) else { return false }
+    // A clock answer can resolve a pending request for one specific item. By itself it
+    // grants no permission for another tool call, even when routing returns .unsure.
+    if RegexCache.containsMatch(
+      #"^[0-9]{1,2}(?:[:：][0-9]{2})?\s*(?:[ap]\.?m\.?|点(?:钟|半)?)?$"#,
+      in: t, caseInsensitive: true)
+    {
+      return false
+    }
     if ChatRouting.intent(t) != .conversation, !OneOffReminderRequest.isQuestion(t) { return true }
     // A polite request is phrased as a question; read what it asks for.
     guard
