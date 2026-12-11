@@ -31,6 +31,8 @@
     @State private var external: [ExternalEvent] = []
     @State private var loaded: Read?
     @State private var days: Int
+    @State private var selecting = false
+    @State private var selected: PersistentIdentifier?
     @State private var first: PersistentIdentifier?
     @State private var estimates: [PersistentIdentifier: Int] = [:]
     @State private var editing: OneTask?
@@ -47,6 +49,7 @@
       self.request = request
       self.session = session
       _days = State(initialValue: request.days)
+      _selected = State(initialValue: request.selected)
       _first = State(initialValue: request.selected)
     }
 
@@ -112,10 +115,11 @@
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
           ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
-          if first != nil || !estimates.isEmpty || pause != nil {
+          if selected != nil || first != nil || !estimates.isEmpty || pause != nil {
             ToolbarItem(placement: .confirmationAction) {
               Button("Reset") {
                 pause = nil
+                selected = nil
                 first = nil
                 estimates = [:]
               }
@@ -153,14 +157,16 @@
       date.plannerFormatted(date: .omitted, time: .shortened, runtime: presentation.runtime)
     }
 
-    private func candidates(range: DateInterval, now: Date) -> [OneTask] {
+    private func candidates(range: DateInterval, now: Date, extras: Bool = false) -> [OneTask] {
       let cal = presentation.calendar
       let settled =
         cal.isDate(range.start, inSameDayAs: now)
         ? session.actions.focus.activeSettledIdentities(on: now, calendar: cal) : []
       return tasks.filter { task in
         guard !task.isDeleted, !task.isDone, task.repeatRule == nil else { return false }
-        if task.persistentModelID != request.selected {
+        if extras {
+          if let due = task.due, due < range.end { return false }
+        } else if task.persistentModelID != selected {
           guard let due = task.due, due >= range.start, due < range.end else { return false }
         }
         if !settled.isEmpty,
@@ -194,9 +200,14 @@
       let busy = entries.filter(\.blocksTime).map { DateInterval(start: $0.start, end: $0.end) }
       let gaps = TimePreview.gaps(
         in: range, busy: work.includingWork(in: busy), now: now, calendar: cal)
+      let choice = reminders.firstIndex { $0.persistentModelID == selected }
+      let extra = choice.flatMap { index -> Int? in
+        if let due = reminders[index].due, due >= range.start, due < range.end { return nil }
+        return index
+      }
       let trial = TimeTrial(
         reminders: inputs, gaps: gaps, range: range, now: now, calendar: cal,
-        selected: reminders.firstIndex { $0.persistentModelID == request.selected },
+        selected: choice,
         first: reminders.firstIndex { $0.persistentModelID == first }, pause: pause)
       let preview = trial.plan
       if currentDay, let occupied = work.occupied {
@@ -220,7 +231,38 @@
       } else {
         Text("No calendar openings between 8 AM and 9 PM.").foregroundStyle(.secondary)
       }
-      if let selected = request.selected, !(currentDay && work.running.contains(selected)),
+      if let extra {
+        let task = reminders[extra]
+        Section("Trying in this preview") {
+          if preview.unknown.contains(extra) {
+            row(task, detail: "How long would it take?")
+          } else {
+            if let slot = preview.slots.first(where: { $0.index == extra }) {
+              LabeledContent(task.title, value: moment(slot.interval.start))
+            } else {
+              Label(task.title + " · No slot", systemImage: "exclamationmark.circle")
+            }
+          }
+          Button("Remove from preview", systemImage: "minus.circle") { removeChoice() }
+        }
+      } else if tasks.contains(where: { task in
+        !task.isDeleted && (task.due == nil || (task.due ?? .distantPast) >= range.end)
+          && (!currentDay || !work.running.contains(task.persistentModelID))
+      }) {
+        Button("Try another reminder", systemImage: "plus.circle") { selecting = true }
+          .accessibilityHint("Preview an undated or later reminder from any list.")
+          .sheet(isPresented: $selecting) {
+            let options = candidates(range: range, now: now, extras: true).filter {
+              !currentDay || !work.running.contains($0.persistentModelID)
+            }
+            TrialPicker(tasks: options, due: { session.ledger.timeLabel($0) }) { id in
+              selected = id
+              first = id
+              selecting = false
+            }
+          }
+      }
+      if let selected, !(currentDay && work.running.contains(selected)),
         !reminders.contains(where: { $0.persistentModelID == selected })
       {
         Text("This reminder is no longer available for this preview.").foregroundStyle(.secondary)
@@ -234,8 +276,19 @@
               reminders[issue.index], detail: start.map { "Previously fit at " + $0 },
               warning: true)
           }
-          Button(trial.resume == nil ? "Use deadline order" : "Restore earlier start") {
-            if trial.resume != nil { pause = nil } else { first = nil }
+          Button(
+            trial.resume != nil
+              ? "Restore earlier start"
+              : extra == nil ? "Use deadline order" : "Remove from preview"
+          ) {
+            if trial.resume != nil {
+              pause = nil
+            } else if extra != nil {
+              removeChoice()
+              first = nil
+            } else {
+              first = nil
+            }
           }
           .accessibilityIdentifier("findTime.restore")
         } header: {
@@ -274,9 +327,10 @@
           }
         }
       }
-      if !preview.unknown.isEmpty {
+      let unknown = preview.unknown.filter { $0 != extra }
+      if !unknown.isEmpty {
         Section {
-          ForEach(preview.unknown, id: \.self) { index in row(reminders[index], detail: nil) }
+          ForEach(unknown, id: \.self) { index in row(reminders[index], detail: nil) }
         } header: {
           Text("Time needed")
         } footer: {
@@ -311,6 +365,12 @@
             + " · 8 AM–9 PM. Allow for travel, all-day plans and subscribed calendars. Deadlines guide the order. A shorter task can move to make room. Try first keeps your choice in its first opening."
         )
       }
+    }
+
+    private func removeChoice() {
+      if first == selected { first = nil }
+      if let selected { estimates[selected] = nil }
+      selected = nil
     }
 
     private func moment(_ date: Date) -> String {
@@ -397,6 +457,10 @@
             }
           }
           if let active {
+            if selected != nil || first != nil {
+              Text("Comparing the same work and order with and without this break.")
+                .foregroundStyle(.secondary)
+            }
             Text(
               skippingToday
                 ? "Keeping the rest of today free" : "Preview from " + moment(active.until)
@@ -557,6 +621,57 @@
                   "Try " + DurationLabel.text(minutes: value) + " for " + task.title)
             }
           }
+        }
+      }
+    }
+  }
+
+  private struct TrialPicker: View {
+    let tasks: [OneTask]
+    let due: (Date) -> String
+    let choose: (PersistentIdentifier) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+
+    var body: some View {
+      let matches = tasks.reversed().filter {
+        search.isEmpty || $0.title.localizedStandardContains(search)
+          || $0.listName.localizedStandardContains(search)
+      }
+      NavigationStack {
+        List {
+          Section {
+            ForEach(matches, id: \.persistentModelID) { task in
+              Button {
+                choose(task.persistentModelID)
+              } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                  Text(task.title).foregroundStyle(.primary).lineLimit(2)
+                  let length =
+                    ReminderEstimate(minutes: task.durationMinutes).selection
+                    .map { DurationLabel.text(minutes: $0) } ?? "Time needed"
+                  let when = task.due.map { "Due " + due($0) } ?? "No date"
+                  Text(
+                    [task.listName, when, length].filter { !$0.isEmpty }.joined(separator: " · ")
+                  )
+                  .font(.footnote).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+              }.buttonStyle(.plain)
+            }
+            if matches.isEmpty { Text("No matching reminders").foregroundStyle(.secondary) }
+          } header: {
+            Text("No date or due later")
+          } footer: {
+            Text("Try one first and see what would move. Its date stays the same.")
+          }
+        }
+        .navigationTitle("Try a Reminder")
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $search, prompt: "Reminder or list")
+        .toolbar {
+          ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
         }
       }
     }

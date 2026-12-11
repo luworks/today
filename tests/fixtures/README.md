@@ -254,7 +254,7 @@ The small inline synthetic examples live in `ios/Eval/Tests/OneLogicTests/`. `Ho
 
 Standalone numeric clock replies in `ActionPolicyTests.swift` are inline. The mounted Search regression reuses its synthetic calendar occurrence after the local mirror is removed. The upgrade test compares each complete identifier with sorted JSON keys using the existing `old.store` fixture.
 
-`HourOutlookTests.swift` also uses fixed synthetic UTC openings and both 2026 Los Angeles daylight-saving transitions for anchored breaks, end-of-day alternatives, early next-day deadlines and restored priority order.
+`HourOutlookTests.swift` also uses fixed synthetic UTC openings and both 2026 Los Angeles daylight-saving transitions for anchored breaks, end-of-day alternatives, early next-day deadlines and restored priority order. A 30-minute review competes with a 45-minute proposal in one hour, including undated, later, unknown and interrupted variants.
 
 ### Leaving work on time
 

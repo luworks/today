@@ -64,12 +64,14 @@ package struct TimeTrial {
     reminders: [GapFit.Reminder], gaps: [DateInterval], range: DateInterval, now: Date,
     calendar: Calendar, selected: Int?, first: Int?, pause: WorkPause?
   ) {
+    // Compare taking on extra work with the original deadlines. When trying a break,
+    // hold that work and its priority fixed so only the cost of the break is shown.
+    let resume = pause?.active(at: now)?.until
     let baseline = TimePreview(
       reminders: reminders, gaps: gaps, range: range, now: now, calendar: calendar,
-      selected: selected, first: pause?.active(at: now) == nil ? nil : first)
-    let resume = pause?.active(at: now)?.until
+      selected: resume == nil ? nil : selected, first: resume == nil ? nil : first)
     self.resume = resume
-    guard resume != nil || first != nil else {
+    guard resume != nil || first != nil || selected != nil else {
       plan = baseline
       previousStarts = [:]
       nextOpening = gaps.first
