@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "about": "Synthetic busy evening. Use the TodayMock clock at 18:00. There are 90 minutes before dinner. A review due tomorrow morning needs 60 minutes and cannot fit after 08:00 tomorrow.",
+  "lists": [
+    { "name": "Work", "color": 2 },
+    { "name": "Home", "color": 1 }
+  ],
+  "reminders": [
+    { "title": "Review the handoff", "list": "Work", "minutes": 60, "due": { "day": 1, "time": "08:30" } },
+    { "title": "Confirm the address", "list": "Home", "minutes": 15, "due": { "day": 0, "time": "19:00" } },
+    { "title": "Edit the whole chapter", "list": "Work", "minutes": 120, "due": { "day": 0, "time": "20:00" } },
+    { "title": "Choose a gift", "list": "Home", "due": { "day": 0 } },
+    { "title": "Read the follow-up", "list": "Work", "minutes": 15, "due": { "day": 1, "time": "10:00" } }
+  ],
+  "events": [
+    { "title": "Dinner", "start": { "day": 0, "time": "19:30" }, "minutes": 90 }
+  ],
+  "alarms": [],
+  "chats": []
+}

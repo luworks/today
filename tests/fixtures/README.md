@@ -255,3 +255,7 @@ The small inline synthetic examples live in `ios/Eval/Tests/OneLogicTests/`. `Ho
 Standalone numeric clock replies in `ActionPolicyTests.swift` are inline. The mounted Search regression reuses its synthetic calendar occurrence after the local mirror is removed. The upgrade test compares each complete identifier with sorted JSON keys using the existing `old.store` fixture.
 
 `HourOutlookTests.swift` also uses fixed synthetic UTC openings and both 2026 Los Angeles daylight-saving transitions for anchored breaks, end-of-day alternatives, early next-day deadlines and restored priority order.
+
+### Leaving work on time
+
+Use TodayMock with `-uiTesting -uiTestingNow 18:00 -dataset <absolute path to early-promise.json>`. [early-promise.json](early-promise.json) sets up a 90-minute gap, followed by dinner. Open the seven-day Find Time view. The 15-minute address check and 60-minute handoff fit before dinner. A 30-minute delay displaces the handoff. The chapter was already too long and the gift still needs an estimate. Stopping today displaces the address check too. Restoring the earlier start must keep each deadline intact. This is a manual acceptance scenario.
