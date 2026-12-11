@@ -72,6 +72,52 @@ final class HourOutlookTests: XCTestCase {
     XCTAssertEqual(reset.plan.unplaced.map(\.index), [1, 2])
   }
 
+  func testTakingOnAReviewShowsThePromiseItCostsAndRemovalRestoresIt() {
+    for due in [nil, at(1500)] {
+      let review = GapFit.Reminder(minutes: 30, due: due, dueHasTime: due != nil)
+      let tasks = [work(45, due: 60), review, work(90, due: 60)]
+      func preview(_ choice: Int?, pause: WorkPause? = nil) -> TimeTrial {
+        TimeTrial(
+          reminders: tasks, gaps: [span(0, 60)], range: span(0, 90),
+          now: at(0), calendar: calendar, selected: choice, first: choice, pause: pause)
+      }
+      let trying = preview(1)
+      XCTAssertEqual(trying.plan.slots.map(\.index), [1])
+      XCTAssertEqual(trying.displaced, [0])
+      XCTAssertEqual(trying.previousStarts, [0: at(0)])
+      XCTAssertEqual(trying.gained, [1])
+      let delayed = preview(1, pause: WorkPause(opening: span(0, 60), minutes: 15))
+      XCTAssertEqual(delayed.delayed, [1: at(0)])
+      XCTAssertTrue(delayed.displaced.isEmpty)
+      let restored = preview(nil)
+      XCTAssertEqual(restored.plan.slots.map(\.index), [0])
+      XCTAssertEqual(restored.plan.unplaced.map(\.index), [2])
+      XCTAssertEqual(tasks[1].due, due)
+    }
+  }
+
+  func testExtraWorkInDeadlineOrderIsComparedToTheOriginalPlan() {
+    let tasks = [
+      work(15, due: 30), GapFit.Reminder(minutes: 30, due: nil, dueHasTime: false),
+      work(15, due: -30),
+    ]
+    let extra = TimeTrial(
+      reminders: tasks, gaps: [span(0, 60)], range: span(0, 90), now: at(0),
+      calendar: calendar, selected: 1, first: nil, pause: nil)
+    XCTAssertEqual(extra.gained, [1])
+    XCTAssertEqual(extra.plan.slots.map(\.index), [0, 1])
+    XCTAssertEqual(extra.plan.slots.last?.interval, span(15, 45))
+    XCTAssertTrue(extra.plan.unplaced.isEmpty)
+    var uncertain = tasks
+    uncertain[1].minutes = GapFit.unstatedMinutes
+    let unknown = TimeTrial(
+      reminders: uncertain, gaps: [span(0, 60)], range: span(0, 90), now: at(0),
+      calendar: calendar, selected: 1, first: 1, pause: nil)
+    XCTAssertEqual(unknown.plan.unknown, [1])
+    XCTAssertTrue(unknown.displaced.isEmpty)
+    XCTAssertEqual(unknown.plan.slots.map(\.index), [0])
+  }
+
   func testDelayStartsFromFirstOpeningAndDoesNotPushTomorrowBackTwice() {
     let trial = TimeTrial(
       reminders: [work(30, due: 1500)], gaps: [span(10, 40), span(1440, 1500)],
