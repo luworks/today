@@ -181,9 +181,7 @@
             .modifier(AskBackdropBehavior(model: askOverlay))
             .background(Color(.systemBackground))
             .background {
-              HomeDrawerPan(
-                drawer: drawer, askOverlay: askOverlay, width: width,
-                edgeSwipeEnabled: edgeSwipeEnabled, openSidebarFromAsk: openSidebarFromAsk)
+              if lens != .day { drawerPan(width: width) }
             }
             .modifier(
               DrawerMainSlide(
@@ -424,6 +422,12 @@
       context.insert(OneTask(title: args[i + 1]))
     }
 
+    private func drawerPan(width: CGFloat) -> some View {
+      HomeDrawerPan(
+        drawer: drawer, askOverlay: askOverlay, width: width, agenda: lens == .day,
+        edgeSwipeEnabled: edgeSwipeEnabled, openSidebarFromAsk: openSidebarFromAsk)
+    }
+
     private var page: some View {
       VStack(spacing: 0) {
         Color.clear
@@ -437,14 +441,18 @@
           .accessibilityAction { drawer.set(open: true) }
           .accessibilityIdentifier("Open menu")
           .frame(maxWidth: .infinity, alignment: .leading)
-        if !listPushed { lensRow }
         Group {
           switch lens {
           case .day:
             MonthCalendar(
               calendar: session.calendar, day: $todayDay, foldKey: "today.today.monthWeekMode",
               startsFolded: true, namesMonth: true,
-              monthAccessory: AnyView(TodayHealthSummary(isToday: showsToday)),
+              monthAccessory: AnyView(
+                HStack(spacing: 8) {
+                  TodayHealthSummary(isToday: showsToday)
+                  addPill
+                }
+              ),
               monthMarks: monthMarks
             ) { _ in
               DayAgenda(
@@ -461,6 +469,11 @@
                   timePreview = FindTimeRequest(day: todayDay, days: 7, selected: nil)
                 }, workTimers: workTimers
               )
+              .background {
+                GeometryReader { geometry in
+                  drawerPan(width: geometry.size.width * DrawerLayout.widthFraction)
+                }
+              }
               .overlay(alignment: .bottom) {
                 DrawerGatedUndoToast(drawer: drawer, isVisible: !keyboardUp)
               }
@@ -560,30 +573,6 @@
           ).performanceDestination("alarm.editor")
         }
       }
-    }
-
-    /// Day · Week · Month · Year, and + at the right end. Reminders opens from the sidebar.
-    private var lensRow: some View {
-      ViewThatFits(in: .horizontal) {
-        lensPills(fixed: true)
-        ScrollView(.horizontal, showsIndicators: false) { lensPills(fixed: false) }
-      }
-      .padding(.top, 2)
-      .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-      .sensoryFeedback(InteractionFeedback.selection, trigger: lens)
-    }
-
-    private func lensPills(fixed: Bool) -> some View {
-      HStack(spacing: PillStyle.spacing) {
-        ForEach([TodayLens.day, .week, .month, .year]) { item in
-          PillButton(
-            title: item.title, isSelected: lens == item, identifier: "today.lens.\(item.rawValue)"
-          ) { select(item) }
-        }
-        if fixed { Spacer(minLength: 0) }
-        addPill
-      }
-      .padding(.horizontal, 20)
     }
 
     private var addPill: some View {
@@ -807,7 +796,7 @@
       GlassEffectContainer(spacing: 10) {
         HStack(spacing: 10) {
           HStack(spacing: 0) {
-            if listPushed {
+            if lens != .day {
               plusButton {
                 Image(systemName: "plus")
                   .font(ButtonConfiguration.Icon.font)
@@ -878,6 +867,13 @@
       .accessibilityLabel("Today")
       .accessibilityValue(marked ? "Showing another day" : "")
       .accessibilityIdentifier("today.button")
+      .contextMenu {
+        ForEach([TodayLens.day, .week, .month, .year]) { item in
+          Button(item.title) { select(item) }
+            .accessibilityIdentifier("today.lens.\(item.rawValue)")
+        }
+      }
+      .sensoryFeedback(InteractionFeedback.selection, trigger: lens)
     }
 
     private var askField: some View {
@@ -888,7 +884,7 @@
           .font(.body)
           .foregroundStyle(.secondary)
           .lineLimit(1)
-          .padding(.leading, listPushed ? 4 : 14)
+          .padding(.leading, lens == .day ? 14 : 4)
           .frame(
             maxWidth: .infinity, minHeight: ButtonConfiguration.minimumHitSize, alignment: .leading
           )
@@ -1085,18 +1081,25 @@
     let drawer: DrawerModel
     let askOverlay: AskOverlayModel
     let width: CGFloat
+    let agenda: Bool
     let edgeSwipeEnabled: Bool
     let openSidebarFromAsk: () -> Void
 
     var body: some View {
       DrawerPan(
         isEnabled: !drawer.isOpen && (askOverlay.isVisible || edgeSwipeEnabled),
+        onAgenda: agenda && !askOverlay.isVisible,
         changed: { translation in
-          if !askOverlay.isVisible { drawer.dragChanged(translation: translation) }
+          if !askOverlay.isVisible {
+            drawer.dragChanged(translation: translation, directionConfirmed: agenda)
+          }
         },
         ended: { translation, projected in
           if askOverlay.isVisible {
             if translation.width > 60 { openSidebarFromAsk() }
+          } else if agenda {
+            drawer.set(
+              open: AgendaSwipe.shouldOpen(distance: translation.width, projected: projected))
           } else {
             drawer.dragEnded(width: width, projected: projected)
           }

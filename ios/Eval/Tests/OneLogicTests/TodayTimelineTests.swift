@@ -21,20 +21,28 @@ struct TodayTimelineTests {
     Item(start: at(hour, minute), end: at(hour, minute + minutes), kind: .event)
   }
 
-  @Test func finishedItemsLeaveTodayAndOpenOverdueRemindersStay() {
+  @Test func endedEventsAndOpenOverdueRemindersStayOnToday() {
     let now = at(12)
-    #expect(TodayTimeline.isFinished(event(8, 0, minutes: 30), now: now))
-    #expect(!TodayTimeline.isFinished(event(11, 30, minutes: 60), now: now))
-    #expect(TodayTimeline.isFinished(Item(start: at(8), kind: .alarm), now: now))
-    #expect(!TodayTimeline.isFinished(Item(start: at(13), kind: .alarm), now: now))
-    #expect(!TodayTimeline.isFinished(Item(start: at(8), kind: .reminder), now: now))
-    #expect(TodayTimeline.isFinished(Item(start: at(8), kind: .reminder, isDone: true), now: now))
-    #expect(TodayTimeline.isFinished(Item(start: at(15), kind: .reminder, isDone: true), now: now))
+    #expect(!TodayTimeline.isHidden(event(8, 0, minutes: 30), now: now))
+    #expect(!TodayTimeline.isHidden(event(11, 30, minutes: 60), now: now))
+    #expect(TodayTimeline.isHidden(Item(start: at(8), kind: .alarm), now: now))
+    #expect(!TodayTimeline.isHidden(Item(start: at(13), kind: .alarm), now: now))
+    #expect(!TodayTimeline.isHidden(Item(start: at(8), kind: .reminder), now: now))
+    #expect(TodayTimeline.isHidden(Item(start: at(8), kind: .reminder, isDone: true), now: now))
+    #expect(TodayTimeline.isHidden(Item(start: at(15), kind: .reminder, isDone: true), now: now))
+  }
+
+  @Test func crossingEventEndKeepsItsRowWhileTheAlarmLeaves() {
+    let items = [event(8, 0, minutes: 30), Item(start: at(8, 30), kind: .alarm)]
+    #expect(
+      TodayTimeline.rows(items: items, free: [], now: at(8, 30)) == [.item(0), .now, .item(1)])
+    #expect(TodayTimeline.rows(items: items, free: [], now: at(8, 31)) == [.item(0), .now])
+    #expect(TodayTimeline.rows(items: items, free: [], now: nil) == [.item(0), .item(1)])
   }
 
   @Test func otherDaysKeepEveryItem() {
-    #expect(!TodayTimeline.isFinished(event(8, 0, minutes: 30), now: nil))
-    #expect(!TodayTimeline.isFinished(Item(start: at(8), kind: .reminder, isDone: true), now: nil))
+    #expect(!TodayTimeline.isHidden(event(8, 0, minutes: 30), now: nil))
+    #expect(!TodayTimeline.isHidden(Item(start: at(8), kind: .reminder, isDone: true), now: nil))
   }
 
   @Test func onlyOpenPastRemindersAreLate() {
@@ -53,7 +61,7 @@ struct TodayTimelineTests {
     ]
     let free = [DateInterval(start: at(10), end: at(14)), DateInterval(start: at(9), end: at(9))]
     let rows = TodayTimeline.rows(items: items, free: free, now: at(11))
-    #expect(rows == [.item(2), .free(1), .free(0), .now, .item(0)])
+    #expect(rows == [.item(2), .item(1), .free(1), .free(0), .now, .item(0)])
   }
 
   @Test func nowIsALineBeforeTheGapStartingNow() {

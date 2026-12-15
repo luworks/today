@@ -589,6 +589,10 @@
       _ items: DayItems, rows: [TimelineItem], dayStart: Date, isPast: Bool, calendar cal: Calendar
     ) -> some View {
       if isPast {
+        ForEach(rows) { item in
+          dayItemRow(item, isPast: true, calendar: cal)
+            .listRowBackground(Color.clear)
+        }
         if historyDay == dayStart {
           ForEach(history.facts.filter(\.isPrimary)) { fact in
             HistoricalFactRow(fact: fact, todayStyle: true)
@@ -601,7 +605,8 @@
               }
             }
           }
-          if history.facts.isEmpty {
+          if history.facts.isEmpty, rows.isEmpty, items.allDay.isEmpty, items.externalAllDay.isEmpty
+          {
             Text("No recorded actions").foregroundStyle(.secondary)
           }
         }
@@ -669,7 +674,7 @@
     private func ribbonMarks(_ plan: DayPlan, isToday: Bool) -> [DayRibbon.Mark] {
       let current = isToday ? now : nil
       return zip(plan.planned, plan.marks).filter {
-        !TodayTimeline.isFinished($0.1, now: current)
+        !TodayTimeline.isHidden($0.1, now: current)
       }.map { item, entry in
         let repeats: Bool = if case .due(let task) = item { task.repeats != nil } else { false }
         return DayRibbon.Mark(
@@ -1114,11 +1119,6 @@
       on day: Date, now: Date, calendar cal: Calendar, isPast: Bool, isToday: Bool,
       settlesToday: Bool, settledIDs: Set<FocusIdentity>
     ) -> DayItems {
-      if isPast {
-        // Past rows contain only recorded actions, never mutable source models or bare plans.
-        return DayItems(allDay: [], externalAllDay: [], timeline: [], anytime: [])
-      }
-
       let local = events.filter { $0.externalID == nil || !calendar.usesSystemEventSnapshots }
       let external = calendar.events(on: day, excluding: Set(local.compactMap(\.externalID)))
       var allDay: [DayItems.LocalAllDay] = []
@@ -1144,6 +1144,11 @@
       for e in external where !e.isAllDay {
         timeline.append(.external(e))
         if e.blocksTime { busy.append(DateInterval(start: e.start, end: e.end)) }
+      }
+      if isPast {
+        return DayItems(
+          allDay: allDay, externalAllDay: external.filter(\.isAllDay),
+          timeline: timeline.sorted { $0.start < $1.start }, anytime: [])
       }
       let open = tasks.filter {
         !$0.isDone

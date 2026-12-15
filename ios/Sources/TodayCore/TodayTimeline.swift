@@ -43,14 +43,18 @@ public enum TodayTimeline {
     return item.kind == .reminder && !item.isDone && item.start < now
   }
 
-  public static func isFinished(_ item: Item, now: Date?) -> Bool {
+  public static func isHidden(_ item: Item, now: Date?) -> Bool {
     guard let now else { return false }
-    return item.kind == .reminder ? item.isDone : item.stop < now
+    switch item.kind {
+    case .event: return false
+    case .alarm: return item.stop < now
+    case .reminder: return item.isDone
+    }
   }
 
   public static func rows(items: [Item], free: [DateInterval], now: Date?) -> [Row] {
     var entries: [(date: Date, rank: Int, order: Int, row: Row)] =
-      items.indices.filter { !isFinished(items[$0], now: now) }.map {
+      items.indices.filter { !isHidden(items[$0], now: now) }.map {
         (items[$0].start, 0, $0, Row.item($0))
       }
       + free.indices.map {

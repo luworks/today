@@ -10,7 +10,7 @@
   /// lifts; moving then begins the drag, and staying still fails so the system row menu takes the contact.
   /// Only the List pan and long-press menus wait; taps and descendant row swipes stay independent.
   @MainActor
-  final class TimelineHoldDragRecognizer: UIGestureRecognizer {
+  final class TimelineHoldDragRecognizer: UIGestureRecognizer, DrawerBlockingDrag {
     private static let liftDelay: TimeInterval = 0.35
     /// How long a lifted row waits for movement; the menu opens when this ends. Has to cover the
     /// time to feel the lift and start moving.
