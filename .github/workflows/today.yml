@@ -21,7 +21,7 @@ concurrency:
   group: today-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || '' }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 env:
-  # Only same-repository PRs and main pushes use the dedicated Mac mini.
+  # Only same-repository PRs and main pushes use the shared Mac mini.
   # Unset TODAY_MAC_MINI_XCODE to send new jobs back to the hosted image.
   DEVELOPER_DIR: >-
     ${{ (github.event_name == 'push' || (github.event_name == 'pull_request' && github.base_ref == 'main' &&
@@ -34,7 +34,7 @@ jobs:
       ${{ vars.TODAY_MAC_MINI_XCODE != '' &&
       (github.event_name == 'push' || (github.event_name == 'pull_request' && github.base_ref == 'main' &&
       github.event.pull_request.head.repo.full_name == github.repository)) &&
-      'today-mac-mini' || 'xcode-27' }}
+      'luworks-mac-mini' || 'xcode-27' }}
     timeout-minutes: 10
     permissions:
       contents: read
