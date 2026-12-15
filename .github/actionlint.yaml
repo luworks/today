@@ -4,4 +4,4 @@
 self-hosted-runner:
   labels:
     - xcode-27
-    - today-mac-mini
+    - luworks-mac-mini
