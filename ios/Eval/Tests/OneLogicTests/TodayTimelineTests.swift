@@ -85,13 +85,14 @@ struct TodayTimelineTests {
     #expect(TodayTimeline.rows(items: items, free: [], now: nil) == [.item(0)])
   }
 
-  @Test func rowsDropFinishedItemsAtOnce() {
+  @Test func rowsKeepEndedEventsAndOpenRemindersButDropCompletedReminders() {
     let items = [
       event(8, 0, minutes: 30), Item(start: at(8), kind: .reminder),
       Item(start: at(9), kind: .reminder, isDone: true),
       Item(start: at(11), kind: .reminder, isDone: true),
     ]
-    #expect(TodayTimeline.rows(items: items, free: [], now: at(10)) == [.item(1), .now])
+    #expect(
+      TodayTimeline.rows(items: items, free: [], now: at(10)) == [.item(0), .item(1), .now])
   }
 
   @Test func viewportSpansTheVisibleRows() {
