@@ -23,7 +23,7 @@
       self.configuration = configuration
     }
 
-    /// The signed-in account with cloud upload consent; nil means the agent is unavailable.
+    /// The signed-in account; nil means the agent is unavailable.
     @Sendable public static func live() -> Configuration? {
       #if DEBUG && targetEnvironment(simulator)
         // QA only: an unreachable endpoint stands in for airplane mode (the Simulator has none).
@@ -97,6 +97,9 @@
               for try await byte in bytes {
                 body.append(byte)
                 if body.count > 65_536 { break }
+              }
+              if status == 401 {
+                await AIAccount.shared.sessionRejected(token: configuration.bearer)
               }
               let failure = LunaStreamDecoder.failure(status: status, body: body)
               Self.log.info(

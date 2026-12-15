@@ -9,8 +9,7 @@ IOS = ROOT / 'ios'
 GROUP = 'group.com.luworks.today'
 ENTITLEMENTS = ('One', 'TodayWidgets', 'ShareExtension')
 USAGE_KEYS = ('NSCalendarsFullAccessUsageDescription', 'NSRemindersFullAccessUsageDescription',
-              'NSHealthShareUsageDescription', 'NSHealthUpdateUsageDescription', 'NSMicrophoneUsageDescription',
-              'NSSpeechRecognitionUsageDescription')
+              'NSHealthShareUsageDescription', 'NSHealthUpdateUsageDescription', 'NSMicrophoneUsageDescription')
 
 
 def settings(name):
@@ -45,6 +44,14 @@ class ConfigTests(unittest.TestCase):
         for key in USAGE_KEYS:
             with self.subTest(key=key):
                 self.assertTrue(release.get('INFOPLIST_KEY_' + key), 'Missing required permission purpose string')
+
+    def test_dictation_requires_only_microphone_access(self):
+        for target in ('Today', 'TodayMock'):
+            for configuration in ('Debug', 'Release'):
+                with self.subTest(target=target, configuration=configuration):
+                    info = settings(f'{target}-{configuration}')
+                    self.assertTrue(info.get('INFOPLIST_KEY_NSMicrophoneUsageDescription'))
+                    self.assertNotIn('INFOPLIST_KEY_NSSpeechRecognitionUsageDescription', info)
 
     def test_release_app_declares_exempt_encryption_so_testflight_skips_compliance(self):
         self.assertEqual(settings('Today-Release').get('INFOPLIST_KEY_ITSAppUsesNonExemptEncryption'), 'NO')

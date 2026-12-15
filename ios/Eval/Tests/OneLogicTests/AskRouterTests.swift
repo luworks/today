@@ -20,6 +20,83 @@ final class AskRouterTests: XCTestCase {
       now: now, calendar: calendar)
   }
 
+  func testSpokenListsNeverCollapseIntoOneReminder() {
+    for text in [
+      "明早九点提醒我买菜，下午三点和 Alex 开会。",
+      "明天提醒我取快递。再帮我加个日程，晚上七点聚餐。",
+      "明早七点叫醒我，九点提醒我买菜，下午三点开会。",
+      "明天提醒我买菜，后天交电费。",
+      "提醒我买菜，再帮我加一个提醒给妈妈打电话。",
+    ] {
+      XCTAssertTrue(plan(text).useAgent, text)
+      XCTAssertNil(FastLane.localPreview(text, items: [], now: now, calendar: calendar), text)
+      XCTAssertTrue(ActionPolicy.asksForAction(text), text)
+    }
+    guard case .directReminder(let item) = plan("明天上午九点提醒我买牛奶和面包。").decision else {
+      return XCTFail("A list of groceries remains a single errand")
+    }
+    XCTAssertEqual(item.title, "买牛奶和面包")
+    XCTAssertEqual(item.hour, 9)
+  }
+
+  func testSpokenCorrectionsDoNotAuthorizeAWrongTime() {
+    for text in [
+      "明天三点提醒我出发，不对是四点。", "帮我定个七点的闹钟。说错了，八点。",
+      "提醒我周四，不对，周五下午两点买面包", "提醒我明天九点不对十点开会",
+    ] {
+      XCTAssertEqual(plan(text).decision, .clarifyCorrection, text)
+      XCTAssertFalse(ActionPolicy.asksForAction(text), text)
+      XCTAssertNil(FastLane.localPreview(text, items: [], now: now, calendar: calendar), text)
+    }
+    XCTAssertTrue(ActionPolicy.asksForAction("提醒我核对不对账的款项"))
+  }
+
+  func testExplicitSpokenCalendarRequestsReachTheAgentAsEvents() {
+    for (text, title) in [
+      ("帮我加个日程，明天下午三点看牙。", "看牙"), ("明天下午三点添加一个日历事件，去接机。", "去接机"),
+      ("请帮我新建一个日程，明天下午三点拍照。", "拍照"),
+    ] {
+      XCTAssertTrue(plan(text).useAgent, text)
+      XCTAssertTrue(ActionPolicy.asksForAction(text), text)
+      let local = FastLane.localPreview(text, items: [], now: now, calendar: calendar)
+      XCTAssertEqual(local?.kind, .event, text)
+      XCTAssertEqual(local?.title, title, text)
+      XCTAssertEqual(local?.hour, 15, text)
+    }
+    XCTAssertFalse(ChatRouting.requestsEvent("明天提醒我添加一个日程"))
+    XCTAssertFalse(ChatRouting.requestsEvent("他说要添加一个日历事件"))
+    XCTAssertFalse(ActionPolicy.asksForAction("怎么添加一个日程？"))
+    XCTAssertFalse(ActionPolicy.asksForAction("添加一个日历事件需要什么权限"))
+  }
+
+  func testOfflineWakeUpWithoutAClockAsksForTimeInsteadOfFindingAFreeSlot() throws {
+    let text = "明天上午叫我起床"
+    let alarm = try XCTUnwrap(FastLane.localPreview(text, items: [], now: now, calendar: calendar))
+    XCTAssertTrue(alarm.ringsAsAlarm)
+    XCTAssertNil(alarm.hour)
+    XCTAssertNil(alarm.timeWindow)
+    XCTAssertFalse(ActionPolicy.autoAddReady(alarm))
+  }
+
+  func testSpokenClocksAndMeetingRanges() {
+    let alarm = CaptureParser.parse("明早六点四十五", now: now, calendar: calendar, alarm: true)
+    XCTAssertEqual(alarm.hour, 6)
+    XCTAssertEqual(alarm.minute, 45)
+    XCTAssertEqual(calendar.component(.day, from: alarm.day), 2)
+    for (words, hour, minute, duration) in [
+      ("明天下午两点十五分到三点四十五分", 14, 15, 90),
+      ("明天上午十一点半到下午一点", 11, 30, 90),
+      ("明天下午两点一刻到下午四点半", 14, 15, 135),
+      ("明天上午 9 点 15 分到 10 点 30 分", 9, 15, 75),
+    ] {
+      let event = CaptureParser.parse(words, now: now, calendar: calendar)
+      XCTAssertEqual(event.hour, hour, words)
+      XCTAssertEqual(event.minute, minute, words)
+      XCTAssertEqual(event.durationMinutes, duration, words)
+      XCTAssertEqual(calendar.component(.day, from: event.day), 2, words)
+    }
+  }
+
   func testClearReminderRemainsDirectEvenWithAgentCards() {
     for open in [false, true] {
       let route = plan("明天上午9点提醒我倒垃圾", agentOpen: open)

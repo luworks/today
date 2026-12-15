@@ -17,6 +17,13 @@
       self.quick = quick
     }
 
+    func insertTranscript(_ text: String) {
+      guard !text.isEmpty else { return }
+      if !draft.isEmpty, draft.last?.isWhitespace == false { draft += " " }
+      draft += text
+      focused = true
+    }
+
     func insertQuestion(_ question: String) {
       guard draft.isEmpty, quick == nil else { return }
       draft = question
@@ -40,7 +47,6 @@
     let onSend: (String) -> Void
     let onOpenTask: (OneTask) -> Void
     let onOpenEvent: (OneEvent) -> Void
-    let onVoiceStatus: (VoiceInput.State) -> Void
 
     private var revealAnimation: Animation {
       reduceMotion ? .easeOut(duration: 0.3) : .spring(duration: 0.4, bounce: 0.15)
@@ -53,16 +59,18 @@
         isPresented && !hasSubject && composer.draft.isEmpty && composer.quick == nil
           && voice.state == .idle ? question : nil
       VStack(spacing: 8) {
-        if isPresented, composer.quick == nil, trimmed.count >= DraftMatch.minimumLength {
+        if isPresented, !voice.state.busy, composer.quick == nil,
+          trimmed.count >= DraftMatch.minimumLength
+        {
           DraftMatchesHost(
             draft: composer.draft, now: now(), label: timeLabel,
             openTask: onOpenTask, openEvent: onOpenEvent)
         }
         // Gated like the composer: the hidden, pre-built page must not expose duplicate buttons.
-        if isPresented, isEmpty || composer.quick != nil, voice.state != .listening, !hasSubject {
+        if isPresented, isEmpty || composer.quick != nil, !voice.state.busy, !hasSubject {
           quickKinds
         }
-        if isPresented, let shown = composer.quick, voice.state != .listening, !hasSubject {
+        if isPresented, let shown = composer.quick, !voice.state.busy, !hasSubject {
           AskQuickPanel(
             draft: Binding(
               get: { composer.quick ?? shown },
@@ -71,66 +79,76 @@
           )
           .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
         }
+        if isPresented, let error = voiceError {
+          Text(error)
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
         HStack(alignment: .bottom, spacing: 8) {
-          // Keep draft/conversation state mounted, but remove the hidden UIKit editor from AX.
-          if isPresented {
-            AskComposer(
-              text: $composer.draft,
-              focused: Binding(
-                get: { composer.focused && isPresented },
-                set: { composer.focused = $0 }),
-              isPresented: isPresented,
-              onSubmit: { onSend(composer.draft) }
-            )
-            .frame(maxWidth: .infinity)
-            .overlay(alignment: .topLeading) {
-              if composer.draft.isEmpty {
-                Text(composer.quick?.kind.placeholder ?? offered ?? "Ask AI or add anything")
-                  .font(offered == nil ? .body : .callout)
-                  .lineLimit(1)
-                  .minimumScaleFactor(0.9)
-                  .foregroundStyle(.secondary)
-                  .allowsHitTesting(false)
-                  .accessibilityHidden(true)
-              }
-            }
-            .padding(.vertical, 8)
-          }
-          if let offered {
-            Button {
-              guard voice.state == .idle else { return }
-              composer.insertQuestion(offered)
-            } label: {
-              Image(systemName: "arrow.up.left")
-                .font(.body.weight(.medium))
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-            }
-            .accessibilityLabel("Draft question. " + offered)
-            .accessibilityHint("Adds it to the editor for you to review before sending.")
-            .accessibilityIdentifier("ask.draftQuestion")
-          }
-          if !(composer.quick?.canSend(composer.draft) ?? !isEmpty) || voice.state == .listening {
-            Button {
-              Task { await voice.toggle() }
-            } label: {
-              Image(systemName: voice.state == .listening ? "stop.circle.fill" : "mic.fill")
-                .font(voice.state == .listening ? .system(size: 28) : .body)
-                .foregroundStyle(voice.state == .listening ? Color.red : Color.secondary)
-                .symbolEffect(.pulse, isActive: voice.state == .listening && !reduceMotion)
-                .frame(width: 44, height: 44)
-            }
-            .accessibilityLabel(voice.state == .listening ? "Stop dictation" : "Dictate")
+          if isPresented, voice.state.busy {
+            voiceControls
           } else {
-            Button {
-              onSend(composer.draft)
-            } label: {
-              Image(systemName: "arrow.up.circle.fill")
-                .font(.system(size: 28, weight: .medium))
-                .frame(width: 44, height: 44)
+            // Keep draft/conversation state mounted, but remove the hidden UIKit editor from AX.
+            if isPresented {
+              AskComposer(
+                text: $composer.draft,
+                focused: Binding(
+                  get: { composer.focused && isPresented },
+                  set: { composer.focused = $0 }),
+                isPresented: isPresented,
+                onSubmit: { onSend(composer.draft) }
+              )
+              .frame(maxWidth: .infinity)
+              .overlay(alignment: .topLeading) {
+                if composer.draft.isEmpty {
+                  Text(composer.quick?.kind.placeholder ?? offered ?? "Ask AI or add anything")
+                    .font(offered == nil ? .body : .callout)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.9)
+                    .foregroundStyle(.secondary)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+              }
+              .padding(.vertical, 8)
             }
-            .accessibilityLabel("Send")
-            .accessibilityIdentifier("ask-send")
+            if let offered {
+              Button {
+                guard voice.state == .idle else { return }
+                composer.insertQuestion(offered)
+              } label: {
+                Image(systemName: "arrow.up.left")
+                  .font(.body.weight(.medium))
+                  .frame(width: 44, height: 44)
+                  .contentShape(Rectangle())
+              }
+              .accessibilityLabel("Draft question. " + offered)
+              .accessibilityHint("Adds it to the editor for you to review before sending.")
+              .accessibilityIdentifier("ask.draftQuestion")
+            }
+            if !(composer.quick?.canSend(composer.draft) ?? !isEmpty) {
+              Button {
+                composer.focused = false
+                voice.startFromTap()
+              } label: {
+                Image(systemName: "mic.fill")
+                  .foregroundStyle(.secondary)
+                  .frame(width: 44, height: 44)
+              }
+              .accessibilityLabel("Dictate")
+              .accessibilityHint("Sends audio to OpenAI for transcription when recording stops.")
+            } else {
+              Button {
+                onSend(composer.draft)
+              } label: {
+                Image(systemName: "arrow.up.circle.fill")
+                  .font(.system(size: 28, weight: .medium))
+                  .frame(width: 44, height: 44)
+              }
+              .accessibilityLabel("Send")
+              .accessibilityIdentifier("ask-send")
+            }
           }
         }
         .padding(.leading, 16)
@@ -144,6 +162,7 @@
         }
       }
       .onChange(of: composer.draft) { _, text in
+        if !voice.state.busy, voice.state != .idle { voice.stop() }
         guard let current = composer.quick else { return }
         var next = current
         let changed = next.read(text, now: now(), calendar: runtime.calendar)
@@ -154,10 +173,45 @@
         }
       }
       .onChange(of: voice.transcript) { _, text in
-        if !text.isEmpty { composer.draft = text }
+        if isPresented { composer.insertTranscript(text) }
       }
-      .onChange(of: voice.state) { _, state in
-        onVoiceStatus(state)
+    }
+
+    private var voiceError: String? {
+      switch voice.state {
+      case .denied: "Allow microphone access in Settings to dictate."
+      case .unavailable: "The microphone is unavailable. Try again on your iPhone."
+      case .signedOut: "Sign in to Luna AI in Settings to dictate."
+      case .serviceError(let message): message
+      case .failed: "Couldn’t transcribe the recording. Try again or type your message."
+      default: nil
+      }
+    }
+
+    private var voiceControls: some View {
+      HStack(spacing: 8) {
+        Button("Cancel") { voice.stop() }
+          .frame(minHeight: 44)
+        Spacer(minLength: 0)
+        if voice.state == .listening {
+          Text("Recording · OpenAI transcribes on stop or at 90s")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+          Button {
+            voice.finish()
+          } label: {
+            Image(systemName: "stop.circle.fill")
+              .font(.system(size: 28))
+              .foregroundStyle(.red)
+              .symbolEffect(.pulse, isActive: !reduceMotion)
+              .frame(width: 44, height: 44)
+          }
+          .accessibilityLabel("Stop and transcribe")
+        } else {
+          Text(voice.state == .transcribing ? "Transcribing with OpenAI…" : "Preparing microphone…")
+            .font(.footnote)
+          ProgressView().frame(width: 44, height: 44)
+        }
       }
     }
 

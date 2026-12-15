@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS calls (
  id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
  started INTEGER NOT NULL, reserved INTEGER NOT NULL, charged INTEGER, status TEXT NOT NULL
 );
--- Agent runs: one user message; the Worker counts its steps (6 max) and runs per UTC day (40).
+-- Agent runs: one user message; the Worker counts its steps (6 max).
 CREATE TABLE IF NOT EXISTS runs (
  run_id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
  steps INTEGER NOT NULL, started INTEGER NOT NULL

@@ -225,7 +225,9 @@ public enum ActionPolicy {
   /// requests ("can you remind me…", "能帮我设个闹钟吗") do.
   public static func asksForAction(_ text: String) -> Bool {
     let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !t.isEmpty, !FastLane.isReportedSpeech(t) else { return false }
+    guard !t.isEmpty, !FastLane.isReportedSpeech(t), !ChatRouting.hasMaterialCorrection(t) else {
+      return false
+    }
     // A clock answer can resolve a pending request for one specific item. By itself it
     // grants no permission for another tool call, even when routing returns .unsure.
     if RegexCache.containsMatch(

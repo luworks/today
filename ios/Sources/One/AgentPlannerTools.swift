@@ -940,6 +940,11 @@
         }
       }
       if kind == "alarm" || item["ring"]?.bool == true { c.ringsAsAlarm = true }
+      // A free calendar slot cannot decide when to wake someone.
+      if c.ringsAsAlarm && c.hour == nil {
+        return .failure(
+          .error("missing_time", "An alarm needs a time. Ask the user when it should ring."))
+      }
       if c.timeWindow != nil, c.hour == nil, !calendar.isReady {
         return .failure(.error("not_available", "Calendar is still loading. Try again shortly."))
       }
@@ -948,10 +953,6 @@
         return .failure(
           .error(
             "no_slot_in_window", "No time fits this part of the day. Ask for another time or day."))
-      }
-      if kind == "alarm" && c.hour == nil {
-        return .failure(
-          .error("missing_time", "An alarm needs a time. Ask the user when it should ring."))
       }
       if c.kind == .event, !c.hasDay {
         return .failure(.error("missing_day", "An event needs a day. Ask the user which day."))

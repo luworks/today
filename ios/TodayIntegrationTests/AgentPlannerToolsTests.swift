@@ -357,6 +357,18 @@
       return c
     }
 
+    @Test
+    func vagueWakeUpNeedsAnExplicitTime() async throws {
+      let a = try AgentFixture()
+      defer { a.dispose() }
+      a.tools.turn = AgentTurn(text: "明天上午叫我起床", chinese: true, runID: "r1")
+      let out = await a.call(
+        "propose_create",
+        ["items": [["kind": "alarm", "title": "起床", "when_text": "明天上午", "ring": true]]])
+      #expect(out["results"]?.array?.first?["error"] == "missing_time")
+      #expect(a.sink.shown.isEmpty)
+    }
+
     /// Must fix 4: "6:15 tomorrow" for an alarm is 06:15, as in Apple Clock, and "make it 6:45"
     /// keeps the morning and the card's day; an existing alarm moved to "6:45" rings at 06:45.
     @Test

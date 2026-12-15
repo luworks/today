@@ -14,6 +14,60 @@
   @MainActor
   @Suite(.serialized)
   struct AskInteractionTests {
+    @MainActor
+    private final class Dictation: SpeechInputDriving {
+      var transcript: (@MainActor (String) -> Void)?
+      var status: (@MainActor (VoiceInput.State) -> Void)?
+      var finishes = 0
+
+      func start(
+        onTranscript: @escaping @MainActor (String) -> Void,
+        onState: @escaping @MainActor (VoiceInput.State) -> Void
+      ) async {
+        transcript = onTranscript
+        status = onState
+        onState(.listening)
+      }
+      func finish() {
+        finishes += 1
+        status?(.transcribing)
+      }
+      func stop() {}
+    }
+
+    @Test
+    func cancelledVoiceTurnsNeverSubmitOrReplaceANewerDraft() async {
+      let driver = Dictation()
+      let voice = VoiceInput(driver: driver)
+      await voice.start()
+      voice.stop()
+      #expect(driver.finishes == 0)
+      await voice.start()
+      voice.finish()
+      voice.finish()
+      #expect(driver.finishes == 1)
+      #expect(voice.state == .transcribing)
+      let oldText = driver.transcript
+      let oldStatus = driver.status
+      voice.stop()
+      await voice.start()
+      oldText?("Set the alarm for 6 am")
+      oldStatus?(.idle)
+      #expect(voice.state == .listening)
+      #expect(voice.transcript.isEmpty)
+      voice.finish()
+      driver.transcript?("明天早上七点叫我起床")
+      driver.status?(.idle)
+      let composer = AskComposerState()
+      composer.draft = "Please"
+      composer.insertTranscript(voice.transcript)
+      #expect(composer.draft == "Please 明天早上七点叫我起床")
+      #expect(composer.focused)
+      composer.draft = "明天早上八点叫我起床"
+      voice.stop()
+      #expect(composer.draft == "明天早上八点叫我起床")
+    }
+
     @Test
     func questionDraftKeepsExistingTextAndQuickCaptureIntact() {
       let composer = AskComposerState()
@@ -114,7 +168,7 @@
         agentModel: .scripted([
           ScriptedModelClient.reply("Delayed fixture reply", delay: .seconds(2))
         ]),
-        voice: VoiceInput(driver: LiveSpeechInputDriver(locale: runtime.locale)),
+        voice: VoiceInput(driver: LiveSpeechInputDriver()),
         presentation: presentation, greetingDay: { ButlerGreeting.Day() },
         onBack: { _ in }, onAdded: { _ in }, onOpenDay: { _ in },
         onOpenTask: { _, _ in }, onOpenAlarm: { _, _ in }

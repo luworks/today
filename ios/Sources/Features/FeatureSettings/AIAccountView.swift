@@ -7,7 +7,6 @@
     @State private var username = ""
     @State private var password = ""
     @State private var register = false
-    @State private var consent = false
     @State private var deleting = false
 
     var body: some View {
@@ -15,7 +14,7 @@
         Section {
           Text("GPT-6 Luna")
           Text(
-            "AI requests send your message and limited relevant chat or planner context to Today AI and OpenAI. Your full calendar, reminders and Health databases stay on your iPhone."
+            "Signing in enables Luna AI. Today AI and OpenAI receive your messages and limited chat or planner context. Voice input also sends your recording for transcription. Your full calendar, reminders and Health databases stay on your iPhone."
           )
           .font(.footnote).foregroundStyle(.secondary)
         } header: {
@@ -24,18 +23,12 @@
         if let name = account.username {
           Section {
             LabeledContent("Signed in as", value: name)
-            Toggle("Use cloud AI", isOn: $account.enabled)
-            if let used = account.used, let limit = account.dailyLimit {
-              LabeledContent("AI requests today (UTC)", value: "\(used) / \(limit)")
-            }
             Button("Sign out") { Task { await account.signOut() } }
               .disabled(account.busy)
             Button("Delete AI account", role: .destructive) { deleting = true }
               .disabled(account.busy)
           } footer: {
-            Text(
-              "A message may use more than one AI call. Limits protect shared service costs. Signing out leaves your planner and chats on this iPhone."
-            )
+            Text("Signing out leaves your planner and chats on this iPhone.")
           }
         } else {
           Section {
@@ -52,14 +45,13 @@
               "Luna AI is for ages 13 and up. If you are under 18, you need permission from a parent or guardian."
             )
             .font(.footnote).foregroundStyle(.secondary)
-            Toggle("Allow the AI requests described above", isOn: $consent)
             Button(register ? "Create AI account" : "Sign in to AI") {
               Task {
                 await account.authenticate(
                   username: username, password: password, register: register)
                 if account.username != nil { password = "" }
               }
-            }.disabled(account.busy || !consent || username.count < 3 || password.count < 12)
+            }.disabled(account.busy || username.count < 3 || password.count < 12)
           } footer: {
             Text(
               "Use 3–48 letters, numbers, dots, underscores or hyphens for your username. Keep your password: password recovery is not available yet. Accounts are currently limited to the initial rollout."
