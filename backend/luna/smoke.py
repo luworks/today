@@ -52,8 +52,18 @@ def capture_cases(request, token, results, voice, first_text):
         passed = (reply['status'] == 'completed' and kinds == expected
                   and all(call['name'] == 'propose_create' for call in calls)
                   and (bool(expected) or (not calls and any(i['type'] == 'message' for i in reply['output']))))
-        results.append(dict(phrase=phrase, transcript=text, expected=expected, items=items, kinds_match=passed))
-    assert all(case['kinds_match'] for case in results), 'Inspect capture mismatches in receipt'
+        # A correct list of kinds can still hide a contradictory "tomorrow morning afternoon".
+        day_match = None
+        if expected == ['alarm', 'event', 'reminder']:
+            times = [item.get('when_text') or '' for item in items]
+            day_match = (len(times) == 3 and times[0].startswith(('明早', '明天早上', '明天上午'))
+                         and times[1].startswith(('明天上午', '明早', '明天早上'))
+                         and not times[1].startswith(('明早上午', '明早早上'))
+                         and times[2].startswith(('明天下午', '明日下午')))
+        results.append(dict(phrase=phrase, transcript=text, expected=expected, items=items,
+                            kinds_match=passed, shared_day_match=day_match))
+    assert all(case['kinds_match'] and case['shared_day_match'] is not False
+               for case in results), 'Inspect capture mismatches in receipt'
 
 
 def main():
