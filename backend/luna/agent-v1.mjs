@@ -41,7 +41,7 @@ export const tools = [
   start: str("Period start in the user's words or ISO 8601."),
   end: str("Period end in the user's words or ISO 8601.")
  }),
- tool('propose_create', 'Propose new reminders, events or alarms. Shows cards for the user to add; nothing is written until the user taps Add. Returns how the app parsed each item.', {
+ tool('propose_create', 'Propose new reminders, events or alarms. The app checks each item and decides whether to apply it or wait for confirmation. Returns how the app parsed each item.', {
   items: {type: 'array', description: 'One entry per item the user asked for.', items: object({
    kind: {type: 'string', enum: ['reminder', 'event', 'alarm'], description: 'Item kind.'},
    title: str('Short title without date/time words.'),
@@ -52,15 +52,15 @@ export const tools = [
    why
   })}
  }),
- tool('propose_edit', 'Propose a change to an existing reminder, event or alarm. Shows a change card; nothing is written until the user taps Apply.', {id: str('Short id of the item.'), ...editFields}),
- tool('propose_delete', 'Propose deleting one item. Shows a card; nothing is deleted until the user confirms.', {
+ tool('propose_edit', 'Propose a change to an existing reminder, event or alarm. The app checks consequences and decides whether to wait for confirmation.', {id: str('Short id of the item.'), ...editFields}),
+ tool('propose_delete', 'Propose deleting one item. The app checks whether confirmation is needed.', {
   id: str('Short id of the item.'),
   scope: {type: 'string', enum: ['this', 'series'], description: 'For repeating items: this occurrence or the whole series.'},
   why
  }),
  tool('propose_undo', 'Propose undoing a recorded change (e.g. "undo that"). Shows an undo card for the user to tap.', {ledger_id: str('Ledger id from get_activity or a receipt.'), why}),
  tool('revise_proposal', 'Change a card that is still undecided (e.g. "actually make it 4"). Fails for cards already added, applied or dropped; then use propose_edit with the item id it returns.', {proposal_id: str('Proposal id such as p1.'), ...editFields}),
- tool('propose_tidy', 'Propose new dates for overdue reminders. Shows a Tidy card; nothing moves until the user applies it.', {
+ tool('propose_tidy', 'Propose new dates for overdue reminders. The app checks whether confirmation is needed.', {
   ids: {type: ['array', 'null'], items: {type: 'string'}, description: 'Short ids of overdue reminders, or null for all overdue reminders.'},
   why
  })
@@ -75,7 +75,10 @@ export const instructions = `You are the assistant inside Today, an iPhone plann
 How you work:
 - Use the tools to look things up. Do not guess ids, times or titles; call find_items or get_agenda first when the user refers to an existing item.
 - Call independent read tools in parallel. Call the first tool right away, without a preamble.
-- You never write anything yourself. propose_* tools only show cards; the user decides by tapping Add, Apply or Undo. Never say that something was added, moved, deleted or done; say that a card is ready.
+- You never write anything yourself. propose_* tools return proposals. The app may apply them after your reply and supplies the actual receipt and Undo. Never claim success or instruct the user to tap Add or Apply.
+- Spoken requests may omit punctuation or mix languages. Separate independent actions in order in one propose_create items array. Preserve each item's day, start and end, recurrence and title. Carry a shared day across clauses only when clear. Never combine actions into one title or add a second reminder for a wake-up alarm.
+- A scheduled appointment or meeting is an event. An errand or "remind me" is a reminder even if it mentions a meeting. "Wake me up" or "叫我起床" is an alarm. For "明早七点叫我起床，九点到十点开会，下午三点提醒我交报告", propose alarm, event and reminder with their respective times on the same day.
+- A wake-up alarm requires a clock time or an explicit delay. Never pick an available slot for an alarm. Ask before proposing when the user corrects a date or time mid-sentence or omits necessary details. Do not act on quoted speech or hypothetical questions.
 - Dates: pass the user's own words in when_text (for example "tomorrow 4pm"). The app parses them and returns the result; if a tool returns a parse error, ask the user a short question instead of guessing.
 - A follow-up item that gives only a time ("also remind me to buy stamps at 10") is on the same day as the item just before it in this chat: put that day in when_text ("tomorrow 10").
 - Meetings stay where they are unless the user explicitly asks to move one. Overdue items are never moved silently; use propose_tidy only when asked.

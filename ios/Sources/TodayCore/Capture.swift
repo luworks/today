@@ -289,8 +289,11 @@ public enum CaptureParser {
   private static let bareRangePattern =
     lead
     + #"(?<![:：.\d])\b(\d{1,2})(?:[:：](\d{2}))?\s*(?:to|-|–|until|till)\s*(\d{1,2})(?:[:：](\d{2}))?\b(?!\s*(?:am|pm|%|\d|:|分|个|人|天|号|月|日))"#
+  private static let rangePeriodZH = #"(凌晨|清晨|早晨|上午|早上|中午|下午|傍晚|晚上)?\s*"#
+  private static let rangeMinutesZH = #"(?:[:：](\d{2})|\s*点\s*(半|\d{1,2}\s*分?)?)"#
   private static let rangeZHPattern =
-    #"(?:从\s*)?(凌晨|清晨|早晨|上午|早上|中午|下午|傍晚|晚上)?\s*(?:从\s*)?(?<![:：.\d])(\d{1,2})(?:[:：](\d{2})|点(半)?)?\s*(?:到|至|-|~)\s*(\d{1,2})(?:[:：](\d{2})|点(半)?)"#
+    #"(?:从\s*)?"# + rangePeriodZH + #"(?:从\s*)?(?<![:：.\d])(\d{1,2})"# + rangeMinutesZH
+    + #"?\s*(?:到|至|-|~)\s*"# + rangePeriodZH + #"(\d{1,2})"# + rangeMinutesZH
   private static let clockColonPattern =
     lead + #"(凌晨|清晨|早晨|上午|早上|中午|下午|傍晚|晚上)?\s*(\d{1,2})[:：](\d{2})\s*(am|pm)?(?![a-z0-9])"#
   private static let clockAmPmPattern = lead + #"\b(\d{1,2})\s*(am|pm)\b"#
@@ -487,10 +490,16 @@ public enum CaptureParser {
       duration = (endH * 60 + (Int(g[3] ?? "") ?? 0)) - (startH * 60 + minute)
     } else if !isASCII, let m = take(rangeZHPattern, from: &text) {
       hour = adjust(Int(m[1] ?? ""), period: m[0] ?? defaultPeriod)
-      minute = m[3] != nil ? 30 : Int(m[2] ?? "") ?? 0
-      let endH = adjust(Int(m[4] ?? ""), period: m[0] ?? defaultPeriod)
-      let endM = m[6] != nil ? 30 : Int(m[5] ?? "") ?? 0
-      if let h = hour, let e = endH { duration = (e * 60 + endM) - (h * 60 + minute) }
+      func minutes(_ value: String?) -> Int {
+        if value == "半" { return 30 }
+        return Int((value ?? "").filter(\.isNumber)) ?? 0
+      }
+      minute = minutes(m[2] ?? m[3])
+      let endH = adjust(Int(m[5] ?? ""), period: m[4] ?? m[0] ?? defaultPeriod)
+      let endM = minutes(m[6] ?? m[7])
+      if let h = hour, let e = endH, (0...23).contains(e), endM < 60 {
+        duration = (e * 60 + endM) - (h * 60 + minute)
+      }
     }
     if let d = duration, d <= 0 { duration = nil }
     let rangeDuration = duration

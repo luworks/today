@@ -208,7 +208,7 @@
         thread: nil, calendar: services.calendar, now: runtime.now,
         actions: services.actions, ledger: services.ledger, activity: services.activity,
         agentModel: model,
-        voice: VoiceInput(driver: LiveSpeechInputDriver(locale: runtime.locale)),
+        voice: VoiceInput(driver: LiveSpeechInputDriver()),
         presentation: presentation, greetingDay: { ButlerGreeting.Day() },
         onBack: { _ in }, onAdded: { _ in }, onOpenDay: { _ in },
         onOpenTask: { _, _ in }, onOpenAlarm: { _, _ in }

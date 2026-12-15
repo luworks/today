@@ -83,6 +83,7 @@
         onTranscript("Remind me to review the design tomorrow at 2 pm")
       }
     }
+    func finish() { stop() }
     func stop() {
       stopCount += 1
       stateCallback?(.idle)

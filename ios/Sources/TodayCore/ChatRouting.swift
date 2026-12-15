@@ -16,10 +16,23 @@ public enum ChatRouting {
       caseInsensitive: true)
   }
 
+  // A leading "add an event" is a label for what follows, even across a dictated pause.
+  private static let chineseEventLead =
+    #"^(?:请|麻烦你?)?(?:帮我|给我)?(?:新增|新建|创建|添加|加|安排)(?:一?[个条])?\s*(?:日历)?(?:日程|事件)\s*[，,。:：]?\s*"#
+
+  static func eventBody(_ text: String) -> String {
+    RegexCache.replacingMatches(chineseEventLead, in: text, with: "")
+  }
+
   /// An anchored event creation request; never a quoted or reported command.
   public static func requestsEvent(_ text: String) -> Bool {
-    has(
-      requestBody(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+    let body = requestBody(text.trimmingCharacters(in: .whitespacesAndNewlines))
+    if !body.allSatisfy(\.isASCII) {
+      let action = RegexCache.replacingMatches(leadingChineseTimePattern, in: body, with: "")
+      if has(action, chineseEventLead) { return true }
+    }
+    return has(
+      body,
       #"^(?:create|add|schedule) (?:a |an )?(?:calendar )?event\b|^new (?:calendar )?event\b"#)
   }
 
@@ -29,13 +42,21 @@ public enum ChatRouting {
       text,
       #"[;；\n]|然后|另外还|\band then\b|\band\s+(?:(?:then|also)\s+)?(?:remind me to\s+)?(?:buy|call|pay|send|email|submit|book|pick up|return|renew|clean|wash|write|finish|take|walk|water)\b"#
     )
+      // Dictation can separate requests with only a pause. Leave the whole utterance for
+      // the agent if another clause starts with its own time or creation verb.
+      || has(
+        // Ignore the pause after a request label, but keep every clause in its body.
+        CaptureLeadIn.strip(text) ?? eventBody(text),
+        #"(?<!提醒我)(?<!提醒)(?<!帮我)[，,。！？]\s*(?:另外|还有|再|顺便)?\s*(?:帮我|给我)?(?:今[天早晚]|明[天早晚]|后天|(?:下下?|本|这)?(?:周|星期|礼拜)[一二三四五六日天]|上午|下午|中午|晚上|早上|凌晨|[零一二两三四五六七八九十\d]{1,3}\s*[点:：]|提醒我|叫醒我|(?:设|定|加|添加|创建|安排)(?:置)?(?:一?[个条])?(?:事件|日程|会议|闹钟|提醒))"#
+      )
   }
 
   /// Contradictory dates in one submitted request are not single-item write authority.
   public static func hasMaterialCorrection(_ text: String) -> Bool {
     has(
       text,
-      #"(?:^|[,，])\s*(?:不对|说错了|纠正一下|更正一下)\s*[,，]|(?:^|[,，])\s*(?:no[, ]+wait|I mean)\b"#)
+      #"(?:^|[,，。！？]|(?<=[点分半]))\s*(?:不对|说错了|纠正一下|更正一下)\s*(?=[,，。！？]|是|应该是|[今明后下周早晚上中凌晨零一二两三四五六七八九十\d]|$)|(?:^|[,，])\s*(?:no[, ]+wait|I mean)\b"#
+    )
   }
 
   public static func requestsAlarm(_ text: String) -> Bool {
@@ -193,7 +214,10 @@ public enum ChatRouting {
     {
       return .capture
     }
-    if requestsEvent(text) { return .capture }
+    if requestsEvent(text) {
+      if has(text, #"需要什么|需要哪些|怎么|是否|是什么意思|为什么|有几个"#) { return .conversation }
+      return .capture
+    }
     if Dialogue.startsNewItem(text) {
       // Dialogue's unanchored matcher also protects editing follow-ups. At this NEW-message
       // boundary require the request itself, rather than a report/question quoting its words.

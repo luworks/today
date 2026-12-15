@@ -142,6 +142,7 @@
       onTranscript: @escaping @MainActor (String) -> Void,
       onState: @escaping @MainActor (VoiceInput.State) -> Void
     ) async { onState(.unavailable) }
+    func finish() { stop() }
     func stop() {}
   }
 #endif

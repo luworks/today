@@ -34,7 +34,7 @@ test('D1-backed sessions, isolation, revocation, limits and unknown-charge reser
   const race=await Promise.all(Array.from({length:4},()=>req('/v1/responses',step(),account.token)));assert.equal(race.filter(r=>r.status===200).length,1);assert.equal(calls,3);
   // A second user's run count is independent of the first user's.
   const secondAccount=await (await req('/auth/register',{username:'seconduser',password:'synthetic-password-456'})).json();
-  const secondUsage=await (await req('/auth/session',null,secondAccount.token,'GET')).json();assert.equal(secondUsage.runsUsed,0);assert.equal(secondUsage.dailyRunLimit,40);
+  const secondUsage=await (await req('/auth/session',null,secondAccount.token,'GET')).json();assert.equal(secondUsage.runsUsed,0);assert.equal(secondUsage.dailyRunLimit,null);
   assert.ok((await (await req('/auth/session',null,account.token,'GET')).json()).runsUsed>=3);
   await req('/auth/logout',null,account.token);assert.equal((await req('/auth/session',null,account.token,'GET')).status,401);
   const login=await (await req('/auth/login',{username:'testuser',password:'synthetic-password-123'})).json();
@@ -104,7 +104,7 @@ test('cached input tokens are charged at the cached rate',()=>{
  assert.equal(cost({output_tokens:5}),null);
 });
 
-test('agent steps: accept, step cap, daily run quota, ownership and cached accounting',async()=>{
+test('agent steps: accept, step cap, unlimited daily runs, ownership and cached accounting',async()=>{
  let calls=0, sent;
  const {mf,db,req,register}=await setup(async r=>{calls++;sent=await r.json();
   return Response.json({model:'gpt-6-luna',status:'completed',output:[{type:'reasoning',id:'rs',summary:[],encrypted_content:'x'.repeat(40000)}],usage:{input_tokens:7000,input_tokens_details:{cached_tokens:6000},output_tokens:200}});});
@@ -131,13 +131,14 @@ test('agent steps: accept, step cap, daily run quota, ownership and cached accou
   assert.equal((await req('/v1/responses',run,other)).status,409);assert.equal(calls,7);
   // The session reports today's runs; the old per-call daily usage is gone.
   const session=await (await req('/auth/session',null,token,'GET')).json();
-  assert.equal(session.used,undefined);assert.equal(session.runsUsed,2);assert.equal(session.dailyRunLimit,40);
-  // Daily run quota: a 41st run is refused, but an unfinished run may still take its next step.
+  assert.equal(session.used,undefined);assert.equal(session.runsUsed,2);assert.equal(session.dailyRunLimit,null);
+  // Daily run quota: a 41st run is accepted, but an unfinished run may still take its next step.
   const open=agentBody();assert.equal((await req('/v1/responses',open,token)).status,200);
   const uid=(await db.prepare("SELECT id FROM users WHERE username='agentuser'").first()).id;
   await db.prepare("DELETE FROM buckets WHERE key LIKE 'agent-minute:%'").run();
   for(let i=0;i<37;i++)await db.prepare('INSERT INTO runs VALUES (?,?,1,?)').bind('seed-run-'+i,uid,Math.floor(Date.now()/1000)).run();
-  const refused=await req('/v1/responses',agentBody(),token);assert.equal(refused.status,429);assert.equal((await refused.json()).error,'run_quota');
+  assert.equal((await req('/v1/responses',agentBody(),token)).status,200);
+  assert.equal((await (await req('/auth/session',null,token,'GET')).json()).runsUsed,41);
   assert.equal((await req('/v1/responses',open,token)).status,200);
   assert.equal((await req('/v1/responses',agentBody(),other)).status,200);
   // Per-minute backstop: 20 agent steps per minute per user.
@@ -212,5 +213,53 @@ test('daily cron expires minute-window rate-limit rows and never touches signup 
   await worker.scheduled({scheduledTime:new Date(now),cron:'17 4 * * *'});
   const left=(await db.prepare('SELECT key FROM buckets ORDER BY key').all()).results.map(r=>r.key);
   assert.deepEqual(left,[...keep].sort());
+ }finally{await mf.dispose();}
+});
+
+test('only valid legacy logins persist across the former expiry boundary',async()=>{
+ const {mf,db,register,req}=await setup(()=>Response.json({}));
+ try{
+  const token=await register('legacy');
+  const now=Math.floor(Date.now()/1000);
+  const expiry=async()=>(await db.prepare('SELECT expires FROM sessions').first()).expires;
+  assert.ok(await expiry()>now+365*86400);
+  await db.prepare('UPDATE sessions SET expires=?').bind(now+600).run();
+  assert.equal((await req('/auth/session',null,token,'GET')).status,200);
+  assert.ok(await expiry()>now+365*86400);
+  await db.prepare('UPDATE sessions SET expires=?').bind(now-1).run();
+  assert.equal((await req('/auth/session',null,token,'GET')).status,401);
+  assert.equal(await expiry(),now-1);
+ }finally{await mf.dispose();}
+});
+
+test('voice authenticates, bounds M4A, forwards only audio and settles by duration',async()=>{
+ let calls=0, sent, status=200, text=' 明天早上七点叫我起床 ';
+ const {mf,db,register}=await setup(async r=>{
+  calls++;
+  const form=await r.formData();
+  sent=[r.url,form.get('model'),form.get('file').name,form.get('file').size];
+  return Response.json({text,usage:{type:'duration',seconds:2.5},private:'omit'},{status});
+ });
+ try{
+  const token=await register('voiceuser');
+  const audio=new Uint8Array([0,0,0,12,102,116,121,112,77,52,65,32]);
+  const send=(body=audio,type='audio/mp4',auth=token)=>mf.dispatchFetch('https://api.test/v1/transcriptions',{
+   method:'POST',headers:{authorization:'Bearer '+auth,'content-type':type},body});
+  const before=await used(db);
+  assert.equal((await send(audio,'audio/mp4','')).status,401);
+  assert.equal((await send(audio,'text/plain')).status,415);
+  assert.equal((await send(new Uint8Array(14))).status,400);
+  assert.equal((await send(new Uint8Array(2097153))).status,413);
+  assert.equal(calls,0);assert.equal(await used(db),before);
+  assert.deepEqual(await (await send()).json(),{text:text.trim()});
+  assert.deepEqual(sent,['https://api.openai.com/v1/audio/transcriptions','gpt-transcribe','voice.m4a',12]);
+  assert.equal(await used(db),before+188);
+  status=400;assert.equal((await send()).status,400);assert.equal(await used(db),before+188);
+  status=403;const denied=await send();assert.equal(denied.status,502);
+  const detail=await denied.json();assert.equal(detail.upstream_status,403);assert.equal(detail.text,undefined);
+  assert.equal(await used(db),before+10188);
+  status=200;text=' ';assert.equal((await send()).status,422);
+  await db.prepare('UPDATE budget SET ceiling=used').run();
+  assert.equal((await send()).status,429);assert.equal(calls,4);
  }finally{await mf.dispose();}
 });

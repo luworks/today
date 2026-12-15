@@ -154,8 +154,8 @@ public enum AgentReply {
     switch error {
     case .unavailable?:
       return (chinese ? "需要登录 Luna AI 才能用 AI。" : "Sign in to Luna AI to use AI. ") + rest
-    case .quota(let code)? where code == "run_quota" || code == "service_budget_exhausted":
-      return (chinese ? "今天的 AI 用量已用完。" : "Today's AI limit has been reached. ") + rest
+    case .quota("service_budget_exhausted")?:
+      return (chinese ? "AI 服务预算已用完。" : "The AI service budget has been reached. ") + rest
     default:
       return (chinese ? "AI 暂时不可用。" : "AI is unavailable right now. ") + rest
     }

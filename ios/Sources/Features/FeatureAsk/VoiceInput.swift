@@ -1,34 +1,48 @@
 #if os(iOS)
   import AVFoundation
-  import Speech
   import SwiftUI
+  import TodayPlatform
 
-  /// A session driver. Scripted implementations belong in Development and must never touch system audio.
+  /// Finish requests a transcript. Stop always discards the recording or cancels the request.
   @MainActor
   package protocol SpeechInputDriving: AnyObject {
     func start(
       onTranscript: @escaping @MainActor (String) -> Void,
       onState: @escaping @MainActor (VoiceInput.State) -> Void) async
+    func finish()
     func stop()
   }
 
   @MainActor
   @Observable
   package final class VoiceInput {
-    package enum State: Equatable { case idle, listening, denied, unavailable }
+    package enum State: Equatable {
+      case idle, requesting, listening, transcribing, denied, unavailable, signedOut, failed
+      case serviceError(String)
+      var busy: Bool { self == .requesting || self == .listening || self == .transcribing }
+    }
     package private(set) var state: State = .idle
     package private(set) var transcript = ""
     @ObservationIgnored private let driver: any SpeechInputDriving
     @ObservationIgnored private var generation = 0
 
     package init(driver: any SpeechInputDriving) { self.driver = driver }
-    package func toggle() async {
-      if state == .listening { stop() } else { await start() }
+    package func finish() {
+      guard state == .listening else { return }
+      driver.finish()
+    }
+    func startFromTap() {
+      let token = generation
+      Task { [weak self] in
+        guard let self, self.generation == token else { return }
+        await start()
+      }
     }
     package func start() async {
+      guard !state.busy else { return }
       generation += 1
       let token = generation
-      state = .idle
+      state = .requesting
       transcript = ""
       await driver.start(
         onTranscript: { [weak self] text in
@@ -43,134 +57,166 @@
     package func stop() {
       generation += 1
       driver.stop()
-      if state == .listening { state = .idle }
+      state = .idle
+      transcript = ""
     }
   }
 
-  /// Construction and stop-before-start never initialize AVAudioEngine, recognition or AVAudioSession.
+  /// Only a deliberate microphone tap starts capture. No speech recognition runs on the device.
   @MainActor
-  package final class LiveSpeechInputDriver: SpeechInputDriving {
-    private let locale: Locale
-    private var engine: AVAudioEngine?
-    private var request: SFSpeechAudioBufferRecognitionRequest?
-    private var task: SFSpeechRecognitionTask?
+  package final class LiveSpeechInputDriver: NSObject, SpeechInputDriving, AVAudioRecorderDelegate {
+    private var recorder: AVAudioRecorder?
+    private var file: URL?
+    private var interruption: Task<Void, Never>?
+    private var upload: Task<Void, Never>?
     private var onTranscript: (@MainActor (String) -> Void)?
     private var onState: (@MainActor (VoiceInput.State) -> Void)?
     private var sessionActive = false
-    private var tapped = false
     private var generation = 0
+    private var accountToken: String?
 
-    package init(locale: Locale) { self.locale = locale }
+    package override init() { super.init() }
 
     package func start(
       onTranscript: @escaping @MainActor (String) -> Void,
       onState: @escaping @MainActor (VoiceInput.State) -> Void
     ) async {
       stop()
-      self.onTranscript = onTranscript
-      self.onState = onState
-      generation += 1
-      let token = generation
       #if targetEnvironment(simulator)
-        // CoreAudio input deadlocks in the simulator; dictation is device-only.
+        // CoreAudio input can deadlock in the simulator.
         onState(.unavailable)
       #else
-        let speech = await Self.requestSpeechAuthorization()
-        guard generation == token, !Task.isCancelled else { return }
+        guard let bearer = AIService.bearer else {
+          onState(.signedOut)
+          return
+        }
+        let token = generation
         let mic = await AVAudioApplication.requestRecordPermission()
         guard generation == token, !Task.isCancelled else { return }
-        guard speech == .authorized, mic else {
+        guard mic else {
           onState(.denied)
           return
         }
-        let recognizer =
-          SFSpeechRecognizer(locale: locale)
-          ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
-        guard let recognizer, recognizer.isAvailable else {
-          onState(.unavailable)
-          return
-        }
+        accountToken = bearer
+        self.onTranscript = onTranscript
+        self.onState = onState
         do {
           let session = AVAudioSession.sharedInstance()
-          try session.setCategory(.record, mode: .measurement, options: .duckOthers)
-          try session.setActive(true, options: .notifyOthersOnDeactivation)
+          try session.setCategory(.record, mode: .default)
+          try session.setActive(true)
           sessionActive = true
-          let engine = AVAudioEngine()
-          self.engine = engine
-          let request = SFSpeechAudioBufferRecognitionRequest()
-          request.shouldReportPartialResults = true
-          if recognizer.supportsOnDeviceRecognition { request.requiresOnDeviceRecognition = true }
-          self.request = request
-          let input = engine.inputNode
-          let format = input.outputFormat(forBus: 0)
-          guard format.sampleRate > 0, format.channelCount > 0 else {
-            stop()
-            onState(.unavailable)
-            return
+          let url = URL.temporaryDirectory.appending(path: "today-voice-\(UUID()).m4a")
+          file = url
+          let audio = try AVAudioRecorder(
+            url: url,
+            settings: [
+              AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 24_000,
+              AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 64_000,
+            ])
+          recorder = audio
+          audio.delegate = self
+          guard audio.prepareToRecord() else { return end(.unavailable) }
+          try FileManager.default.setAttributes(
+            [.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)
+          guard audio.record(forDuration: 90) else { return end(.unavailable) }
+          // An interrupted recorder does not receive the normal completion delegate callback.
+          interruption = Task { [weak self] in
+            for await _ in NotificationCenter.default.notifications(
+              named: AVAudioSession.interruptionNotification)
+            {
+              guard let self, self.generation == token, !Task.isCancelled else { return }
+              end(.unavailable)
+              return
+            }
           }
-          // The NSError out parameter imports as a throwing Swift call.
-          try input.__installTap(
-            onBus: 0, bufferSize: 1024, format: format, error: (),
-            block: Self.tapBlock(request))
-          tapped = true
-          engine.prepare()
-          try engine.start()
           onState(.listening)
-          task = recognizer.recognitionTask(
-            with: request, resultHandler: Self.resultHandler(self, token: token))
         } catch {
-          stop()
-          onState(.unavailable)
+          end(.unavailable)
         }
       #endif
     }
 
-    /// TCC calls the handler on a background queue. Building the closure here, outside the
-    /// main actor, keeps Swift 6 from asserting main-actor isolation inside it (a crash).
-    nonisolated private static func requestSpeechAuthorization() async
-      -> SFSpeechRecognizerAuthorizationStatus
-    {
-      await withCheckedContinuation { c in
-        SFSpeechRecognizer.requestAuthorization { c.resume(returning: $0) }
+    nonisolated package func audioRecorderDidFinishRecording(
+      _ recorder: AVAudioRecorder, successfully flag: Bool
+    ) {
+      let url = recorder.url
+      Task { @MainActor [weak self] in
+        guard let self, self.file == url else { return }
+        if flag { finish() } else { end(.unavailable) }
       }
     }
-    nonisolated private static func tapBlock(_ request: SFSpeechAudioBufferRecognitionRequest)
-      -> AVAudioNodeTapBlock
-    {
-      { buffer, _ in request.append(buffer) }
+
+    nonisolated package func audioRecorderEncodeErrorDidOccur(
+      _ recorder: AVAudioRecorder, error: (any Error)?
+    ) {
+      let url = recorder.url
+      Task { @MainActor [weak self] in
+        guard let self, self.file == url else { return }
+        end(.unavailable)
+      }
     }
-    nonisolated private static func resultHandler(_ owner: LiveSpeechInputDriver, token: Int) -> (
-      SFSpeechRecognitionResult?, Error?
-    ) -> Void {
-      { [weak owner] result, error in
-        let text = result?.bestTranscription.formattedString
-        let done = error != nil || (result?.isFinal ?? false)
-        Task { @MainActor in
-          guard let owner, owner.generation == token else { return }
-          if let text { owner.onTranscript?(text) }
-          if done {
-            owner.onState?(.idle)
-            owner.stop()
+
+    package func finish() {
+      guard let file, recorder != nil else { return }
+      releaseMicrophone()
+      let data = try? Data(contentsOf: file)
+      removeRecording()
+      guard let data else { return end(.failed) }
+      onState?(.transcribing)
+      let token = generation
+      upload = Task { [weak self] in
+        guard let self, self.generation == token, !Task.isCancelled else { return }
+        guard let accountToken, AIService.bearer == accountToken else { return end(.signedOut) }
+        do {
+          let text = try await AIService.transcribe(data)
+          guard generation == token, !Task.isCancelled else { return }
+          guard AIService.bearer == accountToken else { return end(.signedOut) }
+          onTranscript?(text)
+          end(.idle)
+        } catch {
+          guard generation == token, !Task.isCancelled else { return }
+          guard AIService.bearer == accountToken else { return end(.signedOut) }
+          if let failure = error as? AIService.Failure {
+            end(.serviceError(failure.localizedDescription))
+          } else {
+            end(.failed)
           }
         }
       }
     }
-    package func stop() {
-      generation += 1
-      engine?.stop()
-      if tapped { engine?.inputNode.removeTap(onBus: 0) }
-      tapped = false
-      request?.endAudio()
-      task?.cancel()
-      request = nil
-      task = nil
-      engine = nil
-      onTranscript = nil
-      onState = nil
+
+    private func releaseMicrophone() {
+      interruption?.cancel()
+      interruption = nil
+      recorder?.delegate = nil
+      recorder?.stop()
+      recorder = nil
       if sessionActive {
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         sessionActive = false
       }
+    }
+
+    private func removeRecording() {
+      if let file { try? FileManager.default.removeItem(at: file) }
+      file = nil
+    }
+
+    private func end(_ state: VoiceInput.State) {
+      let callback = onState
+      stop()
+      callback?(state)
+    }
+
+    package func stop() {
+      generation += 1
+      upload?.cancel()
+      upload = nil
+      releaseMicrophone()
+      removeRecording()
+      accountToken = nil
+      onTranscript = nil
+      onState = nil
     }
   }
 #endif

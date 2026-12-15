@@ -2,6 +2,7 @@
   import Foundation
   import Observation
   import Security
+  import TodayCore
   import os
 
   public enum AIService {
@@ -13,11 +14,8 @@
       return url
     }
 
-    public struct Session: Codable, Sendable {
-      public let token: String
-      public let expires: Double
-      public let username: String
-    }
+    public typealias Session = LunaSession
+    private static let legacyConsentKey = "today.ai.uploadConsent"
     private static let service = "com.luworks.today.ai-session"
     private static var query: [String: Any] {
       [
@@ -41,7 +39,9 @@
       if status == errSecItemNotFound { return (true, nil) }
       guard status == errSecSuccess else { return (false, nil) }
       guard let data = result as? Data,
-        let session = try? JSONDecoder().decode(Session.self, from: data)
+        let session = Session.restore(
+          from: data, legacyConsent: UserDefaults.standard.object(forKey: legacyConsentKey) as? Bool
+        )
       else { return (true, nil) }
       return (true, session)
     }
@@ -66,13 +66,9 @@
           session = nil
         }
       }
-      guard let session, session.expires > Date.now.timeIntervalSince1970 else { return nil }
       return session
     }
-    public static var bearer: String? {
-      guard UserDefaults.standard.bool(forKey: "today.ai.uploadConsent") else { return nil }
-      return credentials?.token
-    }
+    public static var bearer: String? { credentials?.token }
     static func store(_ session: Session) throws {
       let data = try JSONEncoder().encode(session)
       let status = SecItemUpdate(
@@ -89,6 +85,7 @@
       } else if status != errSecSuccess {
         throw Failure.storage
       }
+      UserDefaults.standard.removeObject(forKey: legacyConsentKey)
       sessionCache.withLock { state in
         state.loaded = true
         state.session = session
@@ -96,7 +93,11 @@
       }
     }
     static func clear() {
-      SecItemDelete(query as CFDictionary)
+      let status = SecItemDelete(query as CFDictionary)
+      if status != errSecSuccess && status != errSecItemNotFound {
+        // A failed Keychain deletion must not restore a signed-out account on launch.
+        UserDefaults.standard.set(false, forKey: legacyConsentKey)
+      }
       sessionCache.withLock { state in
         state.loaded = true
         state.session = nil
@@ -112,6 +113,8 @@
         case .storage: return "Could not save the AI session securely."
         case .server(let code):
           switch code {
+          case "invalid_audio", "audio_too_large": return "Try recording a shorter voice message."
+          case "no_speech": return "No speech detected. Please try again."
           case "invalid_credentials":
             return "Check your username and password (at least 12 characters)."
           case "session_expired", "sign_in_required":
@@ -136,26 +139,46 @@
       let config = URLSessionConfiguration.ephemeral
       config.urlCache = nil
       config.httpCookieStorage = nil
-      config.timeoutIntervalForRequest = 20
       return URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
     }()
-    static func request(path: String, method: String = "POST", body: [String: String]? = nil)
-      async throws -> Data
-    {
+    @MainActor public static func transcribe(_ audio: Data) async throws -> String {
+      guard let bearer else { throw Failure.server("sign_in_required") }
+      guard LunaTranscription.accepts(byteCount: audio.count) else {
+        throw Failure.server("invalid_audio")
+      }
+      try Task.checkCancellation()
+      let data = try await request(
+        path: "v1/transcriptions", bearer: bearer, body: audio, contentType: "audio/mp4",
+        timeout: 40)
+      try Task.checkCancellation()
+      guard credentials?.matches(bearer) == true else { throw CancellationError() }
+      guard let text = LunaTranscription.transcript(from: data) else {
+        throw Failure.server("no_speech")
+      }
+      return text
+    }
+
+    static func request(
+      path: String, method: String = "POST", bearer: String? = nil,
+      body: Data? = nil, contentType: String = "application/json", timeout: TimeInterval = 20
+    ) async throws -> Data {
       guard let endpoint else { throw Failure.configuration }
       let root = endpoint.deletingLastPathComponent().deletingLastPathComponent()
-      var request = URLRequest(url: root.appending(path: path))
+      var request = URLRequest(url: root.appending(path: path), timeoutInterval: timeout)
       request.httpMethod = method
-      request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+      request.setValue(contentType, forHTTPHeaderField: "Content-Type")
       request.setValue("Today-iOS/1.0", forHTTPHeaderField: "User-Agent")
-      if let bearer = credentials?.token {
+      if let bearer {
         request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
       }
-      if let body { request.httpBody = try JSONEncoder().encode(body) }
+      request.httpBody = body
       let (data, response) = try await network.data(for: request)
-      guard data.count < 16000, let http = response as? HTTPURLResponse else {
-        throw Failure.network
+      guard let http = response as? HTTPURLResponse else { throw Failure.network }
+      if http.statusCode == 401, let bearer {
+        await AIAccount.shared.sessionRejected(token: bearer)
+        throw Failure.server("session_expired")
       }
+      guard data.count < 16000 else { throw Failure.network }
       guard http.statusCode == 200 else {
         struct ErrorBody: Decodable { let error: String }
         throw Failure.server(
@@ -170,14 +193,8 @@
     public private(set) var username: String?
     public private(set) var busy = false
     public private(set) var error: String?
-    public private(set) var used: Int?
-    public private(set) var dailyLimit: Int?
-    public var enabled: Bool {
-      didSet { UserDefaults.standard.set(enabled, forKey: "today.ai.uploadConsent") }
-    }
     private init() {
       username = AIService.credentials?.username
-      enabled = UserDefaults.standard.bool(forKey: "today.ai.uploadConsent")
     }
     public func authenticate(username: String, password: String, register: Bool) async {
       guard !busy else { return }
@@ -187,53 +204,37 @@
       do {
         let data = try await AIService.request(
           path: register ? "auth/register" : "auth/login",
-          body: ["username": username, "password": password])
+          body: JSONEncoder().encode(["username": username, "password": password]))
         let session = try JSONDecoder().decode(AIService.Session.self, from: data)
         try AIService.store(session)
         self.username = session.username
-        used = nil
-        dailyLimit = nil
-        enabled = true
-        await refresh()
       } catch { self.error = error.localizedDescription }
     }
     public func refresh() async {
-      guard let requestedToken = AIService.credentials?.token else {
+      guard let requestedToken = AIService.bearer else {
         username = nil
         return
       }
       do {
-        // Today's agent runs (one per message that reaches the agent), UTC day.
-        struct Usage: Decodable {
-          let username: String
-          let runsUsed: Int
-          let dailyRunLimit: Int
-        }
-        let usage = try JSONDecoder().decode(
-          Usage.self, from: await AIService.request(path: "auth/session", method: "GET"))
-        guard AIService.credentials?.token == requestedToken else { return }
-        username = usage.username
-        used = usage.runsUsed
-        dailyLimit = usage.dailyRunLimit
+        struct Identity: Decodable { let username: String }
+        let data = try await AIService.request(
+          path: "auth/session", method: "GET", bearer: requestedToken)
+        guard AIService.credentials?.matches(requestedToken) == true else { return }
+        username = try JSONDecoder().decode(Identity.self, from: data).username
         error = nil
       } catch {
-        guard AIService.credentials?.token == requestedToken else { return }
+        guard AIService.credentials?.matches(requestedToken) == true else { return }
         self.error = error.localizedDescription
-        if isEndedSession(error) { clearLocalSession() }
       }
     }
-    private func isEndedSession(_ error: any Error) -> Bool {
-      guard let failure = error as? AIService.Failure, case .server(let code) = failure else {
-        return false
-      }
-      return code == "session_expired" || code == "sign_in_required"
+    func sessionRejected(token: String) {
+      guard AIService.credentials?.matches(token) == true else { return }
+      clearLocalSession()
+      error = AIService.Failure.server("session_expired").localizedDescription
     }
     private func clearLocalSession() {
       AIService.clear()
       username = nil
-      enabled = false
-      used = nil
-      dailyLimit = nil
     }
     public func signOut(deleteAccount: Bool = false) async {
       guard !busy else { return }
@@ -243,15 +244,13 @@
       do {
         _ = try await AIService.request(
           path: deleteAccount ? "auth/account" : "auth/logout",
-          method: deleteAccount ? "DELETE" : "POST")
+          method: deleteAccount ? "DELETE" : "POST", bearer: AIService.bearer)
         clearLocalSession()
       } catch {
         self.error = error.localizedDescription
         if !deleteAccount {
           clearLocalSession()
           self.error = "Signed out on this iPhone. Remote sign-out could not be confirmed."
-        } else if isEndedSession(error) {
-          clearLocalSession()
         }
       }
     }

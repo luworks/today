@@ -48,7 +48,7 @@ struct OneApp: App {
       composition = ShellComposition(
         session: liveSession, world: world, stopwatch: stopwatch,
         agentModel: .live,
-        voice: VoiceInput(driver: LiveSpeechInputDriver(locale: liveSession.runtime.locale)),
+        voice: VoiceInput(driver: LiveSpeechInputDriver()),
         arguments: [],
         openSettings: {
           guard let url = URL(string: UIApplication.openSettingsURLString) else { return }

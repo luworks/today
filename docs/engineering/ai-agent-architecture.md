@@ -1,5 +1,25 @@
 # Today AI：Agent 架构（定稿 v3）
 
+## Voice capture update · 2026-12-15
+
+The phone owns recording, drafts, date resolution, tool execution and Undo.
+A separate authenticated endpoint forwards one finished clip to OpenAI
+`gpt-transcribe`. Its only output is draft text. Cancellation, permission loss
+and stale callbacks must never submit a turn. This keeps recognition errors
+editable and gives typed and dictated messages the same write policy.
+
+On Send, keep the local shortcut for a clear single reminder. Let the agent
+interpret mixed requests as ordered items, preserving each spoken interval
+and recurrence. A correction removes direct-write authority. A vague alarm
+needs a time even if the calendar has a free slot. The model proposes actions,
+the app resolves and checks them, and only the local save result can supply
+a completion receipt. The agent's tools stay on the phone.
+
+The historical daily run cap below has been removed. Per-run bounds,
+short-term rate limits and the shared spending ceiling remain. See the
+[current Worker contract](../../backend/luna/README.md) for operational details.
+
+
 日期 2026-10-31 · 状态：**设计定稿；P0（Worker agent 模式）已部署（2026-10-31）；P1 已合并；P2 已实现（模拟器实测见 `docs/qa/agent-p2-20261101.md`）；P3 评测已完成（`docs/qa/agent-p3-eval-20261101.md`）；P4 已完成（2026-11-01）：agent 就是 Today 的 AI，开关 `today.ai.agent` 已删除，旧管线、建议 chip、Worker 的 strict-JSON 模式和 Decisions 路由都已删除，实测见 `docs/qa/agent-p4-20261101.md`。负责人决定不等 P3 结论的后续工作就上线；P5 尚未开始** · 取代了原来"规则路由 + 多个零散 prompt"的架构（原 `docs/engineering/ai-architecture.md` 现状审计已随 P4 删除，见 git 历史）。
 
 本文按四步写：§1 新框架（v1）→ §2 和竞品对比 → §3 根据对比优化（v2）→ §4 最终版本（v3），以及为什么选它。§5 记录独立审查发现的问题和修正位置。

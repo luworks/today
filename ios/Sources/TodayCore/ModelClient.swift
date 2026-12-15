@@ -63,11 +63,11 @@ public enum AgentEvent: Equatable, Sendable {
 }
 
 public enum ModelClientError: Error, Equatable, Sendable {
-  /// No AI account, consent or endpoint: the agent can't run at all.
+  /// No AI account or endpoint: the agent can't run at all.
   case unavailable
   /// The network failed or timed out.
   case network
-  /// Daily runs, per-run steps, rate or budget limits (HTTP 429).
+  /// Per-run steps, rate or budget limits (HTTP 429).
   case quota(String)
   /// OpenAI rejected the replayed items before generating (Worker `upstream_rejected`).
   case replayRejected

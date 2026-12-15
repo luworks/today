@@ -199,6 +199,14 @@
               registerEvalProbe()
             #endif
           }
+          .onChange(of: scenePhase) { _, phase in
+            // The permission prompt itself temporarily makes the scene inactive.
+            if isPresented,
+              phase == .background || (phase == .inactive && voice.state == .listening)
+            {
+              voice.stop()
+            }
+          }
           .onChange(of: isPresented) { _, presented in
             if PerformanceTrace.enabled {
               PerformanceTrace.shared.mark(presented ? "chat.shown" : "chat.hidden")
@@ -532,17 +540,7 @@
           timeLabel: { ledger.timeLabel($0, none: "No date") },
           onSend: { send($0) },
           onOpenTask: { onOpenTask($0, refreshCardTitles) },
-          onOpenEvent: { onOpenDay($0.start) },
-          onVoiceStatus: { state in
-            switch state {
-            case .denied:
-              messages.append(
-                reply("Microphone or speech access is off. Turn it on in Settings to dictate."))
-            case .unavailable:
-              messages.append(reply("Dictation isn't available here. It works on iPhone."))
-            default: break
-            }
-          }
+          onOpenEvent: { onOpenDay($0.start) }
         )
       }
       .padding(.horizontal, 12)

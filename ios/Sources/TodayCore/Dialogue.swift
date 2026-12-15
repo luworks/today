@@ -258,9 +258,11 @@ public enum CaptureConversation {
       capture.hasDay = true
     }
     if ChatRouting.requestsEvent(text) {
+      capture.title = ChatRouting.eventBody(capture.title)
       capture.kind = .event
       capture.ringsAsAlarm = false
     } else if ChatRouting.requestsAlarm(text) {
+      capture.timeWindow = nil
       capture.kind = .task
       capture.ringsAsAlarm = true
     } else if ChatRouting.requestsReminder(text) {
