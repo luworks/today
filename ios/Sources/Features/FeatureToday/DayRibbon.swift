@@ -62,7 +62,6 @@
         DayRibbonAccessibility(
           viewport: viewport, range: range, markCount: marks.count, label: label, pick: pick)
       )
-      .drawerSwipeExcluded()
       .overlay(alignment: .topTrailing) {
         if let now, range.contains(now), axis == nil {
           DayRibbonNowChip(now: now, viewport: viewport) {
@@ -84,8 +83,7 @@
       if axis == nil {
         let dx = value.translation.width
         let dy = value.translation.height
-        let opensDrawer = dx > 0 && value.startLocation.x <= DrawerLayout.edgeSwipeWidth
-        axis = abs(dx) > abs(dy) && !opensDrawer ? .horizontal : .ignored
+        axis = dx < -abs(dy) ? .horizontal : .ignored
       }
       guard axis == .horizontal else { return }
       let date = date(at: value.location.x - frame.minX, width: frame.width)

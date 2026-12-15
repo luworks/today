@@ -46,7 +46,11 @@
 
     /// Feeds one drag event. The first event decides once whether this drag belongs to the drawer
     /// (mostly horizontal, in the direction that opens or closes it); later events follow that decision.
-    package func dragChanged(translation: CGSize) {
+    package func dragChanged(translation: CGSize, directionConfirmed: Bool = false) {
+      if claim == .undecided, directionConfirmed {
+        claim = .claimed
+        isBuilt = true
+      }
       if claim == .undecided {
         let horizontal = abs(translation.width) > abs(translation.height)
         let rightWay = isOpen ? translation.width < 0 : translation.width > 0
@@ -112,20 +116,24 @@
     }
   }
 
-  /// A rightward swipe anywhere in the window opens the sidebar, like ChatGPT. Inside the left edge strip it always
-  /// wins; elsewhere content that can still move right keeps the swipe: a horizontal scroll view that is not at its
-  /// leading edge, and areas marked `drawerSwipeExcluded`. It never starts over a presented sheet.
+  /// A lifted timeline row owns the drag until release.
+  package protocol DrawerBlockingDrag: AnyObject {}
+
+  /// The Day anchor follows the agenda as the calendar folds. Other pages yield to horizontal
+  /// scrollers away from the left edge. Presented sheets keep their own gestures.
   package struct DrawerPan: UIViewRepresentable {
     package init(
-      isEnabled: Bool, changed: @escaping (CGSize) -> Void,
+      isEnabled: Bool, onAgenda: Bool, changed: @escaping (CGSize) -> Void,
       ended: @escaping (CGSize, CGFloat) -> Void, cancelled: @escaping () -> Void
     ) {
       self.isEnabled = isEnabled
+      self.onAgenda = onAgenda
       self.changed = changed
       self.ended = ended
       self.cancelled = cancelled
     }
     let isEnabled: Bool
+    let onAgenda: Bool
     let changed: (CGSize) -> Void
     let ended: (CGSize, CGFloat) -> Void
     let cancelled: () -> Void
@@ -135,6 +143,7 @@
     package func makeUIView(context: Context) -> Anchor {
       let view = Anchor()
       view.coordinator = context.coordinator
+      context.coordinator.anchor = view
       view.isUserInteractionEnabled = false
       return view
     }
@@ -158,11 +167,13 @@
     @MainActor
     package final class Coordinator: NSObject, UIGestureRecognizerDelegate {
       var pan: DrawerPan?
+      weak var anchor: Anchor?
       private let recognizer = UIPanGestureRecognizer()
       private var paused: [UIScrollView] = []
 
       override init() {
         super.init()
+        recognizer.maximumNumberOfTouches = 1
         recognizer.delegate = self
         recognizer.addTarget(self, action: #selector(handle(_:)))
       }
@@ -178,7 +189,7 @@
         let translation = CGSize(width: t.x, height: t.y)
         switch recognizer.state {
         case .began:
-          pauseScrolling(at: start(of: recognizer))
+          if pan?.onAgenda != true { pauseScrolling(at: start(of: recognizer)) }
           pan?.changed(translation)
         case .changed:
           pan?.changed(translation)
@@ -200,11 +211,26 @@
         return CGPoint(x: location.x - t.x, y: location.y - t.y)
       }
 
+      package func gestureRecognizer(
+        _ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch
+      ) -> Bool {
+        guard let pan, pan.isEnabled else { return false }
+        guard pan.onAgenda else { return true }
+        guard let anchor else { return false }
+        // Use the actual touch-down, before a swipe can cross the date strip boundary.
+        return touch.location(in: anchor).y >= anchor.bounds.minY
+      }
+
       package func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
         guard let pan, pan.isEnabled, let panRecognizer = recognizer as? UIPanGestureRecognizer,
           let window = recognizer.view as? UIWindow,
           window.rootViewController?.presentedViewController == nil
         else { return false }
+        if pan.onAgenda {
+          let t = panRecognizer.translation(in: window)
+          let direction = t == .zero ? panRecognizer.velocity(in: window) : t
+          return AgendaSwipe.opensDrawer(dx: direction.x, dy: direction.y)
+        }
         let v = panRecognizer.velocity(in: window)
         guard v.x > 0, v.x > 1.5 * abs(v.y) else { return false }
         let point = start(of: panRecognizer)
@@ -219,9 +245,15 @@
       }
 
       package func gestureRecognizer(
+        _ recognizer: UIGestureRecognizer, shouldRequireFailureOf other: UIGestureRecognizer
+      ) -> Bool {
+        pan?.onAgenda == true && other is any DrawerBlockingDrag
+      }
+
+      package func gestureRecognizer(
         _ recognizer: UIGestureRecognizer,
         shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
-      ) -> Bool { true }
+      ) -> Bool { !(other is any DrawerBlockingDrag) }
 
       private static func canMoveRight(_ scroll: UIScrollView) -> Bool {
         guard scroll.isScrollEnabled else { return false }
