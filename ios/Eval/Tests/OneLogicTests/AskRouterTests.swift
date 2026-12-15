@@ -26,6 +26,7 @@ final class AskRouterTests: XCTestCase {
       "明天提醒我取快递。再帮我加个日程，晚上七点聚餐。",
       "明早七点叫醒我，九点提醒我买菜，下午三点开会。",
       "明天提醒我买菜，后天交电费。",
+      "增加一个 reminder，明天早上8点交报告，下午三点开会。",
       "提醒我买菜，再帮我加一个提醒给妈妈打电话。",
     ] {
       XCTAssertTrue(plan(text).useAgent, text)

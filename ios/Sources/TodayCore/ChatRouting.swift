@@ -45,7 +45,8 @@ public enum ChatRouting {
       // Dictation can separate requests with only a pause. Leave the whole utterance for
       // the agent if another clause starts with its own time or creation verb.
       || has(
-        eventBody(text),
+        // Ignore the pause after a request label, but keep every clause in its body.
+        CaptureLeadIn.strip(text) ?? eventBody(text),
         #"(?<!提醒我)(?<!提醒)(?<!帮我)[，,。！？]\s*(?:另外|还有|再|顺便)?\s*(?:帮我|给我)?(?:今[天早晚]|明[天早晚]|后天|(?:下下?|本|这)?(?:周|星期|礼拜)[一二三四五六日天]|上午|下午|中午|晚上|早上|凌晨|[零一二两三四五六七八九十\d]{1,3}\s*[点:：]|提醒我|叫醒我|(?:设|定|加|添加|创建|安排)(?:置)?(?:一?[个条])?(?:事件|日程|会议|闹钟|提醒))"#
       )
   }
