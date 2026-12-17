@@ -4,6 +4,7 @@
   import SwiftData
   import SwiftUI
   import TodayCore
+  import TodayData
   import TodayDesignSystem
   import TodayPlannerUI
 
@@ -159,9 +160,23 @@
 
     private func candidates(range: DateInterval, now: Date, extras: Bool = false) -> [OneTask] {
       let cal = presentation.calendar
-      let settled =
+      let todayStart = cal.startOfDay(for: now)
+      let settledToday =
         cal.isDate(range.start, inSameDayAs: now)
         ? session.actions.focus.activeSettledIdentities(on: now, calendar: cal) : []
+      let hasSettledRecords =
+        !settledToday.isEmpty || session.actions.focus.records.contains { $0.state == .settled }
+      var settledByDay: [Date: Set<FocusIdentity>] = [:]
+      func isSettled(_ identity: FocusIdentity, on due: Date?) -> Bool {
+        if settledToday.contains(identity) { return true }
+        guard let due, SettleGate.applies(to: due, now: now, calendar: cal) else { return false }
+        let dueDay = cal.startOfDay(for: due)
+        guard dueDay > todayStart else { return false }
+        if let cached = settledByDay[dueDay] { return cached.contains(identity) }
+        let ids = session.actions.focus.activeSettledIdentities(on: dueDay, calendar: cal)
+        settledByDay[dueDay] = ids
+        return ids.contains(identity)
+      }
       return tasks.filter { task in
         guard !task.isDeleted, !task.isDone, task.repeatRule == nil else { return false }
         if extras {
@@ -169,9 +184,9 @@
         } else if task.persistentModelID != selected {
           guard let due = task.due, due >= range.start, due < range.end else { return false }
         }
-        if !settled.isEmpty,
+        if hasSettledRecords,
           let identity = session.actions.focus.identity(of: task, reminders: session.reminders),
-          settled.contains(identity)
+          isSettled(identity, on: task.due)
         {
           return false
         }
