@@ -155,11 +155,11 @@
       let todayStart = cal.startOfDay(for: now)
       let isPast = dayStart < todayStart
       let isToday = dayStart == todayStart
-      let settlesToday = SettleGate.applies(to: day, now: now, calendar: cal)
+      let settlesDay = SettleGate.applies(to: day, now: now, calendar: cal)
       let settledIDs =
-        settlesToday ? actions.focus.activeSettledIdentities(on: day, calendar: cal) : []
+        settlesDay ? actions.focus.activeSettledIdentities(on: day, calendar: cal) : []
       let settledRecords =
-        settlesToday && showsSettle && !settledIDs.isEmpty
+        settlesDay && showsSettle && !settledIDs.isEmpty
         ? actions.focus.activeRecords(on: day, calendar: cal).filter { $0.state == .settled }
         : []
       let digest = scheduleDigest
@@ -174,20 +174,20 @@
           frozenDayItems
           ?? items(
             on: day, now: now, calendar: cal, isPast: isPast, isToday: isToday,
-            settlesToday: settlesToday, settledIDs: settledIDs)
+            settlesDay: settlesDay, settledIDs: settledIDs)
         let plan = makePlan(dayItems, isToday: isToday)
         let rows = timelineRows(plan)
         let marks = showsTimeRibbon && !isPast ? ribbonMarks(plan, isToday: isToday) : []
         let currentOverdue =
           isToday
-          ? overdue(calendar: cal, settlesToday: settlesToday, settledIDs: settledIDs) : []
+          ? overdue(calendar: cal, settlesDay: settlesDay, settledIDs: settledIDs) : []
         VStack(spacing: 0) {
           if !marks.isEmpty {
             ribbon(plan, marks: marks, isToday: isToday, calendar: cal, proxy: proxy)
           }
           list(
             items: dayItems, rows: rows, overdue: currentOverdue, dayStart: dayStart,
-            isPast: isPast, isToday: isToday, settlesToday: settlesToday,
+            isPast: isPast, isToday: isToday, settlesDay: settlesDay,
             settledIDs: settledIDs, settledRecords: settledRecords, calendar: cal
           )
           .contentMargins(
@@ -222,6 +222,7 @@
         }
         .onChange(of: day) { _, _ in
           picked = nil
+          settledOpen = false
           showsAllOverdue = false
           timeRequest = nil
           pendingTime = nil
@@ -441,7 +442,7 @@
 
     private func list(
       items: DayItems, rows: [TimelineItem], overdue: [OneTask], dayStart: Date, isPast: Bool,
-      isToday: Bool, settlesToday: Bool, settledIDs: Set<FocusIdentity>,
+      isToday: Bool, settlesDay: Bool, settledIDs: Set<FocusIdentity>,
       settledRecords: [FocusRecord], calendar cal: Calendar
     ) -> some View {
       List {
@@ -458,7 +459,7 @@
             guard let id = workTimers[timer.id],
               let task = tasks.first(where: { !$0.isDeleted && $0.persistentModelID == id }),
               !task.isDone,
-              !isHidden(target(task), settlesToday: settlesToday, settledIDs: settledIDs)
+              !isHidden(target(task), settlesDay: settlesDay, settledIDs: settledIDs)
             else { return nil }
             var resuming: WorkReturn?
             if timer.isPaused, calendar.isReady, !calendar.isOn || calendar.hasAccess,
@@ -505,7 +506,7 @@
             .listRowSeparator(.hidden)
           }
         }
-        if settlesToday, let error = actions.focus.errorMessage {
+        if settlesDay, let error = actions.focus.errorMessage {
           Text(error).font(.footnote).foregroundStyle(.secondary)
         }
         if !overdue.isEmpty { overdueSection(overdue, calendar: cal) }
@@ -542,11 +543,11 @@
           }
         }
         timelineContent(items, rows: rows, dayStart: dayStart, isPast: isPast, calendar: cal)
-        settledSection(settlesToday: settlesToday, settledRecords: settledRecords)
+        settledSection(settlesDay: settlesDay, settledRecords: settledRecords)
       }
       .listStyle(.plain)
       .transaction(value: settledIDs) { transaction in
-        if settlesToday { transaction.animation = nil }
+        if settlesDay { transaction.animation = nil }
       }
       .animation(reduceMotion ? nil : .snappy, value: items.timeline.map(\.start))
       .environment(\.defaultMinListRowHeight, 0)
@@ -771,12 +772,12 @@
       let isPast = dayStart < todayStart
       let isToday = dayStart == todayStart
       guard let id = dragHit(at: point, isPast: isPast) else { return false }
-      let settlesToday = SettleGate.applies(to: day, now: now, calendar: cal)
+      let settlesDay = SettleGate.applies(to: day, now: now, calendar: cal)
       let settledIDs =
-        settlesToday ? actions.focus.activeSettledIdentities(on: day, calendar: cal) : []
+        settlesDay ? actions.focus.activeSettledIdentities(on: day, calendar: cal) : []
       let items = items(
         on: day, now: now, calendar: cal, isPast: isPast, isToday: isToday,
-        settlesToday: settlesToday, settledIDs: settledIDs)
+        settlesDay: settlesDay, settledIDs: settledIDs)
       let plan = makePlan(items, isToday: isToday)
       let others = shownRows(plan).filter { if case .gap = $0 { false } else { true } }
       guard let originalIndex = others.firstIndex(where: { $0.id == id }) else { return false }
@@ -1117,7 +1118,7 @@
 
     private func items(
       on day: Date, now: Date, calendar cal: Calendar, isPast: Bool, isToday: Bool,
-      settlesToday: Bool, settledIDs: Set<FocusIdentity>
+      settlesDay: Bool, settledIDs: Set<FocusIdentity>
     ) -> DayItems {
       let local = events.filter { $0.externalID == nil || !calendar.usesSystemEventSnapshots }
       let external = calendar.events(on: day, excluding: Set(local.compactMap(\.externalID)))
@@ -1130,7 +1131,7 @@
         if e.isAllDay {
           let first = starts[0]
           if !isHidden(
-            target(e, start: first), settlesToday: settlesToday, settledIDs: settledIDs)
+            target(e, start: first), settlesDay: settlesDay, settledIDs: settledIDs)
           {
             allDay.append(DayItems.LocalAllDay(event: e, start: first))
           }
@@ -1159,11 +1160,15 @@
       let tomorrow =
         isToday && showsFreeTime && calendar.isReady && (!calendar.isOn || calendar.hasAccess)
         ? TomorrowWindow(now: now, calendar: cal) : nil
+      let tomorrowSettledIDs =
+        tomorrow.map { actions.focus.activeSettledIdentities(on: $0.day.start, calendar: cal) }
+        ?? []
       for task in open {
         guard let due = task.due else { continue }
         if let tomorrow, due >= tomorrow.day.start, due < tomorrow.day.end,
           tomorrow.needsEarlierOpening(task.timeEstimate(calendar: cal)),
-          !isHidden(target(task), settlesToday: settlesToday, settledIDs: settledIDs)
+          !isHidden(target(task), settlesDay: settlesDay, settledIDs: settledIDs),
+          !isHidden(target(task), settlesDay: true, settledIDs: tomorrowSettledIDs)
         {
           earlyTomorrow.append(task)
         }
@@ -1200,13 +1205,13 @@
         allDay: allDay,
         externalAllDay: external.filter {
           $0.isAllDay
-            && !isHidden(target($0), settlesToday: settlesToday, settledIDs: settledIDs)
+            && !isHidden(target($0), settlesDay: settlesDay, settledIDs: settledIDs)
         },
         timeline: timeline.filter {
-          !isHidden($0, settlesToday: settlesToday, settledIDs: settledIDs)
+          !isHidden($0, settlesDay: settlesDay, settledIDs: settledIDs)
         }.sorted { $0.start < $1.start },
         anytime: anytime.filter {
-          !isHidden(target($0), settlesToday: settlesToday, settledIDs: settledIDs)
+          !isHidden(target($0), settlesDay: settlesDay, settledIDs: settledIDs)
         }, openings: openings, busy: busy, earlyTomorrow: earlyTomorrow, work: work)
     }
 
@@ -1255,7 +1260,7 @@
         subject: AskSubject(alarm: alarm))
     }
 
-    /// Settle lives on the Today tab's current day only (`SettleGate`); past and future days never offer or apply it.
+    /// Settle applies to today and future days (`SettleGate`); past days never offer or apply it.
     private func settles(on rowDay: Date? = nil, calendar cal: Calendar) -> Bool {
       SettleGate.applies(to: day, now: now, calendar: cal)
         && SettleGate.applies(to: rowDay ?? day, now: now, calendar: cal)
@@ -1292,30 +1297,30 @@
       calendar.cachedCanDelete(externalID: event.eventIdentifier)
     }
 
-    /// Settled items leave today's timeline. A past or future day shows every row, whatever was settled on it.
+    /// Settled items leave their settled day's timeline. A past day shows every row, whatever was settled on it.
     /// (An older Snooze record no longer hides anything.)
     private func isHidden(
-      _ target: @autoclosure () -> FocusTarget, settlesToday: Bool,
+      _ target: @autoclosure () -> FocusTarget, settlesDay: Bool,
       settledIDs: Set<FocusIdentity>
     ) -> Bool {
-      guard settlesToday, !settledIDs.isEmpty, let id = target().identity else { return false }
+      guard settlesDay, !settledIDs.isEmpty, let id = target().identity else { return false }
       return settledIDs.contains(id)
     }
 
     private func isHidden(
-      _ item: TimelineItem, settlesToday: Bool, settledIDs: Set<FocusIdentity>
+      _ item: TimelineItem, settlesDay: Bool, settledIDs: Set<FocusIdentity>
     ) -> Bool {
-      guard settlesToday, !settledIDs.isEmpty else { return false }
+      guard settlesDay, !settledIDs.isEmpty else { return false }
       return switch item {
       case .event(let event, let start):
-        isHidden(target(event, start: start), settlesToday: settlesToday, settledIDs: settledIDs)
+        isHidden(target(event, start: start), settlesDay: settlesDay, settledIDs: settledIDs)
       case .external(let event):
-        isHidden(target(event), settlesToday: settlesToday, settledIDs: settledIDs)
+        isHidden(target(event), settlesDay: settlesDay, settledIDs: settledIDs)
       case .due(let task):
-        isHidden(target(task), settlesToday: settlesToday, settledIDs: settledIDs)
+        isHidden(target(task), settlesDay: settlesDay, settledIDs: settledIDs)
       case .alarm(let alarm, let date, _):
         isHidden(
-          target(alarm, fireDate: date), settlesToday: settlesToday, settledIDs: settledIDs)
+          target(alarm, fireDate: date), settlesDay: settlesDay, settledIDs: settledIDs)
       case .gap, .nowMarker: false
       }
     }
@@ -1378,8 +1383,8 @@
     }
 
     @ViewBuilder
-    private func settledSection(settlesToday: Bool, settledRecords: [FocusRecord]) -> some View {
-      let settled = settlesToday && showsSettle ? settledRecords.count : 0
+    private func settledSection(settlesDay: Bool, settledRecords: [FocusRecord]) -> some View {
+      let settled = settlesDay && showsSettle ? settledRecords.count : 0
       if settled > 0 {
         TodaySectionHeader(
           title: "Settled", count: settled, isOpen: settledOpen, identifier: "focus.settled"
@@ -1440,7 +1445,7 @@
       var matched: [FocusIdentity: (target: FocusTarget, canDelete: Bool)] = [:]
       matched.reserveCapacity(needed.count)
 
-      for task in tasks where !task.isDone {
+      for task in tasks {
         let candidate = target(task)
         if let id = candidate.identity, needed.contains(id), matched[id] == nil {
           matched[id] = (candidate, canDelete(task))
@@ -1682,13 +1687,14 @@
     }
 
     private func openTasks(calendar cal: Calendar) -> [OneTask] {
-      let settlesToday = SettleGate.applies(to: day, now: now, calendar: cal)
+      let isToday = cal.isDate(day, inSameDayAs: now)
+      let settlesDay = SettleGate.applies(to: day, now: now, calendar: cal)
       let settledIDs =
-        settlesToday ? actions.focus.activeSettledIdentities(on: day, calendar: cal) : []
-      let running = settlesToday ? workClock(at: presentation.now)?.running : nil
+        settlesDay ? actions.focus.activeSettledIdentities(on: day, calendar: cal) : []
+      let running = isToday ? workClock(at: presentation.now)?.running : nil
       return tasks.filter {
         !$0.isDone && running?.contains($0.persistentModelID) != true
-          && !isHidden(target($0), settlesToday: settlesToday, settledIDs: settledIDs)
+          && !isHidden(target($0), settlesDay: settlesDay, settledIDs: settledIDs)
       }
     }
 
@@ -1737,7 +1743,8 @@
       let cal = currentCalendar
       let current = presentation.now
       let today = cal.isDate(day, inSameDayAs: current)
-      let active = today ? actions.focus.activeSettledIdentities(on: day, calendar: cal) : []
+      let settlesDay = SettleGate.applies(to: day, now: current, calendar: cal)
+      let active = settlesDay ? actions.focus.activeSettledIdentities(on: day, calendar: cal) : []
       let open = openTasks(calendar: cal)
       guard !task.isDeleted, task.modelContext === context, task.externalID == row.externalID,
         Ledger.snapshot(of: task) == row.snapshot, cal.isDate(day, inSameDayAs: gap.start),
@@ -1748,7 +1755,7 @@
         result.start == row.start,
         items(
           on: day, now: current, calendar: cal, isPast: false, isToday: today,
-          settlesToday: today, settledIDs: active
+          settlesDay: settlesDay, settledIDs: active
         ).openings.contains(where: {
           $0.start <= row.start && $0.end >= gap.end
         }),
@@ -1770,11 +1777,11 @@
 
     /// Oldest deadline first.
     private func overdue(
-      calendar cal: Calendar, settlesToday: Bool, settledIDs: Set<FocusIdentity>
+      calendar cal: Calendar, settlesDay: Bool, settledIDs: Set<FocusIdentity>
     ) -> [OneTask] {
       tasks.filter {
         plannerIsOverdue($0, now: now, calendar: cal)
-          && !isHidden(target($0), settlesToday: settlesToday, settledIDs: settledIDs)
+          && !isHidden(target($0), settlesDay: settlesDay, settledIDs: settledIDs)
       }.sorted {
         ($0.due ?? .distantPast) < ($1.due ?? .distantPast)
       }

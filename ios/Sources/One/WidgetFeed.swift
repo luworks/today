@@ -147,7 +147,7 @@
       return NextItems.removingSettled(all, settledIDs: settledIDs)
     }
 
-    /// Every item, plus the IDs of those settled today, which the card, the widgets and Siri leave out.
+    /// Every item, plus the IDs of those settled on their day, which the card, the widgets and Siri leave out.
     package func itemsAndSettled(
       tasks: [OneTask], events: [OneEvent], alarms: [OneAlarm], now: Date, calendar: Calendar
     ) -> (items: [WidgetItem], settledIDs: Set<String>) {
@@ -169,17 +169,28 @@
       }
       var result: [WidgetItem] = []
       var settledIDs = Set<String>()
-      let settledIdentities = focus?.activeSettledIdentities(on: now, calendar: calendar) ?? []
-      let focus = settledIdentities.isEmpty ? nil : focus
+      var settledByDay: [Date: Set<FocusIdentity>] = [:]
+      if let focus {
+        for day in days where SettleGate.applies(to: day, now: now, calendar: calendar) {
+          let active = focus.activeSettledIdentities(on: day, calendar: calendar)
+          if !active.isEmpty { settledByDay[day] = active }
+        }
+      }
+      let focus = settledByDay.isEmpty ? nil : focus
       // The same read as Today's timeline. It does not depend on Show Settle, which only hides the action and the section.
       func noteSettled(_ rows: [WidgetItem], _ identity: (TodayFocus) -> FocusIdentity?) {
         guard let focus else { return }
-        let onToday = rows.filter {
-          SettleGate.applies(to: $0.start, now: now, calendar: calendar)
+        let candidateRows = rows.filter { row in
+          let rowDay = calendar.startOfDay(for: row.start)
+          return SettleGate.applies(to: rowDay, now: now, calendar: calendar)
+            && settledByDay[rowDay] != nil
         }
-        guard !onToday.isEmpty, let id = identity(focus), settledIdentities.contains(id)
-        else { return }
-        settledIDs.formUnion(onToday.map(\.id))
+        guard !candidateRows.isEmpty, let id = identity(focus) else { return }
+        for row in candidateRows {
+          if settledByDay[calendar.startOfDay(for: row.start)]?.contains(id) == true {
+            settledIDs.insert(row.id)
+          }
+        }
       }
 
       // Apple Calendar events and Today's own events; reminders and alarms are added directly below.

@@ -14,14 +14,16 @@ final class SettleGateTests: XCTestCase {
       from: DateComponents(year: 2026, month: month, day: day, hour: hour, minute: minute))!
   }
 
-  func testOnlyTheCurrentDayHasSettle() {
+  func testCurrentAndFutureDaysHaveSettleAndPastDaysDoNot() {
     let now = date(1, 9, 41)
     XCTAssertTrue(SettleGate.applies(to: date(1, 0), now: now, calendar: calendar))
     XCTAssertTrue(SettleGate.applies(to: date(1, 23, 59), now: now, calendar: calendar))
     XCTAssertFalse(
       SettleGate.applies(to: date(31, 23, 59, month: 10), now: now, calendar: calendar))
-    XCTAssertFalse(SettleGate.applies(to: date(2, 0), now: now, calendar: calendar))
-    XCTAssertFalse(SettleGate.applies(to: date(8, 9, 41), now: now, calendar: calendar))
+    XCTAssertFalse(
+      SettleGate.applies(to: date(25, 9, 41, month: 10), now: now, calendar: calendar))
+    XCTAssertTrue(SettleGate.applies(to: date(2, 0), now: now, calendar: calendar))
+    XCTAssertTrue(SettleGate.applies(to: date(8, 9, 41), now: now, calendar: calendar))
   }
 
   func testFollowsTheCalendarTimeZone() {
@@ -31,5 +33,9 @@ final class SettleGateTests: XCTestCase {
     let now = utc.date(from: DateComponents(year: 2026, month: 11, day: 2, hour: 7, minute: 30))!
     XCTAssertTrue(SettleGate.applies(to: date(1, 12), now: now, calendar: calendar))
     XCTAssertFalse(SettleGate.applies(to: date(1, 12), now: now, calendar: utc))
+    XCTAssertTrue(SettleGate.applies(to: date(2, 12), now: now, calendar: calendar))
+    XCTAssertTrue(SettleGate.applies(to: date(2, 12), now: now, calendar: utc))
+    XCTAssertTrue(SettleGate.applies(to: date(3, 12), now: now, calendar: calendar))
+    XCTAssertTrue(SettleGate.applies(to: date(3, 12), now: now, calendar: utc))
   }
 }

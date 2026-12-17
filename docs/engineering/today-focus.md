@@ -2,20 +2,21 @@
 
 ## What it is
 
-Settle hides one item from **today's** timeline without changing it. It never completes a reminder, changes a date,
+Settle hides one item from **that day's** timeline without changing it. It never completes a reminder, changes a date,
 moves or cancels a meeting, changes an alarm or notification, or writes EventKit. Settled items sit in the
-final `Settled (N)` section at the bottom of the timeline. It starts collapsed and expands in place, with Unsettle,
+final `Settled (N)` section at the bottom of that day's timeline. It starts collapsed and expands in place, with Unsettle,
 Ask AI (#241), Open and Delete. AI has no Settle capability. Settings → Today → "Show Settle"
 (`today.setting.showSettle`, default on) hides the action and the section.
 
-Settle exists only on the device's current day (owner, 2026-11-01). `SettleGate.applies(to:now:calendar:)` in
-TodayCore is the single check; `DayAgenda` uses it for the swipe and long-press action, the Settled section, the
-store error line and the hiding of settled rows. A past or future day offers no Settle, has no Settled section and
-shows every row: a past day exactly as `DayHistory` rebuilds it, a future day as planned. A choice belongs to the
-local day it was made on and ends with it; the next day the item is a normal row again, with no "returned" history.
+Settle applies to the device's current day and future days, scoped to the selected day (`SettleGate.applies(to:now:calendar:)`
+in TodayCore). `DayAgenda` uses it for the swipe and long-press action, the Settled section, the store error line and
+the hiding of settled rows. A past day offers no Settle, has no Settled section and shows every row exactly as
+`DayHistory` rebuilds it. A choice belongs to the local day it was made on, stays on that day when that day arrives,
+and ends when that day finishes; the day after, the item is a normal row again, with no "returned" history.
 
-The Lock Screen Up Next card, every Next Up widget and Siri's What's Next Today leave out what is settled today, through the same identities and
-state as the timeline (`WidgetFeed.itemsAndSettled`, `NextItems.removingSettled`). A settled item is off the snapshot,
+The Lock Screen Up Next card, every Next Up widget and Siri's What's Next Today leave out what is settled on each day
+in the snapshot, through the same identities and state as the timeline (`WidgetFeed.itemsAndSettled`,
+`NextItems.removingSettled`). A settled item is off that day in the snapshot,
 including a "Now" row, takes no slot and is not counted in "+N". The widget reads Apple Calendar itself, so the snapshot
 also lists the settled occurrences (`settledEvents`) and `NextItems.merge` drops their live copies. Every change or Undo
 recomputes the card and reloads the widgets together (`TodayFocus.onChange`). Turning Show Settle off keeps the rows

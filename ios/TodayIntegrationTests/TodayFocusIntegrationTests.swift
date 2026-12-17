@@ -128,6 +128,112 @@
     }
 
     @Test
+    func futureDaySettleStaysScopedToThatDayAcrossWidgetFeedAndDayBoundary() throws {
+      let a = try FocusSession(persistentFocus: true)
+      defer { a.dispose() }
+      let calendar = a.services.runtime.calendar
+      let day0 = a.now
+      let day0Start = calendar.startOfDay(for: day0)
+      let day1 = try #require(calendar.date(byAdding: .day, value: 1, to: day0))
+      let day2 = try #require(calendar.date(byAdding: .day, value: 2, to: day0))
+      let clock = Mutex(day0)
+      let runtime = PlannerRuntime(
+        now: { clock.withLock { $0 } }, nextID: { UUID() },
+        calendar: calendar, locale: a.services.runtime.locale)
+      let focus = TodayFocus(ledger: a.services.ledger, runtime: runtime)
+
+      let trip = OneEvent(title: "Multi-day trip", start: day0Start, durationMinutes: 2 * 24 * 60)
+      trip.isAllDay = true
+      let spanningToday = OneEvent(
+        title: "Spanning today", start: day0Start, durationMinutes: 2 * 24 * 60)
+      spanningToday.isAllDay = true
+      let futureEvent = OneEvent(
+        title: "Future event", start: day1.addingTimeInterval(3600), durationMinutes: 30)
+      let futureTask = OneTask(title: "Future reminder", due: day1.addingTimeInterval(5400))
+      let alarm = OneAlarm(
+        hour: 11, minute: 0, label: "Morning alarm", weekdays: [1, 2, 3, 4, 5, 6, 7])
+      a.context.insert(trip)
+      a.context.insert(spanningToday)
+      a.context.insert(futureEvent)
+      a.context.insert(futureTask)
+      a.context.insert(alarm)
+      try a.context.save()
+
+      let widget = WidgetFeed(
+        container: a.context.container, calendar: a.services.calendar,
+        reminders: a.services.reminders, runtime: runtime, enabled: false,
+        travel: { _, _, _, _, _ in nil }, save: { _ in false }, reload: {}, focus: focus)
+      let allTasks = [futureTask]
+      let allEvents = [trip, spanningToday, futureEvent]
+      let allAlarms = [alarm]
+
+      let tripID = try #require(
+        focus.identity(of: trip, start: trip.start, calendar: a.services.calendar))
+      let spanningID = try #require(
+        focus.identity(of: spanningToday, start: spanningToday.start, calendar: a.services.calendar)
+      )
+      let futureEventID = try #require(
+        focus.identity(of: futureEvent, start: futureEvent.start, calendar: a.services.calendar))
+      let futureTaskID = try #require(
+        focus.identity(of: futureTask, reminders: a.services.reminders))
+      let day1Fire = try #require(
+        AlarmPlan.fire(
+          on: day1, hour: alarm.hour, minute: alarm.minute, weekdays: alarm.weekdays, now: day0,
+          calendar: calendar))
+      let day1AlarmID = try #require(focus.identity(of: alarm, fireDate: day1Fire))
+
+      // Settle items for day1 while today is day0; settle spanningToday on day0 only.
+      for (title, identity) in [
+        ("Multi-day trip", tripID),
+        ("Future event", futureEventID),
+        ("Future reminder", futureTaskID),
+        ("Morning alarm", day1AlarmID),
+      ] {
+        #expect(
+          focus.change(
+            .settled, identity: identity, localReference: nil, title: title,
+            context: a.context, toast: nil, on: day1))
+      }
+      #expect(
+        focus.change(
+          .settled, identity: spanningID, localReference: nil, title: "Spanning today",
+          context: a.context, toast: nil, on: day0))
+
+      func visibleTitles(at current: Date, on targetDay: Date) -> [String] {
+        widget.items(
+          tasks: allTasks, events: allEvents, alarms: allAlarms, now: current, calendar: calendar
+        )
+        .filter { calendar.isDate($0.start, inSameDayAs: targetDay) }
+        .map(\.title)
+        .sorted()
+      }
+
+      // On day0: day0 keeps Multi-day trip and Morning alarm (hides only Spanning today);
+      // day1 keeps only Spanning today (hides everything settled on day1).
+      #expect(visibleTitles(at: day0, on: day0) == ["Morning alarm", "Multi-day trip"])
+      #expect(visibleTitles(at: day0, on: day1) == ["Spanning today"])
+      #expect(widget.butlerDay().tomorrow.map(\.title) == ["Spanning today"])
+
+      // When day1 arrives: day1 choices remain settled on day1, and day0's Spanning today is active on day1.
+      clock.withLock { $0 = day1 }
+      for identity in [tripID, futureEventID, futureTaskID, day1AlarmID] {
+        #expect(focus.state(for: identity, now: day1, on: day1) == .settled)
+      }
+      #expect(focus.state(for: spanningID, now: day1, on: day1) == nil)
+      #expect(visibleTitles(at: day1, on: day1) == ["Spanning today"])
+
+      // Once day1 passes (day2): day1 choices expire and do not carry into day2.
+      clock.withLock { $0 = day2 }
+      for identity in [tripID, futureEventID, futureTaskID, day1AlarmID] {
+        #expect(focus.state(for: identity, now: day2, on: day1) == nil)
+        #expect(focus.state(for: identity, now: day2, on: day2) == nil)
+      }
+      #expect(!SettleGate.applies(to: day1, now: day2, calendar: calendar))
+      #expect(visibleTitles(at: day2, on: day2) == ["Morning alarm"])
+      a.expectNoSourceWrites()
+    }
+
+    @Test
     func settleDayBoundaryReleasesSameSourcesAndCrossDayUndoWithoutSourceWrites() throws {
       let a = try FocusSession(persistentFocus: true)
       defer { a.dispose() }
