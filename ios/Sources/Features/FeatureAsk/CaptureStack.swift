@@ -62,6 +62,7 @@
   /// Every item from one line at once: a single item is the full preview card; several are compact rows with their own
   /// Add and Skip, one "Add all", and a tap to open a row for editing. Added items keep their place with a check, Undo and Open.
   package struct CaptureStack: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(PlannerPresentation.self) private var presentation
     @Environment(\.colorScheme) private var colorScheme
     @Binding package var proposals: [CaptureProposal]
@@ -116,6 +117,7 @@
           list
         }
       }
+      .animation(reduceMotion ? nil : .snappy, value: proposals.map(\.status))
       .sensoryFeedback(InteractionFeedback.commitSucceeded, trigger: addedCount) { old, new in
         new > old
       }

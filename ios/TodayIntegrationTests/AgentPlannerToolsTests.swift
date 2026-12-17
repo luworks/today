@@ -13,6 +13,37 @@
   @Suite(.serialized)
   struct AgentPlannerToolsTests {
     @Test
+    func onlyAnExactDirectCreationCanFinishTheRun() async throws {
+      let fixture = try AgentFixture()
+      defer { fixture.dispose() }
+      let requested = "帮我加个日程，明天下午三点看牙。"
+      let event: JSONValue = ["kind": "event", "title": "看牙", "when_text": "明天下午三点"]
+      func propose(_ items: [JSONValue], preview: Bool = false) async -> AgentToolOutcome {
+        fixture.tools.turn = AgentTurn(
+          text: requested, chinese: true, runID: preview ? "preview" : "create",
+          previewFirst: preview)
+        let args: JSONValue = ["items": .array(items)]
+        return await fixture.tools.run(
+          AgentToolCall(callID: UUID().uuidString, name: "propose_create", arguments: args.text))
+      }
+      let direct = await propose([event])
+      #expect(direct.terminate)
+      #expect(direct.cards == 1)
+      let duplicate = await propose([event])
+      #expect(!duplicate.terminate && duplicate.cards == 0)
+      let mismatch = await propose([["kind": "event", "title": "看牙", "when_text": "明天下午四点"]])
+      #expect(!mismatch.terminate && mismatch.cards == 1)
+      let invalid = await propose([[:]])
+      #expect(!invalid.terminate && invalid.cards == 0)
+      let partial = await propose([["kind": "event", "title": "取票", "when_text": "下午三点"], [:]])
+      #expect(!partial.terminate && partial.cards == 1)
+      #expect(try fixture.context.fetchCount(FetchDescriptor<OneEvent>()) == 0)
+
+      let preview = await propose([event], preview: true)
+      #expect(!preview.terminate && preview.cards == 1)
+    }
+
+    @Test
     func freeTimeAndFlexibleCaptureShareTheVisibleCalendarsBusySpans() async throws {
       let a = try AgentFixture()
       defer { a.dispose() }
@@ -355,6 +386,22 @@
     private func createdCapture(_ a: AgentFixture) -> Capture? {
       guard case .create(let c)? = a.sink.shown.last?.body else { return nil }
       return c
+    }
+
+    @Test
+    func aTimeAloneCannotAcquireAGeneratedReminderSubject() async throws {
+      let a = try AgentFixture()
+      defer { a.dispose() }
+      for input in ["明天晚上九点提醒我", "提醒我明天上午九点", "Remind me tomorrow at 9am"] {
+        a.tools.turn = AgentTurn(text: input, chinese: true, runID: "no-subject")
+        let result = await a.call(
+          "propose_create",
+          [
+            "items": [["kind": "reminder", "title": "Check email", "when_text": "tomorrow 9am"]]
+          ])
+        #expect(result["results"]?.array?.first?["error"] == "missing_title", "\(input)")
+        #expect(a.sink.shown.isEmpty)
+      }
     }
 
     @Test

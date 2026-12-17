@@ -29,33 +29,48 @@ public enum AgentContract {
 public struct AgentUsage: Equatable, Sendable {
   public var input: Int
   public var cached: Int
+  public var cacheWrites: Int
+  public var longCacheWrites: Int
   public var output: Int
 
-  public init(input: Int, cached: Int = 0, output: Int) {
+  public init(
+    input: Int, cached: Int = 0, cacheWrites: Int = 0, longCacheWrites: Int = 0, output: Int
+  ) {
     self.input = input
     self.cached = cached
+    self.cacheWrites = cacheWrites
+    self.longCacheWrites = longCacheWrites
     self.output = output
   }
 
   public init?(_ json: JSONValue?) {
     guard let json, let input = json["input_tokens"]?.int, let output = json["output_tokens"]?.int
     else { return nil }
+    let details = json["input_tokens_details"]
+    let reads = details?["cached_tokens"]?.int ?? 0
+    let writes = details?["cache_write_tokens"]?.int ?? 0
+    let long = details?["cache_write_tokens_details"]?["ttl_12h_tokens"]?.int ?? 0
+    guard (0...Int.max / 1000).contains(input), (0...Int.max / 1000).contains(output),
+      (0...input).contains(reads), (0...(input - reads)).contains(writes),
+      (0...writes).contains(long)
+    else { return nil }
     self.init(
-      input: input, cached: min(json["input_tokens_details"]?["cached_tokens"]?.int ?? 0, input),
-      output: output)
+      input: input, cached: reads, cacheWrites: writes, longCacheWrites: long, output: output)
   }
 
-  /// Micro-dollars at the Worker's rates (backend/luna/README.md): uncached input $0.10/M,
-  /// cached input $0.01/M, output including reasoning $0.50/M, rounded up per step.
+  /// Match the Worker. Cache reads and writes are included in total input.
+  /// Charge in nanodollars, then round up to whole microdollars once per step.
   public var costMicros: Int {
-    let units = (input - cached) * 10 + cached + output * 50
-    return (units + 99) / 100
+    let uncached = input - cached - cacheWrites
+    let writes = (cacheWrites - longCacheWrites) * 125 + longCacheWrites * 250
+    let total = uncached * 100 + cached * 10 + writes + output * 500
+    return (total + 999) / 1000
   }
 }
 
 /// What a model step streams back.
 public enum AgentEvent: Equatable, Sendable {
-  /// A complete function call (`response.function_call_arguments.done`): the card can show now.
+  /// A tool announced by the stream. Only the final response authorizes executing it.
   case functionCall(callID: String, name: String, arguments: String)
   case textDelta(String)
   /// `response.completed`: every output item, verbatim, and the step's usage.

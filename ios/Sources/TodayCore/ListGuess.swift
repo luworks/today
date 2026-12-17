@@ -11,12 +11,14 @@ public enum ListGuess {
 
   public struct Candidate {
     public let name: String
-    /// Titles of tasks already in the list.
     public let titles: [String]
+    /// The whole batch scores against the same examples. Tokenize each one just once.
+    fileprivate let examples: [Set<String>]
 
     public init(name: String, titles: [String]) {
       self.name = name
       self.titles = titles
+      examples = titles.map(ListGuess.tokens)
     }
   }
 
@@ -57,14 +59,14 @@ public enum ListGuess {
   /// Each one alone can pass the threshold; together they reinforce each other.
   static func score(_ words: Set<String>, _ list: Candidate) -> Double {
     let nameHit = !tokens(list.name).isDisjoint(with: words) ? 0.7 : 0
-    let best =
-      list.titles.map { t -> Double in
-        let shared = words.intersection(tokens(t)).count
-        // One shared word is too easily chance ("call", "买"); a one-word title has to match exactly.
-        guard shared >= 2 || (shared == 1 && words.count == 1) else { return 0 }
-        return Double(shared) / Double(words.count)
-      }.max() ?? 0
-    let titleHit = best * 0.85
+    var best = 0
+    for example in list.examples where !example.isDisjoint(with: words) {
+      best = max(best, words.intersection(example).count)
+      if best == words.count { break }
+    }
+    // A single shared word is weak evidence unless the query itself has only one word.
+    guard best >= 2 || (best == 1 && words.count == 1) else { return nameHit }
+    let titleHit = Double(best) / Double(words.count) * 0.85
     return 1 - (1 - nameHit) * (1 - titleHit)
   }
 

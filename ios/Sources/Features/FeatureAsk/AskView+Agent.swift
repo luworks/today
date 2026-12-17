@@ -17,24 +17,24 @@
       let tools = AgentPlannerTools(
         history: history, context: context, calendar: calendarSync, actions: actions,
         ledger: ledger, runtime: runtime)
-      let session = AskAgentSession(tools: tools)
-      session.onCreate = { card, anchor in
-        guard case .create(let capture) = card.body else { return }
+      let session = AskAgentSession(tools: tools, client: agentModel.client)
+      session.onCreate = { [weak session] card, anchor in
+        guard let session, case .create(let capture) = card.body else { return }
         let batch =
           proposals.last(where: { $0.agentID != nil && $0.anchor == anchor })?.batch ?? UUID()
-        var proposal = CaptureProposal(capture: filed(capture), batch: batch, anchor: anchor)
+        var proposal = CaptureProposal(
+          capture: filed(capture, lists: &session.filingLists), batch: batch, anchor: anchor)
         proposal.agentID = card.id
         proposals.append(proposal)
         let n = proposals.filter { $0.batch == batch }.count
         for i in proposals.indices where proposals[i].batch == batch { proposals[i].batchSize = n }
-        proposalStatusRevision += 1
       }
-      session.onReviseCreate = { card in
-        guard case .create(let capture) = card.body,
+      session.onReviseCreate = { [weak session] card in
+        guard let session, case .create(let capture) = card.body,
           let i = proposals.firstIndex(where: { $0.agentID == card.id }),
           proposals[i].status == .open, proposals[i].pendingExternalID == nil
         else { return }
-        proposals[i].capture = filed(capture)
+        proposals[i].capture = filed(capture, lists: &session.filingLists)
       }
       session.onTidy = { card in
         guard case .tidy(let rows) = card.body else { return }
@@ -50,16 +50,21 @@
       return session
     }
 
-    /// Runs the agent on one message. Cards appear as their tool calls complete; the reply comes last.
+    /// Runs the agent on one message. Only complete steps can put proposals on screen.
     /// If the AI can't be reached before any card, the message goes back into the composer.
-    func runAgent(typed: String, text: String, anchor: UUID) {
+    func runAgent(
+      _ text: String, anchor: UUID, startedAt: ContinuousClock.Instant,
+      allowLocalFallback: Bool, previewOnly: Bool = false
+    ) async {
+      guard !Task.isCancelled else { return }
       let session = agentSession()
-      let chinese = AgentReply.isChinese(typed)
+      let chinese = AgentReply.isChinese(text)
       let runID = AskAgentSession.runID()
       session.anchor = anchor
+      session.filingLists = nil
       session.tools.turn = AgentTurn(
         text: text, chinese: chinese, runID: runID,
-        previewFirst: previewsFirst || FastLane.hasMaterialCorrection(text))
+        previewFirst: previewOnly || previewsFirst || FastLane.hasMaterialCorrection(text))
       if session.tools.history.needsCompaction || session.tools.history.items.isEmpty {
         compactAgentHistory(session, save: false)
       }
@@ -96,50 +101,51 @@
       recordTurn("agent", text, route: "agent")
       thinking = true
       let history = session.tools.history.items
-      captureTask = Task { @MainActor in
-        let client = agentModel.client
-        var result = await AgentRunner(client: client, toolbox: session.tools).run(
-          history: history, message: message, runID: runID, chinese: chinese)
-        // A replay OpenAI can't verify (e.g. after a model update): compact to text and retry once.
-        if result.failed == .replayRejected, !history.isEmpty, !Task.isCancelled {
-          compactAgentHistory(session, save: false)
-          let remaining = AgentContract.maxSteps - result.steps
-          if remaining > 0 {
-            result = await AgentRunner(client: client, toolbox: session.tools, maxSteps: remaining)
-              .run(
-                history: session.tools.history.items, message: message, runID: runID,
-                chinese: chinese)
-          }
-        }
-        AskAgentSession.logRun(result, runID: runID)
-        guard !Task.isCancelled else { return }
-        thinking = false
-        session.tools.history.items += result.items
-        // The AI couldn't be reached before any card: the rules take over (§4.7 #3).
-        if let error = result.failed, result.cards == 0 {
-          saveAgentHistory(save: false)
-          runLocally(text, typed: typed, error: error)
-          return
-        }
-        if result.cards > 0 { recordCard(shown: "agent", items: result.cards) }
-        // Clear requests are applied right after the reply, with Undo (owner decision 2026-11-02).
-        // What was written is said by code, in the past tense; the model's "tap Add" never shows.
-        let receipt = await autoApply(session, anchor: anchor, chinese: chinese)
-        var text = result.reply
-        if !receipt.added.isEmpty || !receipt.changed.isEmpty || !receipt.failed.isEmpty {
-          text = AgentReply.receipt(receipt, chinese: chinese)
-          if result.stop != .finished {
-            text = AgentReply.stoppedEarly(chinese: chinese) + " " + text
-          }
-        }
-        // The model's own words can be copied; the app's replacement sentences can't.
-        let own = !result.modelText.isEmpty && text == result.modelText
-        messages.append(
-          ChatMessage(role: .ai, text: text, timestamp: now(), carriesContent: own ? true : nil))
-        persist(save: false)
-        persistCards(save: false)
-        saveAgentHistory(save: true)
+      let result = await session.agent.run(
+        history: history, message: message, runID: runID, chinese: chinese, startedAt: startedAt
+      ) {
+        compactAgentHistory(session, save: false)
+        return session.tools.history.items
       }
+      AskAgentSession.logRun(result, runID: runID)
+      guard !Task.isCancelled, session.tools.turn.runID == runID else { return }
+      defer {
+        if session.tools.turn.runID == runID {
+          session.filingLists = nil
+          thinking = false
+        }
+      }
+      session.tools.history.items += result.items
+      // The AI couldn't be reached before any card: the rules take over (§4.7 #3).
+      if allowLocalFallback, let error = result.failed, result.canFallBack {
+        saveAgentHistory(save: false)
+        runLocally(text, typed: text, error: error)
+        return
+      }
+      if result.stop != .finished && result.cards == 0 && composer.draft.isEmpty {
+        composer.draft = text
+      }
+      if result.cards > 0 { recordCard(shown: "agent", items: result.cards) }
+      // Clear requests are applied right after the reply, with Undo (owner decision 2026-11-02).
+      // What was written is said by code, in the past tense; the model's "tap Add" never shows.
+      var replyText = result.reply
+      if result.stop == .finished {
+        let receipt = await autoApply(session, anchor: anchor, chinese: chinese)
+        guard !Task.isCancelled, session.tools.turn.runID == runID else { return }
+        if !receipt.added.isEmpty || !receipt.changed.isEmpty || !receipt.failed.isEmpty {
+          replyText = AgentReply.receipt(receipt, chinese: chinese)
+          if result.modelText.isEmpty {
+            session.tools.history.items.append(AgentItem.assistantMessage(replyText))
+          }
+        }
+      }
+      // The model's own words can be copied; the app's replacement sentences can't.
+      let own = !result.modelText.isEmpty && replyText == result.modelText
+      messages.append(
+        ChatMessage(role: .ai, text: replyText, timestamp: now(), carriesContent: own ? true : nil))
+      persist(save: false)
+      persistCards(save: false)
+      saveAgentHistory(save: true)
     }
 
     /// Applies this turn's `direct` cards (owner decision 2026-11-02): new items through the same
@@ -151,6 +157,7 @@
     {
       var receipt = AgentReply.Receipt()
       for p in proposals where p.anchor == anchor && p.status == .open {
+        guard !Task.isCancelled else { return receipt }
         guard let aid = p.agentID, session.tools.cards[aid]?.tier == .direct,
           ActionPolicy.autoAddReady(p.capture)
         else {
@@ -165,6 +172,7 @@
         }
       }
       for change in session.changes where change.anchor == anchor && change.status == .open {
+        guard !Task.isCancelled else { return receipt }
         guard session.tools.cards[change.id]?.tier == .direct,
           case .change(let c) = change.card.body
         else {
@@ -183,7 +191,9 @@
           receipt.failed.append(c.title)
         }
       }
-      if let id = agentTidyID, !tidy.isEmpty {
+      if !Task.isCancelled, let id = agentTidyID, !tidy.isEmpty,
+        session.tools.book.entry(id)?.run == session.tools.turn.runID
+      {
         if session.tools.cards[id]?.tier == .direct {
           let n = tidy.filter { $0.choice != .keep }.count
           if applyTidyNow() {
@@ -262,38 +272,42 @@
     /// What FastLane added goes into the agent's history as a receipt with its item id (§1.5),
     /// so a follow-up like "其实是4点" can find it.
     func recordFastLaneReceipt(typed: String, save: Bool = true) {
-      guard let p = proposals.last, p.agentID == nil, p.status == .added, let ref = p.itemRef
-      else {
-        if save { persistence.flush(context) }
-        return
+      defer { if save { persistence.flush(context) } }
+      guard let last = proposals.last, last.agentID == nil else { return }
+      let added = proposals.suffix(max(1, last.batchSize)).filter {
+        $0.batch == last.batch && $0.status == .added && $0.itemRef != nil
       }
-      let kind = p.capture.policyKind
-      let prefix = kind == .event ? "e" : (kind == .alarm ? "a" : "t")
-      let key = Ledger.comparisonKey(ref)
-      let due = p.capture.taskTiming(calendar: runtime.calendar).due
-      let when = due.map { plannerDayLabel($0, runtime: runtime) } ?? "no date"
-      let receiptText = { (id: String) in
-        "Receipt from the app (rules, no model): added \(kind.rawValue) \(id) "
-          + "“\(p.capture.title)”, \(when), "
-          + "from the user's own words. The user can Undo it on its card."
+      guard !added.isEmpty else { return }
+
+      func record(in history: inout AgentHistory) {
+        let lines = added.compactMap { p -> String? in
+          guard let ref = p.itemRef else { return nil }
+          let kind = p.capture.policyKind
+          let prefix = kind == .event ? "e" : (kind == .alarm ? "a" : "t")
+          let id = history.shortID(for: Ledger.comparisonKey(ref), prefix: prefix)
+          let due = p.capture.taskTiming(calendar: runtime.calendar).due
+          let when = due.map { plannerDayLabel($0, runtime: runtime) } ?? "no date"
+          return "Added \(kind.rawValue) \(id) “\(p.capture.title)”, \(when)."
+        }
+        history.appendReceipt(
+          user: typed,
+          receipt: "Receipt from the app (rules, no model). " + lines.joined(separator: " ")
+            + " The user can Undo each item on its card.")
       }
       if let agent {
-        let id = agent.tools.history.shortID(for: key, prefix: prefix)
-        agent.tools.history.appendReceipt(user: typed, receipt: receiptText(id))
-        saveAgentHistory(save: save)
+        record(in: &agent.tools.history)
+        saveAgentHistory(save: false)
       } else {
         if thread == nil { persist(save: false) }
         guard let thread else { return }
         var history = AgentHistory.restore(thread.agentItemsData, now: now())
-        let id = history.shortID(for: key, prefix: prefix)
-        history.appendReceipt(user: typed, receipt: receiptText(id))
+        record(in: &history)
         let data = history.encoded
         if persistence.savedAgentData != data {
           thread.agentItemsData = data
           persistence.savedAgentData = data
           persistence.needsSave = true
         }
-        if save { persistence.flush(context) }
       }
     }
 

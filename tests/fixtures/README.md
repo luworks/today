@@ -212,6 +212,18 @@ partitioning, routine-only scope and primary-checkout paths for linked worktrees
 
 ## Submitted one-off reminders
 
+[`ask-capture-latency.json`](ask-capture-latency.json) drives the local-only
+`AgentEvalTests.runFrozenEvalSet` benchmark. It fixes a December 2026 Los Angeles
+clock and checks shared-time Mandarin and English reminders, a two-clock batch and
+a single-action control. See [the run guide](../../docs/qa/ask-capture-20261217.md).
+[`ask-decision-routing.json`](ask-decision-routing.json) contains the 24 synthetic
+calibration messages, 40 separate holdout messages and the ten IDs used to compare
+Luna effort levels. Sending a fixture to a hosted model incurs charges. Offline
+tests use inline examples in `DecisionCaptureTests`, `DecisionQueryTests`,
+`AskRouterTests`, `AgentRunnerTests`, `HostedDecisionTests` and `DecisionRoutingTests`.
+`AgentEvalTests` and `AgentPlannerToolsTests` keep the scripted tool responses,
+failure injections and synthetic filing examples beside the assertions.
+
 `ios/Eval/Tests/OneLogicTests/OneOffReminderTests.swift` versions the small screenshot utterance/dialogue, absolute 2026-10-20 09:11 America/Los_Angeles clock, next-day, ordinary-chat/recurrence exclusions, failed-draft encoding and compensation inputs inline beside the tests. Synthetic identities are not EventKit evidence.
 
 `ai-oneoff-reminder-ui.json` supplies the empty synthetic planner and exact legacy Costco conversation for the three `AIReminderRecoveryTests` journeys. The connected journey uses only the lane-owned simulator EventKit store; the failure journey explicitly injects one synthetic service failure.

@@ -53,15 +53,18 @@
     var changes: [Change] = []
     /// The user message the current run's cards sit under.
     var anchor: UUID?
+    @ObservationIgnored var filingLists: [ListGuess.Candidate]?
     @ObservationIgnored let tools: AgentPlannerTools
+    @ObservationIgnored let agent: PiAgent
     @ObservationIgnored var onCreate: (AgentCard, UUID) -> Void = { _, _ in }
     @ObservationIgnored var onReviseCreate: (AgentCard) -> Void = { _ in }
     @ObservationIgnored var onTidy: (AgentCard) -> Void = { _ in }
 
     static let log = Logger(subsystem: "com.luworks.today", category: "Agent")
 
-    init(tools: AgentPlannerTools) {
+    init(tools: AgentPlannerTools, client: any ModelClient) {
       self.tools = tools
+      agent = PiAgent(client: client, toolbox: tools)
       tools.sink = self
     }
 

@@ -12,6 +12,14 @@
     package static var current: AskEvalProbe?
 
     package var send: (String) -> Void = { _ in }
+    package var close: () -> Void = {}
+    package var responseTask: () -> Task<Void, Never>? = { nil }
+    package var replyAppeared: () -> Void = {}
+    package var classified: (AgentDecision) -> Void = { _ in }
+    package var scriptFinished: () -> Void = {}
+    package var add: (UUID) -> Void = { _ in }
+    package var addAll: (UUID) -> Void = { _ in }
+    package var undo: (UUID) -> Void = { _ in }
     /// What the chat shows now, as JSON (see `AskView.evalSnapshot`).
     package var snapshot: () -> JSONValue = { .null }
     /// Taps Apply on the open agent change card, as the user would.

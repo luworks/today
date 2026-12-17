@@ -1,0 +1,26 @@
+{
+  "localCapture": true,
+  "world": {
+    "timeZone": "America/Los_Angeles",
+    "localNow": "2026-12-17T09:51:00",
+    "items": []
+  },
+  "cases": [
+    {
+      "id": "shared-time-zh",
+      "turns": [{"input": "今天晚上 9 点提醒我要去打开这个 Travel 的 App，然后 check in", "expect": {"due": ["2026-12-17T21:00"], "titleTerms": [["打开", "Travel", "check in"]]}}]
+    },
+    {
+      "id": "shared-time-en",
+      "turns": [{"input": "At 9pm tonight, remind me to open the travel app and then check in", "expect": {"due": ["2026-12-17T21:00"], "titleTerms": [["open", "travel", "check in"]]}}]
+    },
+    {
+      "id": "separate-times",
+      "turns": [{"input": "明天上午九点提醒我交报告，然后下午三点提醒我打电话", "expect": {"due": ["2026-12-18T09:00", "2026-12-18T15:00"], "titleTerms": [["交报告"], ["打电话"]]}}]
+    },
+    {
+      "id": "simple-control",
+      "turns": [{"input": "今天晚上 9 点提醒我整理书桌", "expect": {"due": ["2026-12-17T21:00"], "titleTerms": [["整理书桌"]]}}]
+    }
+  ]
+}

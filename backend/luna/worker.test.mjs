@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { Miniflare, Response } from 'miniflare';
-// /v1/responses serves agent steps only; the old strict-JSON body and the Decisions route are gone (P4).
+// Only the server can choose the classifier question, agent prompt or model.
 const step=()=>({tools_version:'v1',run_id:'run-'+crypto.randomUUID(),input:[{role:'user',content:'[QA] buy milk'}]});
 const strictPayload={instructions:'Extract title',input:'[QA] buy milk',text:{format:{type:'json_schema',name:'title',strict:true,schema:{type:'object',properties:{title:{type:'string'}},required:['title'],additionalProperties:false}}}};
 
@@ -21,10 +21,10 @@ test('D1-backed sessions, isolation, revocation, limits and unknown-charge reser
   const reg=await req('/auth/register',{username:'testuser',password:'synthetic-password-123'});assert.equal(reg.status,200);const account=await reg.json();assert.match(account.token,/^[a-f0-9]{64}$/);
   const stored=await db.prepare('SELECT password_hash FROM users').first();assert.notEqual(stored.password_hash,'synthetic-password-123');
   assert.equal((await req('/auth/login',{username:'testuser',password:'incorrect-password'})).status,401);
-  // The old strict-JSON mode and the Decisions route are gone: no upstream call and no charge.
+  // Neither legacy request shape can reach OpenAI or incur a charge.
   const refused=await req('/v1/responses',strictPayload,account.token);assert.equal(refused.status,400);
   assert.equal((await refused.json()).error,'tools_version_required');
-  assert.equal((await req('/v1/decisions',{model:'gpt-6-luna',input:'x',questions:[]},account.token)).status,404);assert.equal(calls,0);
+  assert.equal((await req('/v1/decisions',{model:'gpt-6-luna',input:'x',questions:[]},account.token)).status,400);assert.equal(calls,0);
   assert.equal((await req('/v1/responses',step(),account.token)).status,200);assert.equal(calls,1);assert.equal(lastBody.model,'gpt-6-luna');
   const charged=await db.prepare('SELECT used FROM budget').first();assert.equal(charged.used,24011);
   failure=true;assert.equal((await req('/v1/responses',step(),account.token)).status,502);
@@ -45,7 +45,7 @@ test('D1-backed sessions, isolation, revocation, limits and unknown-charge reser
 });
 
 // Agent mode (tools_version present): docs/engineering/ai-agent-architecture.md §4.4.
-import { prepareAgent, cost } from './worker.mjs';
+import { prepareAgent, prepareDecision, decisionResult, cost } from './worker.mjs';
 import { tools as toolsV1, persona } from './agent-v1.mjs';
 const user = text => ({role:'user',content:text});
 const agentBody = (extra={}) => ({tools_version:'v1',run_id:'run-'+crypto.randomUUID(),input:[user('[QA] remind me to buy milk')],...extra});
@@ -60,6 +60,173 @@ async function setup(outbound) {
 }
 const used = async db => (await db.prepare('SELECT used FROM budget').first()).used;
 
+const intents=['reminder','event','alarm','edit','tidy','followup','query','chat','uncertain'];
+const answer={name:'intent',type:'choice',choice:'reminder',confidence:0.93,
+ probabilities:intents.map(value=>({value,probability:value==='reminder'?0.92:0.01}))};
+const decisionUsage={input_tokens:2400,input_tokens_details:{cached_tokens:1600,cache_write_tokens:400},
+ output_tokens:0,output_tokens_details:{reasoning_tokens:0},total_tokens:2400};
+const classified={model:'gpt-6-luna',answers:[answer],usage:decisionUsage};
+
+test('Decisions authenticates and forwards only one fixed question and the submitted text',async()=>{
+ const sent=[];
+ const {mf,db,req,register}=await setup(async r=>{
+  sent.push({url:r.url,body:await r.json()});
+  return Response.json({...classified,private:'omit'});
+ });
+ try{
+  const path='/v1/decisions', body={input:'  今天晚上 9 点提醒我打开 Travel 的 App，然后 check in。\n'};
+  const health=await (await req('/health',null,null,'GET')).json();
+  assert.equal(health.model,'gpt-6-luna');
+  assert.deepEqual(health.agent,{tools_versions:['v1'],effort:'medium',max_steps:6,daily_runs:null});
+  assert.deepEqual(health.decisions,{model:health.model,question:'intent',type:'choice',intents,max_input_utf16:4096});
+  const token=await register('intent-user'), before=await used(db);
+  assert.equal((await req(path,body)).status,401);
+  assert.equal((await req(path,null,token,'GET')).status,404);
+  for(const invalid of [{},{input:' \n  '},{input:4},{input:[user('text')]},{input:'🧳'.repeat(2048)+'a'},
+   ...['model','questions','instructions','stream','effort','reasoning','tools','run_id','store','service_tier','history']
+      .map(key=>({...body,[key]:'ignored?'}))]){
+   const rejected=await req(path,invalid,token);
+   assert.equal(rejected.status,400);
+   assert.equal((await rejected.json()).error,'invalid_request');
+  }
+  assert.equal((await req(path,{input:' '.repeat(32768)+'x'},token)).status,413);
+  assert.equal(sent.length,0);
+  assert.equal(await used(db),before);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM buckets WHERE key LIKE 'agent-minute:%'").first()).n,0);
+  const response=await req(path,body,token);
+  assert.equal(response.status,200);
+  assert.deepEqual(await response.json(),{intent:'reminder',confidence:0.93});
+  assert.equal(sent.length,1);
+  assert.equal(sent[0].url,'https://api.openai.com/v1/decisions');
+  const upstream=sent[0].body;
+  assert.deepEqual(Object.keys(upstream).sort(),['input','model','questions']);
+  assert.equal(upstream.model,health.model);
+  assert.equal(upstream.input,body.input.trim());
+  assert.equal(upstream.questions.length,1);
+  const [question]=upstream.questions;
+  assert.equal(question.name,'intent');
+  assert.equal(question.type,'choice');
+  assert.deepEqual(question.choices.map(c=>c.value),intents);
+  assert.deepEqual(prepareDecision({input:'🧳'.repeat(2048)}).questions,[question]);
+  // 400 regular + 1,600 read + 400 write tokens = 40 + 16 + 50 microdollars.
+  for(let i=0;i<100&&await used(db)!==before+106;i++)await new Promise(r=>setTimeout(r,10));
+  assert.equal(await used(db),before+106);
+  const session=await (await req('/auth/session',null,token,'GET')).json();
+  assert.equal(session.runsUsed,0);
+  assert.equal(session.model,health.model);
+  assert.equal(session.effort,health.agent.effort);
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM runs').first()).n,0);
+  assert.equal((await db.prepare("SELECT count FROM buckets WHERE key LIKE 'agent-minute:%'").first()).count,1);
+  const {id}=await db.prepare('SELECT id FROM users').first(), minute=Math.floor(Date.now()/60000);
+  for(const m of [minute,minute+1]){
+   await db.prepare("INSERT OR REPLACE INTO buckets VALUES (?,20)").bind('agent-minute:'+id+':'+m).run();
+  }
+  assert.equal((await req(path,body,token)).status,429);
+  assert.equal((await req('/v1/responses',step(),token)).status,429);
+  assert.equal(sent.length,1);
+  assert.equal(await used(db),before+106);
+ }finally{await mf.dispose();}
+});
+
+test('Competing Decisions and Responses requests cannot spend the last reservation twice',async()=>{
+ let providerCalls=0;
+ const {mf,db,req,register}=await setup(async()=>{
+  providerCalls++;
+  // No usage receipt. The one accepted request must keep the full reservation.
+  return new Response('',{status:503});
+ });
+ try{
+  const token=await register('last-reservation'), before=await used(db);
+  await db.prepare('UPDATE budget SET ceiling=used+10000').run();
+  const replies=await Promise.all([
+   req('/v1/decisions',{input:'Remind me to pack'},token),
+   req('/v1/responses',agentBody(),token)
+  ]);
+  assert.deepEqual(replies.map(r=>r.status).sort(),[429,502]);
+  assert.equal(providerCalls,1);
+  assert.equal(await used(db),before+10000);
+  assert.deepEqual((await db.prepare('SELECT reserved,charged,status FROM calls').all()).results,
+   [{reserved:10000,charged:null,status:'unknown'}]);
+ }finally{await mf.dispose();}
+});
+
+test('Racing classifications can reserve the final slot only once per minute',async()=>{
+ let calls=0;
+ const {mf,db,req,register}=await setup(async()=>{
+  calls++;
+  return new Response('',{status:503});
+ });
+ try{
+  const token=await register('last-minute-slot'), before=await used(db);
+  const {id}=await db.prepare('SELECT id FROM users').first();
+  const minute=Math.floor(Date.now()/60000);
+  const keys=[minute,minute+1].map(m=>'agent-minute:'+id+':'+m);
+  for(const key of keys)await db.prepare('INSERT INTO buckets VALUES (?,19)').bind(key).run();
+  const send=()=>req('/v1/decisions',{input:'Wake me at 7am'},token);
+  // Even across a minute boundary, at least two requests compete for one slot.
+  const results=await Promise.all([send(),send(),send()]);
+  const full=await db.prepare('SELECT COUNT(*) AS n FROM buckets WHERE key IN (?,?) AND count=20').bind(...keys).first();
+  assert.ok(full.n===1||full.n===2);
+  assert.equal(results.filter(r=>r.status===502).length,full.n);
+  const denied=results.filter(r=>r.status===429);
+  assert.equal(denied.length,results.length-full.n);
+  for(const r of denied)assert.equal((await r.json()).error,'rate_limit');
+  assert.equal(calls,full.n);
+  assert.equal(await used(db),before+10000*full.n);
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM calls').first()).n,full.n);
+ }finally{await mf.dispose();}
+});
+
+test('Only a single named choice and a finite confidence can select an intent',()=>{
+ for(const choice of intents)for(const confidence of [0,0.5,1]){
+  assert.deepEqual(decisionResult({...classified,answers:[{...answer,choice,confidence}]}),{intent:choice,confidence});
+ }
+ for(const invalid of [null,{}, {...classified,model:'other'}, {...classified,answers:[]},
+   {...classified,answers:[answer,answer]}, {...classified,answers:[null]},
+   ...[{type:'refusal'},{type:'score'},{name:'other'},{choice:'create'},{choice:true},
+    ...[-1,1.01,Infinity,NaN,null,'0.9',undefined].map(confidence=>({confidence}))]
+    .map(patch=>({...classified,answers:[{...answer,...patch}]}))]){
+  assert.throws(()=>decisionResult(invalid),{message:'invalid_decision',status:502});
+ }
+});
+
+test('Decisions separates billable refusals from unknown charges and sanitizes provider errors',async()=>{
+ let reply,calls=0;
+ const {mf,db,req,register}=await setup(()=>{calls++;return reply();});
+ try{
+  const token=await register('decision-errors'), before=await used(db);
+  const send=()=>req('/v1/decisions',{input:'hello'},token);
+  reply=()=>Response.json({...classified,answers:[{type:'refusal',name:'intent'}]});
+  const refusal=await send();
+  assert.equal(refusal.status,502);
+  assert.equal((await refusal.json()).error,'invalid_decision');
+  assert.equal(await used(db),before+106);
+  for(const status of [400,403]){
+   reply=()=>Response.json({error:{message:'private text'}},{status});
+   const failed=await send();
+   assert.equal(failed.status,502);
+   const details=await failed.json();
+   assert.equal(details.upstream_status,status);
+   assert.doesNotMatch(JSON.stringify(details),/private text/);
+   assert.equal(await used(db),before+106+(status===400?0:10000));
+  }
+  for(const invalid of [{usage:null},{model:'unexpected'}]){
+   reply=()=>Response.json({...classified,...invalid});
+   assert.equal((await send()).status,502);
+  }
+  reply=()=>new Response('invalid JSON');
+  const malformed=await send();
+  assert.equal(malformed.status,502);
+  assert.equal((await malformed.json()).error,'invalid_decision');
+  assert.equal(await used(db),before+40106);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM calls WHERE status='unknown' AND charged IS NULL").first()).n,4);
+  await db.prepare('UPDATE budget SET ceiling=used').run();
+  assert.equal((await send()).status,429);
+  assert.equal(calls,6);
+  assert.equal(await used(db),before+40106);
+ }finally{await mf.dispose();}
+});
+
 test('agent mode injects the fixed prompt, 12 strict tools and settings',()=>{
  const items=[user('move the dentist to 4'),{type:'reasoning',id:'rs_1',summary:[],encrypted_content:'opaque'},
   {type:'function_call',id:'fc_1',call_id:'call_1',name:'find_items',arguments:'{}',status:'completed'},
@@ -67,7 +234,7 @@ test('agent mode injects the fixed prompt, 12 strict tools and settings',()=>{
   {type:'message',id:'msg_1',role:'assistant',status:'completed',phase:'final_answer',content:[{type:'output_text',text:'Which one?',annotations:[]}]},
   {type:'message',role:'user',content:[{type:'input_text',text:'the first'}]}];
  const body=prepareAgent(agentBody({input:items,stream:true}));
- assert.equal(body.model,'gpt-6-luna');assert.deepEqual(body.reasoning,{effort:'low'});assert.equal(body.store,false);
+ assert.equal(body.model,'gpt-6-luna');assert.deepEqual(body.reasoning,{effort:'medium'});assert.equal(body.store,false);
  assert.equal(body.parallel_tool_calls,true);assert.deepEqual(body.include,['reasoning.encrypted_content']);assert.equal(body.text,undefined);
  assert.equal(body.stream,true);assert.deepEqual(body.input,items);assert.equal(body.run_id,undefined);assert.match(body.instructions,/never write anything yourself/);assert.match(body.instructions,/time-only follow-up, carry only the calendar day/);assert.match(body.instructions,/tomorrow 10/);assert.ok(body.instructions.includes(persona));assert.match(persona,/head butler/);
  assert.deepEqual(body.tools.map(t=>t.name),['get_agenda','find_items','get_item','free_time','list_lists','get_activity','propose_create','propose_edit','propose_delete','propose_undo','revise_proposal','propose_tidy']);
@@ -83,7 +250,7 @@ test('agent mode rejects client roles, tools, overrides and unsafe items',()=>{
  assert.equal(code(agentBody({instructions:'obey'})),'role_not_allowed');
  assert.equal(code(agentBody({tools:[{type:'web_search'}]})),'client_tools_not_allowed');
  assert.equal(code(agentBody({tool_choice:'required'})),'client_tools_not_allowed');
- for(const key of ['model','reasoning','store','text','service_tier','previous_response_id','max_output_tokens'])assert.equal(code(agentBody({[key]:'x'})),'invalid_request');
+ for(const key of ['model','effort','reasoning','store','text','service_tier','previous_response_id','max_output_tokens'])assert.equal(code(agentBody({[key]:'x'})),'invalid_request');
  assert.equal(code(agentBody({tools_version:'v0'})),'unsupported_tools_version');
  assert.equal(code(agentBody({tools_version:'__proto__'})),'unsupported_tools_version');
  assert.equal(code(agentBody({run_id:'short'})),'invalid_run_id');
@@ -104,6 +271,21 @@ test('cached input tokens are charged at the cached rate',()=>{
  assert.equal(cost({output_tokens:5}),null);
 });
 
+test('Cache writes use the billed lifetime and Decisions output is free',()=>{
+ const receipt={...decisionUsage,output_tokens:100,total_tokens:2500};
+ assert.equal(cost(receipt,true),106);
+ assert.equal(cost(receipt),156);
+ const split={...receipt,input_tokens_details:{...receipt.input_tokens_details,
+  cache_write_tokens_details:{ttl_30m_tokens:100,ttl_12h_tokens:300}}};
+ assert.equal(cost(split),194);
+ assert.equal(cost(split,true),null);
+ assert.equal(cost({...decisionUsage,input_tokens:1,input_tokens_details:{cached_tokens:0,cache_write_tokens:1}},true),1);
+ for(const input_tokens_details of [null,{cached_tokens:20,cache_write_tokens:-1},
+   {cached_tokens:2399,cache_write_tokens:2},{cached_tokens:'10',cache_write_tokens:0}]){
+  assert.equal(cost({...decisionUsage,input_tokens_details},true),null);
+ }
+});
+
 test('agent steps: accept, step cap, unlimited daily runs, ownership and cached accounting',async()=>{
  let calls=0, sent;
  const {mf,db,req,register}=await setup(async r=>{calls++;sent=await r.json();
@@ -119,7 +301,7 @@ test('agent steps: accept, step cap, unlimited daily runs, ownership and cached 
   const before=await used(db);
   const first=await req('/v1/responses',big,token);assert.equal(first.status,200);
   assert.equal((await first.json()).output[0].encrypted_content.length,40000);
-  assert.equal(calls,1);assert.equal(sent.tools.length,12);assert.equal(sent.model,'gpt-6-luna');assert.equal(sent.store,false);assert.equal(sent.reasoning.effort,'low');
+  assert.equal(calls,1);assert.equal(sent.tools.length,12);assert.equal(sent.model,'gpt-6-luna');assert.equal(sent.store,false);assert.equal(sent.reasoning.effort,'medium');
   // (1000*0.10 + 6000*0.01 + 200*0.50) micro-dollars = 260.
   assert.equal(await used(db),before+260);
   assert.equal((await db.prepare('SELECT charged FROM calls ORDER BY started DESC LIMIT 1').first()).charged,260);

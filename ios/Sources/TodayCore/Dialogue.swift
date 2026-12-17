@@ -39,15 +39,17 @@ public enum Dialogue {
     #"alarm|wake me( up)?|闹钟|叫我起床|叫醒|event|meeting|appointment|日程|会议|日历|task|to-?do|reminder|待办|任务|提醒|\ban?\b|\bone\b"#
   private static let clauseTrimChars = CharacterSet(charactersIn: "，,。.!！ ")
 
+  static func isDismissal(_ text: String) -> Bool {
+    has(text, #"^(?:no|nope|cancel|never ?mind|forget it|算了|不用了|取消|不要了)[.!。！]?$"#)
+  }
+
   /// Reads a follow-up as an edit of the preview: "make it an alarm", "改成下午4点", "tomorrow instead", "call it Quarterly report".
   /// A message that has its own action text ("Call Mia at 5pm") is not a refinement, even though it has a time.
   public static func refine(
     _ capture: Capture, with raw: String, now: Date = .now, calendar: Calendar = .current
   ) -> Refinement {
     let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    if has(text, #"^(?:no|nope|cancel|never ?mind|forget it|算了|不用了|取消|不要了)[.!。！]?$"#) {
-      return .dismissed
-    }
+    if isDismissal(text) { return .dismissed }
 
     if !CaptureConversation.referencesAlarm(text),
       startsNewItem(text)
@@ -249,8 +251,14 @@ public enum CaptureConversation {
 
   /// Explicit reminders are tasks even when their object contains event words (e.g. "don't eat dinner").
   public static func parse(_ text: String, now: Date, calendar: Calendar) -> Capture {
+    parse(text, intent: ChatRouting.intent(text), now: now, calendar: calendar)
+  }
+
+  static func parse(
+    _ text: String, intent: ChatRouting.Intent, now: Date, calendar: Calendar
+  ) -> Capture {
     var capture = CaptureParser.parse(text, now: now, calendar: calendar)
-    guard ChatRouting.intent(text) == .capture else { return capture }
+    guard intent == .capture else { return capture }
     if capture.hour == nil, CaptureParser.leadingMonth(text) == nil,
       let window = CaptureTimeWindow.detect(in: text)
     {

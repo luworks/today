@@ -11,6 +11,8 @@ public enum FastLane {
     case clarifyCorrection
     /// A clear one-off reminder in the user's own words: added by the rules, no model, with Undo.
     case directReminder(Capture)
+    /// Each reminder has its own explicit instruction and time. Keep one ordered batch.
+    case reminders([Capture])
     /// An answer that completes the conversation's own draft; the draft is then added, with Undo.
     case continuation(Capture)
     /// Not for the fast lane; the remaining routes (time answers, edits, Tidy, chat) handle it.
@@ -21,18 +23,20 @@ public enum FastLane {
   /// `savedDraft`: the chat's last card is already decided (e.g. added directly) and no draft is open,
   /// so a follow-up like "改成下午4点" corrects a saved item; it is never re-created (P3 holdout finding).
   public static func decide(
-    _ text: String, intent: ChatRouting.Intent, context: ConversationContext, pending: Capture?,
+    _ text: String, intent: ChatRouting.Intent, context: @autoclosure () -> ConversationContext,
+    pending: Capture?,
     savedDraft: Bool = false, editItems: () -> [EditItem], now: Date, calendar: Calendar
   ) -> Decision {
     if intent != .conversation, hasMaterialCorrection(text) { return .clarifyCorrection }
-    if !looksLikeEdit(text, items: editItems, now: now, calendar: calendar),
-      let capture = oneOffReminder(text, now: now, calendar: calendar)
-    {
-      return .directReminder(capture)
+    if intent == .capture, !looksLikeEdit(text, items: editItems, now: now, calendar: calendar) {
+      let items = OneOffReminderRequest.plan(text, intent: intent, now: now, calendar: calendar)
+      if let first = items.first {
+        return items.count == 1 ? .directReminder(first) : .reminders(items)
+      }
     }
     if !(savedDraft && pending == nil),
       let resolved = resolve(
-        text, context: context, pending: pending, now: now, calendar: calendar)
+        text, context: context(), pending: pending, now: now, calendar: calendar)
     {
       return .continuation(resolved)
     }
@@ -92,6 +96,12 @@ public enum FastLane {
   /// has a meeting"): a third person follows the reporting verb and the user asks nothing for themselves.
   /// Not a request, so nothing is created from it (principle 1).
   public static func isReportedSpeech(_ text: String) -> Bool {
+    if matches(
+      text,
+      #"^(?:(?:he|she|they|my [a-z]+)\s+(?:said|wrote|asked|told me)|(?:他|她|他们|她们)(?:说|原话是|写道))\s*[:,，：]?\s*["“「‘]"#
+    ) {
+      return true
+    }
     let reported = matches(
       text,
       #"说(?:他|她|他们|她们|自己)|告诉我(?:他|她|他们|她们)|\b(?:said|says|told me|mentioned)\s+(?:that\s+)?(?:he|she|they)\b"#
@@ -117,12 +127,19 @@ public enum FastLane {
     _ text: String, items: () -> [EditItem], now: Date, calendar: Calendar
   ) -> Capture? {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard intent(trimmed) == .capture, !hasMultipleActions(trimmed),
+    guard intent(trimmed) == .capture,
       !hasMaterialCorrection(trimmed), !isReportedSpeech(trimmed),
+      !OneOffReminderRequest.missingSubject(trimmed, now: now, calendar: calendar),
       !OverdueTidy.isRequest(trimmed),
       !looksLikeEdit(trimmed, items: items, now: now, calendar: calendar)
     else { return nil }
-    let parsed = parse(trimmed, now: now, calendar: calendar)
+    if hasMultipleActions(trimmed) {
+      guard let items = ReminderSequence.plan(trimmed, now: now, calendar: calendar),
+        items.count == 1
+      else { return nil }
+      return items.first
+    }
+    let parsed = CaptureConversation.parse(trimmed, intent: .capture, now: now, calendar: calendar)
     let kind = ruleKind(trimmed, parsed: parsed)
     guard kind != nil || parsed.hasDay || parsed.hour != nil else { return nil }
     let capture = kind.map { combine(parsed, kind: $0, text: trimmed) } ?? parsed

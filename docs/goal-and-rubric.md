@@ -123,7 +123,7 @@ Round 21 count: 6 demonstrated (1, 2, 3, 5, 8, 9), 1 partly (4), 3 built (6, 7, 
 9. Suggests a plan for the day (preview, user applies)
 10. Voice input
 
-Since P4 (2026-11-01) the AI page is the on-phone agent (`docs/engineering/ai-agent-architecture.md`): `FastLane` rules first (local, offline), then the agent with typed tools; every write is a card the user confirms. Its evaluation is the P3 blind set (§4.3 targets), not the retired NL-capture rounds.
+The [Ask architecture](engineering/ai-agent-architecture.md) routes signed-in submissions through GPT Decisions. The phone validates and executes clear requests locally. Unresolved requests and conversation use the Swift agent and its typed tools. Eligible actions get an immediate receipt and Undo. Other writes wait for confirmation. Keep the P3 blind set (§4.3 targets) and the [routing and latency cases](qa/ask-capture-20261217.md) separate.
 
 ### 6. Visual design (benchmark: Notion, Linear) — judged on screenshots
 1. One accent color; everything else semantic system colors

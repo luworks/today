@@ -31,7 +31,7 @@ def synthesize(phrase):
         return clip.read_bytes()
 
 
-def capture_cases(request, token, results, voice, first_text):
+def capture_cases(request, token, results, voice, first_text, health):
     context = '\n[Context from the app, not the user]\nnow: Tue 2026-12-15 08:30 (America/Los_Angeles)\nlanguage: zh\nscreen: Ask chat'
     for phrase, expected in CASES:
         text = phrase
@@ -49,6 +49,7 @@ def capture_cases(request, token, results, voice, first_text):
         items = [item for call in calls if call['name'] == 'propose_create'
                  for item in json.loads(call['arguments'])['items']]
         kinds = [item['kind'] for item in items]
+        model, effort = reply.get('model'), (reply.get('reasoning') or {}).get('effort')
         passed = (reply['status'] == 'completed' and kinds == expected
                   and all(call['name'] == 'propose_create' for call in calls)
                   and (bool(expected) or (not calls and any(i['type'] == 'message' for i in reply['output']))))
@@ -61,7 +62,9 @@ def capture_cases(request, token, results, voice, first_text):
                          and not times[1].startswith(('明早上午', '明早早上'))
                          and times[2].startswith(('明天下午', '明日下午')))
         results.append(dict(phrase=phrase, transcript=text, expected=expected, items=items,
+                            model=model, effort=effort,
                             kinds_match=passed, shared_day_match=day_match))
+        assert model == health['model'] and effort == health['agent']['effort'], 'Agent settings mismatch'
     assert all(case['kinds_match'] and case['shared_day_match'] is not False
                for case in results), 'Inspect capture mismatches in receipt'
 
@@ -70,6 +73,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--base', default='https://today-luna-api.1031luy.workers.dev')
     parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--decision', action='store_true', help='Send one additional paid synthetic classification')
     parser.add_argument('--capture', choices=['text', 'voice'], help='Also evaluate five synthetic first-turn cases')
     args = parser.parse_args()
     if args.output.exists():
@@ -104,8 +108,15 @@ def main():
 
     result, cleanup_token = {}, None
     try:
-        assert request('/health', method='GET')[0] == 200
+        status, health = request('/health', method='GET')
+        assert status == 200 and health['ok'] is True
+        result['health'] = health
+        assert health['model'] == 'gpt-6-luna' and health['agent']['effort'] == 'medium'
+        assert health['decisions']['model'] == health['model']
+        assert health['decisions']['question'] == 'intent' and health['decisions']['type'] == 'choice'
+        assert 'reminder' in health['decisions']['intents']
         assert request('/v1/responses', {})[0] == 401
+        assert request('/v1/decisions', {})[0] == 401
         username, password = 'qa-' + secrets.token_hex(8), secrets.token_urlsafe(32)
         status, session = request('/auth/register', {'username': username, 'password': password})
         assert status == 200, (status, session.get('error'))
@@ -114,6 +125,18 @@ def main():
         assert status == 200, (status, login.get('error'))
         second = login['token']
         assert second != cleanup_token and len(second) == 64
+        for account in (session, login):
+            assert account['model'] == health['model'] and account['effort'] == health['agent']['effort']
+        if args.decision:
+            status, decision = request('/v1/decisions', {
+                'input': '今天晚上 9 点提醒我要去打开这个 Travel 的 App，然后 check in'
+            }, cleanup_token)
+            assert status == 200, (status, decision.get('error'))
+            assert set(decision) == {'intent', 'confidence'}
+            result['decision'] = decision
+            assert decision['intent'] == 'reminder'
+            assert type(decision['confidence']) in (float, int) and 0.9 <= decision['confidence'] <= 1
+            assert request('/auth/session', token=cleanup_token, method='GET')[1]['runsUsed'] == 0
         if args.capture == 'voice':
             status, transcript = request('/v1/transcriptions', synthesize(CASES[0][0]), cleanup_token)
             result['voice_probe'] = {'status': status, 'text': transcript.get('text')}
@@ -122,17 +145,21 @@ def main():
                    'input': [{'role': 'user', 'content': '[QA] smoke test: reply with the single word OK. Do not call any tools.'}]}
         status, response = request('/v1/responses', payload, cleanup_token)
         assert status == 200, (status, response.get('error'))
-        assert response['status'] == 'completed' and response['model'] == 'gpt-6-luna'
-        assert request('/auth/session', token=cleanup_token, method='GET')[1]['runsUsed'] == 1
+        result.update(response=response, distinct_sessions=True, model=response.get('model'),
+                      effort=(response.get('reasoning') or {}).get('effort'))
+        assert response['status'] == 'completed' and result['model'] == health['model']
+        assert result['effort'] == health['agent']['effort']
+        status, active = request('/auth/session', token=cleanup_token, method='GET')
+        assert status == 200 and active['runsUsed'] == 1
+        assert active['model'] == result['model'] and active['effort'] == result['effort']
         if args.capture:
             result['cases'] = []
             first_text = result.get('voice_probe', {}).get('text')
             assert args.capture != 'voice' or first_text, 'Voice probe failed; see receipt'
-            capture_cases(request, cleanup_token, result['cases'], args.capture == 'voice', first_text)
+            capture_cases(request, cleanup_token, result['cases'], args.capture == 'voice', first_text, health)
         assert request('/auth/logout', token=cleanup_token)[0] == 200
         assert request('/auth/session', token=cleanup_token, method='GET')[0] == 401
         cleanup_token = second
-        result.update(response=response, distinct_sessions=True, model='gpt-6-luna', effort='low')
     finally:
         if cleanup_token:
             status, _ = request('/auth/account', token=cleanup_token, method='DELETE')
@@ -141,7 +168,8 @@ def main():
         result['events'] = events
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2)+'\n')
-    print(json.dumps({'events': events, 'model': result.get('model'),
+    print(json.dumps({'events': events, 'model': result.get('model'), 'effort': result.get('effort'),
+                      'decision': result.get('decision'),
                       'usage': result.get('response', {}).get('usage'),
                       'test_account_deleted': result.get('test_account_deleted')}))
 
