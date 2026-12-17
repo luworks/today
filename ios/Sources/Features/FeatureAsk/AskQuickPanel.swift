@@ -205,8 +205,7 @@
       composer.quick = nil
       followsTail = true
       composer.draft = ""
-      captureTask?.cancel()
-      thinking = false
+      cancelTurn()
       let shown = typed.isEmpty ? quick.kind.request(alarmLabel(capture)) : typed
       messages.append(ChatMessage(role: .user, text: shown, timestamp: sentAt))
       turnStart = sentAt

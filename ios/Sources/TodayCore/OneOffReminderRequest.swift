@@ -6,22 +6,52 @@ public enum OneOffReminderRequest {
   public static func capture(
     _ text: String, now: Date, calendar: Calendar
   ) -> Capture? {
-    guard ChatRouting.intent(text) == .capture, !ChatRouting.requestsEvent(text),
+    let items = plan(text, intent: ChatRouting.intent(text), now: now, calendar: calendar)
+    return items.count == 1 ? items.first : nil
+  }
+
+  static func plan(
+    _ text: String, intent: ChatRouting.Intent, now: Date, calendar: Calendar
+  ) -> [Capture] {
+    guard intent == .capture else { return [] }
+    if let sequence = ReminderSequence.plan(text, now: now, calendar: calendar) { return sequence }
+    guard let item = single(text, intent: intent, now: now, calendar: calendar) else { return [] }
+    return [item]
+  }
+
+  static func single(
+    _ text: String, intent: ChatRouting.Intent, now: Date, calendar: Calendar
+  ) -> Capture? {
+    guard intent == .capture, !ChatRouting.requestsEvent(text),
       !ChatRouting.hasMultipleActions(text), !ChatRouting.hasMaterialCorrection(text),
       CaptureParser.leadingMonth(text) == nil,
       !CaptureConversation.referencesReminder(text),
       // Someone else's plans, a question about what Today can do, an event with a length, or two
       // reminders in one message are never a clear one-off reminder (agent P3 holdout findings).
       !FastLane.isReportedSpeech(text), !isQuestion(text), !hasDuration(text),
+      !missingSubject(text, now: now, calendar: calendar),
       // "整理逾期" asks for the Tidy card; it is not a reminder titled "整理逾期".
       !OverdueTidy.isRequest(text),
       reminderVerbs(text) < 2,
       !RegexCache.containsMatch(
-        #"[;；\n]|然后|另外还|\band then\b|\bevery\b|\brecurr|重复|每|还是|或者|\bor\b|\b(?:alarm|timer)\b|wake me|闹钟|计时器|叫醒|叫我起床"#,
+        #"\bevery\b|\brecurr|重复|每|还是|或者|\bor\b|\b(?:alarm|timer)\b|wake me|闹钟|计时器|叫醒|叫我起床"#,
         in: text, caseInsensitive: true)
     else { return nil }
-    let capture = CaptureConversation.parse(text, now: now, calendar: calendar)
+    let capture = CaptureConversation.parse(text, intent: intent, now: now, calendar: calendar)
     return capture.timeWindow == nil && eligible(capture) ? capture : nil
+  }
+
+  /// A date by itself after stripping a reminder command is not a task. Apply the
+  /// same test to agent proposals so a generated title can't fill in a missing subject.
+  package static func missingSubject(_ text: String, now: Date, calendar: Calendar) -> Bool {
+    guard
+      let cue = RegexCache.firstRange(
+        #"^(?:please\s+)?remind\s+me\b|(?:请|帮我)?提醒我(?:一下)?(?=[\s，。,.!！]*$)|^(?:请|帮我)?提醒我(?:一下)?"#,
+        in: text, caseInsensitive: true)
+    else { return false }
+    let rest = (String(text[..<cue.lowerBound]) + String(text[cue.upperBound...]))
+      .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+    return rest.isEmpty || Dialogue.isOnlyWhen(rest, now: now, calendar: calendar)
   }
 
   /// "Can you …?", "你能…吗？": a question is not permission to write (it may be answered or previewed).

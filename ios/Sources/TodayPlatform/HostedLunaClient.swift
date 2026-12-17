@@ -18,9 +18,18 @@
     }
 
     private let configuration: @Sendable () -> Configuration?
+    private let loadDecision: @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
     public init(configuration: @escaping @Sendable () -> Configuration? = Self.live) {
+      self.init(configuration: configuration) { try await Self.session.data(for: $0) }
+    }
+
+    init(
+      configuration: @escaping @Sendable () -> Configuration?,
+      loadDecision: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse)
+    ) {
       self.configuration = configuration
+      self.loadDecision = loadDecision
     }
 
     /// The signed-in account; nil means the agent is unavailable.
@@ -45,7 +54,7 @@
       config.urlCache = nil
       config.httpCookieStorage = nil
       config.waitsForConnectivity = false
-      // The Worker's upstream timeout is 30 s per step; the run deadline is enforced by AgentRunner.
+      // The Worker's upstream timeout is 30 s per step; the run deadline is enforced by PiAgent.
       config.timeoutIntervalForRequest = 30
       config.timeoutIntervalForResource = 35
       return URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
@@ -74,6 +83,7 @@
             continuation.finish(throwing: ModelClientError.unavailable)
             return
           }
+          var accepted = false
           do {
             var http = URLRequest(url: configuration.endpoint)
             http.httpMethod = "POST"
@@ -107,6 +117,9 @@
               )
               throw failure
             }
+            // A 200 can precede the first decoded event. A subsequent transport error
+            // is a truncated turn, even when all we saw was an SSE preamble.
+            accepted = true
             var decoder = LunaStreamDecoder()
             for try await line in bytes.lines {
               try Task.checkCancellation()
@@ -126,10 +139,87 @@
           } catch let error as URLError where error.code == .cancelled {
             continuation.finish(throwing: CancellationError())
           } catch {
-            continuation.finish(throwing: ModelClientError.network)
+            continuation.finish(
+              throwing: accepted ? ModelClientError.incomplete : ModelClientError.network)
           }
         }
         continuation.onTermination = { _ in task.cancel() }
+      }
+    }
+  }
+
+  extension HostedLunaClient: DecisionClient {
+    /// No history, tool results, or planner state are needed to classify the submission.
+    public func decide(_ text: String) async throws -> AgentDecision {
+      try Task.checkCancellation()
+      let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !input.isEmpty, input.utf16.count <= 4_096 else {
+        throw ModelClientError.rejected("invalid_input")
+      }
+      guard let account = configuration(),
+        !account.bearer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        var origin = URLComponents(url: account.endpoint, resolvingAgainstBaseURL: false),
+        origin.scheme == "https", origin.host != nil, origin.user == nil, origin.password == nil
+      else { throw ModelClientError.unavailable }
+      origin.path = "/v1/decisions"
+      origin.query = nil
+      origin.fragment = nil
+      guard let url = origin.url else { throw ModelClientError.unavailable }
+      var request = URLRequest(url: url, timeoutInterval: 1.5)
+      request.httpMethod = "POST"
+      request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+      request.setValue("application/json", forHTTPHeaderField: "Accept")
+      request.setValue("Today-iOS/1.0", forHTTPHeaderField: "User-Agent")
+      request.setValue("Bearer \(account.bearer)", forHTTPHeaderField: "Authorization")
+      request.httpBody = try Self.encoder.withLockUnchecked { try $0.encode(["input": input]) }
+
+      let (data, response) = try await decisionResponse(for: request)
+      try Task.checkCancellation()
+      guard let http = response as? HTTPURLResponse else { throw ModelClientError.network }
+      if http.statusCode == 401 {
+        await AIAccount.shared.sessionRejected(token: account.bearer)
+        throw ModelClientError.unavailable
+      }
+      if http.statusCode == 404 { throw ModelClientError.rejected("decisions_unavailable") }
+      guard http.statusCode == 200 else {
+        if http.statusCode == 502, JSONValue.parse(data)?["error"] == "invalid_decision" {
+          throw ModelClientError.incomplete
+        }
+        throw LunaStreamDecoder.failure(status: http.statusCode, body: data)
+      }
+      guard data.count <= 16_384, case .object(let body)? = JSONValue.parse(data),
+        body.count == 2, let name = body["intent"]?.string,
+        let intent = AgentDecision.Intent(rawValue: name),
+        case .number(let confidence)? = body["confidence"],
+        confidence.isFinite, (0...1).contains(confidence)
+      else { throw ModelClientError.incomplete }
+      guard configuration()?.bearer == account.bearer else { throw CancellationError() }
+      return AgentDecision(intent: intent, confidence: confidence)
+    }
+
+    /// The URL request timeout measures inactivity. Bound the whole exchange as well.
+    private func decisionResponse(for request: URLRequest) async throws -> (Data, URLResponse) {
+      do {
+        return try await withThrowingTaskGroup(of: (Data, URLResponse).self) { group in
+          group.addTask {
+            try Task.checkCancellation()
+            return try await self.loadDecision(request)
+          }
+          group.addTask {
+            try await Task.sleep(for: .seconds(request.timeoutInterval))
+            throw ModelClientError.network
+          }
+          defer { group.cancelAll() }
+          guard let response = try await group.next() else { throw CancellationError() }
+          return response
+        }
+      } catch is CancellationError {
+        throw CancellationError()
+      } catch let error as URLError where error.code == .cancelled {
+        throw CancellationError()
+      } catch {
+        try Task.checkCancellation()
+        throw ModelClientError.network
       }
     }
   }

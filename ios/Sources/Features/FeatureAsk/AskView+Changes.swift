@@ -301,32 +301,32 @@
           reply("I couldn't prepare an item from that. Tell me what you'd like to add."))
         return
       }
-      let message = reply(chinese ? "正在保存…" : "Saving…")
+      let anchor = UUID()
+      let timestamp = now()
       let batch = UUID()
       // Earlier cards stay where they are; the new ones sit under the message that adds them.
       dropOpenCards()
+      var lists: [ListGuess.Candidate]?
       let added = captures.map { capture -> CaptureProposal in
         var p = CaptureProposal(
-          capture: filed(capture), batchSize: captures.count, batch: batch, anchor: message.id)
+          capture: filed(capture, lists: &lists), batchSize: captures.count, batch: batch,
+          anchor: anchor)
         // A one-off reminder commits to Apple Reminders first and keeps a recoverable draft.
         p.retainsDraft = p.capture.timeWindow != nil || FastLane.isEligibleOneOff(p.capture)
         return p
       }
       proposals += added
-      proposalStatusRevision += 1
       recordCard(shown: "capture", items: captures.count)
-      messages.append(message)
-      // Direct creation can precede SwiftUI's message-persistence callback on a new chat.
-      // Establish the thread in memory first so its items receive the real save receipt.
-      persist(save: false)
+      // The synchronous commit can append a service notice. Place the receipt ahead of it
+      // and create the thread once the final text and all successful item IDs are known.
+      let position = messages.endIndex
       let receipt = applyOpenProposals(added.map(\.id), chinese: chinese, save: false)
-      if let index = messages.firstIndex(where: { $0.id == message.id }) {
-        messages[index] = ChatMessage(
-          id: message.id, role: .ai,
+      messages.insert(
+        ChatMessage(
+          id: anchor, role: .ai,
           text: ([lead].compactMap { $0 } + [receipt]).filter { !$0.isEmpty }.joined(
             separator: chinese ? "" : " "),
-          timestamp: message.timestamp)
-      }
+          timestamp: timestamp), at: position)
       persist(save: false)
       persistCards(save: save)
     }
@@ -372,33 +372,46 @@
 
     /// A task goes to the list it clearly belongs to, else the list chosen in Settings > Reminders ("New reminders go to"),
     /// else the Inbox. Never silently to whatever list is the default.
-    func filed(_ capture: Capture) -> Capture {
+    func filed(_ capture: Capture, lists: inout [ListGuess.Candidate]?) -> Capture {
       if capture.kind == .event { return eventFiled(capture) }
       guard capture.kind == .task, !capture.ringsAsAlarm, capture.listName == nil else {
         return capture
       }
       var c = capture
-      let fetchedLists = fetchLists()
-      let names = fetchedLists.map(\.name)
-      if cachedListNames != names { cachedListNames = names }
-      var titlesByList: [String: [String]] = [:]
-      if !fetchedLists.isEmpty {
-        var taskDescriptor = FetchDescriptor<OneTask>(
-          sortBy: [SortDescriptor(\.createdAt, order: .reverse)]
-        )
-        taskDescriptor.fetchLimit = 1000
-        let recentTasks = (try? context.fetch(taskDescriptor)) ?? []
-        for task in recentTasks where (titlesByList[task.listName]?.count ?? 0) < 300 {
-          titlesByList[task.listName, default: []].append(task.title)
-        }
-      }
-      let candidates = fetchedLists.map { list in
-        ListGuess.Candidate(name: list.name, titles: titlesByList[list.name] ?? [])
-      }
+      let candidates = lists ?? filingCandidates()
+      lists = candidates
+      let names = candidates.map(\.name)
       c.listName =
         ListGuess.guess(c.title, lists: candidates).list ?? Preferences.newReminderList(
           existing: names, presentation.defaults) ?? ListGuess.inbox(in: names)
       return c
+    }
+
+    /// Read the list examples once for the batch. Inbox never participates in scoring.
+    private func filingCandidates() -> [ListGuess.Candidate] {
+      let names = fetchLists().map(\.name)
+      if cachedListNames != names { cachedListNames = names }
+      var titlesByList: [String: [String]] = [:]
+      let inbox = ListGuess.inbox(in: names)
+      var needed = Set(names.filter { $0 != inbox })
+      if !needed.isEmpty {
+        var taskDescriptor = FetchDescriptor<OneTask>(
+          sortBy: [SortDescriptor(\.createdAt, order: .reverse)]
+        )
+        taskDescriptor.fetchLimit = 1000
+        taskDescriptor.propertiesToFetch = [\.title, \.listName]
+        let recentTasks = (try? context.fetch(taskDescriptor)) ?? []
+        for task in recentTasks {
+          let name = task.listName
+          guard needed.contains(name) else { continue }
+          titlesByList[name, default: []].append(task.title)
+          if titlesByList[name]?.count == 300 {
+            needed.remove(name)
+            if needed.isEmpty { break }
+          }
+        }
+      }
+      return names.map { ListGuess.Candidate(name: $0, titles: titlesByList[$0] ?? []) }
     }
 
     /// An event goes to the calendar the user's words name ("family dinner" → Family), else Settings → "New events go

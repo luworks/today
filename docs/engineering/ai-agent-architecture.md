@@ -1,5 +1,57 @@
 # Today AI：Agent 架构（定稿 v3）
 
+## Ask on Send · 2026-12-17
+
+This section describes the current code. The P0–P4 design below records the migration.
+
+* **Classify on Send.** The signed-in Ask client starts one authenticated
+  [Decisions](https://developers.openai.com/api/docs/guides/decisions) request with
+  the submitted text alone. The Worker asks `gpt-6-luna` one fixed choice question
+  and returns only intent and confidence. Nothing is sent while typing. Quick Add
+  already has an explicit type. Closing or superseding the turn cancels the request
+  and invalidates its result. The phone gives the exchange 1.5 seconds.
+* **Validate the whole request.** At confidence 0.90 or above a recognized action can
+  select a local script. No model-supplied item ID, date, title or code runs on this
+  path. `DecisionCapture` requires independent evidence of the same kind and all
+  necessary fields. A single reminder with one time retains its ordered steps.
+  Separate timed reminders get ordered cards, sharing only a calendar day. Filing
+  candidates are shared across the batch. Other scripts handle explicit alarms,
+  calendar entries, attached edits, draft answers, Tidy and a small set of read-only
+  questions over a complete local snapshot. Unsupported fields, an incomplete
+  batch or a missing target send the entire request to the agent.
+* **One loop per chat.** Conversation, uncertainty, low confidence and requests the
+  scripts cannot resolve use the [Responses API](https://developers.openai.com/api/docs/models/gpt-6-luna)
+  with `gpt-6-luna` and explicit `medium` effort. The chat owns a Swift `PiAgent`,
+  its model client and the planner tools. Each submission gets one run ID, up to six
+  Responses attempts and a 30 s monotonic deadline from Send, including one compacted replay if the first
+  request is rejected. A tool can prepare a card only after the stream has completed
+  and the final calls agree with the announcements. Independent reads can overlap at
+  suspension points. Main-actor work stays serialized. Changes are ordered barriers.
+  Replay keeps model order and complete call/result pairs.
+* **One write authority.** A tool can end the loop on an exact, single, direct creation.
+  This avoids paying for another round trip to paraphrase a receipt. Only a finished
+  turn reaches automatic application. Preview First, irreversible consequences, failed
+  saves, retry, Undo and the stored card identity stay in the app. Partial streams cannot
+  authorize local fallback. Completed cards in an unfinished turn remain available to review.
+* **Connectivity and rollout.** The [Worker](../../backend/luna/README.md) exposes
+  `/v1/decisions` alongside `/v1/responses`. Both share rate limits and reserve spend
+  before contacting OpenAI. Only Responses uses the six-step allowance. A previous
+  Worker returning 404 keeps the prior local-first path. Signed-out, unavailable and
+  quota-limited sessions keep offline actions and restore unresolved drafts. Invalid
+  verdicts cannot trigger an offline write. Transcription remains a separate step
+  producing an editable draft. Production adoption requires both the new Worker and app.
+
+[Claude Code's public description](https://code.claude.com/docs/en/how-claude-code-works)
+explains how a turn can skip unnecessary gathering and verification.
+[Codex's loop](https://openai.com/index/unrolling-the-codex-agent-loop/) and its
+[tool dispatcher](https://github.com/openai/codex/blob/main/codex-rs/core/src/tools/parallel.rs)
+motivate ordered tool results, cancellation and exclusive writes.
+[Pi's loop](https://github.com/earendil-works/pi/blob/main/packages/agent/src/agent-loop.ts)
+allows tools to signal that the turn can finish. Today implements that pattern in Swift,
+with a narrower single-creation rule. [Pi's JavaScript package](https://github.com/earendil-works/pi/blob/main/packages/agent/package.json)
+targets Node. This implementation keeps SwiftData and planner permissions on the phone.
+See the [capture measurements and limits](../qa/ask-capture-20261217.md).
+
 ## Voice capture update · 2026-12-15
 
 The phone owns recording, drafts, date resolution, tool execution and Undo.
@@ -8,7 +60,7 @@ A separate authenticated endpoint forwards one finished clip to OpenAI
 and stale callbacks must never submit a turn. This keeps recognition errors
 editable and gives typed and dictated messages the same write policy.
 
-On Send, keep the local shortcut for a clear single reminder. Let the agent
+The signed-in routing above supersedes the previous local-first order. Let the agent
 interpret mixed requests as ordered items, preserving each spoken interval
 and recurrence. A correction removes direct-write authority. A vague alarm
 needs a time even if the calendar has a free slot. The model proposes actions,

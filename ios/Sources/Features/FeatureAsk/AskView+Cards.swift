@@ -48,15 +48,12 @@
     }
 
     func dropOpenCards() {
-      var changed = false
       for i in proposals.indices where !proposals[i].retainsDraft {
         if let next = proposals[i].status.after(.drop) {
           proposals[i].status = next
-          changed = true
           if let id = proposals[i].agentID { agent?.tools.mark(id, .dropped) }
         }
       }
-      if changed { proposalStatusRevision += 1 }
     }
 
     func fetchLists() -> [OneList] {
@@ -78,7 +75,8 @@
       ForEach(batches) { batch in
         CaptureStack(
           proposals: batchBinding(batch.id), lists: cachedListNames,
-          onAdd: add, onSkip: skip, onAddAll: addAll, onUndo: undo, onOpen: open, onRename: rename,
+          onAdd: add, onSkip: skip, onAddAll: { addAll(in: batch.id) },
+          onUndo: undo, onOpen: open, onRename: rename,
           calendars: batch.hasEvent ? calendars : [],
           onEventOptions: eventOptions
         )
@@ -103,6 +101,12 @@
     /// Saves decided cards, agent drafts and recoverable local drafts with the conversation.
     func persistCards(save: Bool = true) {
       guard let thread else { return }
+      // Encode one ordered set of successful writes when the real receipt is available.
+      if !persistence.pendingItems.isEmpty {
+        thread.items += persistence.pendingItems
+        persistence.pendingItems.removeAll()
+        persistence.needsSave = true
+      }
       let kept = proposals.compactMap(\.stored).filter(\.shouldPersist)
       if persistence.savedCards != kept {
         thread.cards = kept
@@ -117,9 +121,9 @@
       commit(id)
     }
 
-    func addAll() {
+    func addAll(in batch: UUID) {
       var didCommit = false
-      for p in proposals where p.status == .open {
+      for p in proposals where p.batch == batch && p.status == .open {
         if commit(p.id, save: false) != nil { didCommit = true }
       }
       guard didCommit else { return }
@@ -149,7 +153,9 @@
           if result.localOnly {
             messages.append(reply("Saved in Today only. Apple Calendar is not connected."))
           }
-        } else if proposals[i].retainsDraft && FastLane.isEligibleOneOff(capture) {
+        } else if FastLane.isEligibleOneOff(capture) {
+          // A failed system write must leave the same retryable card on either route.
+          proposals[i].retainsDraft = true
           written = try actions.insertOneOffReminder(
             capture, requestID: id,
             recoveryExternalID: proposals[i].pendingExternalID, into: context)
@@ -172,16 +178,12 @@
         return nil
       }
       recordCard(resolved: "capture", edits.isEmpty ? "applied" : "edited", edits: edits)
-      if let thread {
-        thread.items.append(written.id)
-        persistence.needsSave = true
-      }
+      persistence.pendingItems.append(written.id)
       onAdded(capture)
       proposals[i].itemRef = Ledger.ref(written.id)
       proposals[i].entryID = written.entry.id
       proposals[i].status = next
       proposals[i].pendingExternalID = nil
-      proposalStatusRevision += 1
       if let aid = proposals[i].agentID {
         agentSession().tools.mark(aid, .added, created: proposals[i].itemRef)
         if save { saveAgentHistory(save: false) }
@@ -217,7 +219,6 @@
       }
       if proposals[i].status == .open { recordCard(resolved: "capture", "skipped") }
       proposals[i].status = next
-      proposalStatusRevision += 1
       if let aid = proposals[i].agentID {
         agentSession().tools.mark(aid, .dropped)
         saveAgentHistory(save: false)
@@ -251,7 +252,6 @@
       proposals[i].itemRef = nil
       proposals[i].entryID = nil
       proposals[i].status = next
-      proposalStatusRevision += 1
       if let aid = proposals[i].agentID {
         agentSession().tools.mark(aid, .undone)
         saveAgentHistory(save: false)

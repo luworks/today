@@ -13,6 +13,7 @@ final class AgentRunnerTests: XCTestCase {
     var book = AgentProposalBook()
     var run = "run-1"
     var log: [String] = []
+    var canFinish = false
 
     func run(_ call: AgentToolCall) async -> AgentToolOutcome {
       log.append(call.name)
@@ -41,23 +42,195 @@ final class AgentRunnerTests: XCTestCase {
         let opened = book.open(
           tool: tool, kind: "reminder", tier: .preview, itemID: call.args["id"]?.string,
           run: run, contentKey: tool == .proposeCreate ? key : nil)
-        return AgentToolOutcome(
+        var outcome = AgentToolOutcome(
           ["proposal_id": .string(opened.id), "status": "shown"], cards: opened.duplicate ? 0 : 1)
+        outcome.terminate = canFinish && !opened.duplicate
+        return outcome
       }
     }
   }
 
   private func runner(
     _ steps: [ScriptedModelClient.Step], toolbox: Toolbox = Toolbox(), maxSteps: Int = 6
-  ) -> (AgentRunner, ScriptedModelClient, Toolbox) {
+  ) -> (PiAgent, ScriptedModelClient, Toolbox) {
     let client = ScriptedModelClient(steps)
     return (
-      AgentRunner(client: client, toolbox: toolbox, maxSteps: maxSteps),
+      PiAgent(client: client, toolbox: toolbox, maxSteps: maxSteps),
       client, toolbox
     )
   }
 
   // MARK: The loop
+
+  private struct Stream: ModelClient {
+    let events: [AgentEvent]
+    var failure: ModelClientError? = nil
+
+    func respond(_ request: AgentRequest) -> AsyncThrowingStream<AgentEvent, any Error> {
+      AsyncThrowingStream { continuation in
+        for event in events { continuation.yield(event) }
+        continuation.finish(throwing: failure)
+      }
+    }
+  }
+
+  func testTruncatedChangedOrDuplicatedCallsNeverReachThePlanner() async {
+    let early = AgentEvent.functionCall(callID: "a", name: "propose_create", arguments: "{}")
+    let call = AgentItem.functionCall(callID: "a", name: "propose_create", arguments: "{}")
+    let changed = AgentItem.functionCall(callID: "a", name: "propose_delete", arguments: "{}")
+    let malformed = AgentItem.functionCall(callID: "b", name: "propose_edit", arguments: "[")
+    for stream in [
+      Stream(events: [early]), Stream(events: [early], failure: .network),
+      Stream(events: [early, .completed(output: [], usage: nil)]),
+      Stream(events: [.textDelta("Done"), .completed(output: [], usage: nil)]),
+      Stream(events: [.completed(output: [["type": "reasoning"]], usage: nil)]),
+      Stream(events: [.completed(output: [call, .null], usage: nil)]),
+      Stream(events: [.completed(output: [AgentItem.userMessage("Done")], usage: nil)]),
+      Stream(events: [
+        .completed(
+          output: [["role": "assistant", "status": "incomplete", "content": "OK"]], usage: nil)
+      ]),
+      Stream(events: [early, .completed(output: [changed], usage: nil)]),
+      Stream(events: [.completed(output: [call, malformed], usage: nil)]),
+      Stream(events: [.completed(output: [call, call], usage: nil)]),
+      Stream(events: [.completed(output: [call], usage: nil), early]),
+    ] {
+      let box = Toolbox()
+      let result = await PiAgent(client: stream, toolbox: box).run(
+        history: [], message: "Add a reminder", runID: "r", chinese: false)
+      XCTAssertEqual(result.stop, .failed(.incomplete))
+      XCTAssertFalse(result.canFallBack)
+      XCTAssertTrue(box.log.isEmpty)
+      XCTAssertTrue(result.items.isEmpty)
+    }
+  }
+
+  func testRejectionCompactsOnlyBeforeFirstSuccessAndCountsBothAttempts() async {
+    let history = [AgentItem.userMessage("earlier")]
+    let compact = [AgentItem.userMessage("short")]
+    let (agent, client, _) = runner([.fail(.replayRejected), ScriptedModelClient.reply("Welcome")])
+    var retries = 0
+    let result = await agent.run(history: history, message: "Hello", runID: "r", chinese: false) {
+      retries += 1
+      return compact
+    }
+    XCTAssertEqual(retries, 1)
+    XCTAssertEqual(client.requests.map(\.runID), ["r", "r"])
+    XCTAssertEqual(client.requests.last?.input, compact + [AgentItem.userMessage("Hello")])
+    XCTAssertEqual(result.steps, 2)
+    XCTAssertEqual(result.reply, "Welcome")
+
+    let (another, next, box) = runner([
+      ScriptedModelClient.calls([Call("propose_create", id: "p")]), .fail(.replayRejected),
+      ScriptedModelClient.reply("Should not run"),
+    ])
+    let failed = await another.run(
+      history: history, message: "Add milk", runID: "s", chinese: false
+    ) {
+      XCTFail("A prepared card cannot be replayed")
+      return []
+    }
+    XCTAssertEqual(failed.stop, .failed(.replayRejected))
+    XCTAssertFalse(failed.canFallBack)
+    XCTAssertEqual(next.requests.count, 2)
+    XCTAssertEqual(box.log, ["propose_create"])
+    XCTAssertEqual(failed.items.last?["call_id"], "p")
+  }
+
+  func testUnreplayableHistoryCanRecoverButCannotResetTheRunBudget() async {
+    let invalid = AgentItem.functionCall(callID: "c", name: "unknown", arguments: "{}")
+    let (agent, client, _) = runner([
+      .fail(.rejected("invalid_item")), .fail(.replayRejected),
+      ScriptedModelClient.reply("Unexpected"),
+    ])
+    let result = await agent.run(history: [invalid], message: "Hi", runID: "r", chinese: false) {
+      []
+    }
+    XCTAssertEqual(
+      client.requests.map(\.input),
+      [[invalid, AgentItem.userMessage("Hi")], [AgentItem.userMessage("Hi")]])
+    XCTAssertEqual(result.stop, .failed(.replayRejected))
+    XCTAssertFalse(result.canFallBack)
+  }
+
+  func testTerminalToolRetainsAllReplayItemsAndNeverClaimsToHaveSaved() async {
+    let box = Toolbox()
+    box.canFinish = true
+    let (agent, client, _) = runner(
+      [
+        ScriptedModelClient.calls([Call("propose_create", id: "p")]),
+        ScriptedModelClient.reply("I saved it"),
+      ], toolbox: box)
+    let result = await agent.run(history: [], message: "Add milk", runID: "r", chinese: false)
+    XCTAssertEqual(result.stop, .finished)
+    XCTAssertEqual(client.requests.count, 1)
+    XCTAssertEqual(result.usage.count, 1)
+    XCTAssertEqual(
+      result.items.map(AgentItem.type), ["message", "function_call", "function_call_output"])
+    XCTAssertEqual(result.items.last?["call_id"], "p")
+    XCTAssertEqual(result.reply, AgentReply.cardsReady(1, chinese: false))
+    XCTAssertTrue(result.modelText.isEmpty)
+  }
+
+  func testReadsFinishBeforeTheProposalAndReplayInModelOrder() async {
+    final class Reads: AgentToolbox {
+      let first = AsyncStream<Void>.makeStream()
+      let second = AsyncStream<Void>.makeStream()
+      var completed: [String] = []
+
+      func run(_ call: AgentToolCall) async -> AgentToolOutcome {
+        // Neither read can finish alone. Force b to complete before a even if b starts first.
+        if call.callID == "a" {
+          first.continuation.finish()
+          for await _ in second.stream {}
+        } else if call.callID == "b" {
+          for await _ in first.stream {}
+          second.continuation.finish()
+        }
+        completed.append(call.callID)
+        var outcome = AgentToolOutcome(output: call.callID)
+        outcome.terminate = call.callID == "p"
+        return outcome
+      }
+    }
+    let box = Reads()
+    let client = ScriptedModelClient([
+      ScriptedModelClient.calls([
+        Call("get_agenda", id: "a"), Call("find_items", id: "b"), Call("propose_create", id: "p"),
+        Call("find_items", id: "after"),
+      ]),
+      ScriptedModelClient.reply("Here is the agenda."),
+    ])
+    let agent = PiAgent(client: client, toolbox: box, deadline: 5)
+    let result = await agent.run(
+      history: [], message: "Show my day and add milk", runID: "r", chinese: false)
+    XCTAssertEqual(box.completed, ["b", "a", "p", "after"])
+    XCTAssertEqual(client.requests.count, 2)
+    XCTAssertEqual(result.calls, ["get_agenda", "find_items", "propose_create", "find_items"])
+    let outputs = result.items.filter { AgentItem.type($0) == "function_call_output" }
+    XCTAssertEqual(outputs.compactMap { $0["call_id"]?.string }, ["a", "b", "p", "after"])
+    XCTAssertEqual(outputs.compactMap { $0["output"]?.string }, ["a", "b", "p", "after"])
+    XCTAssertEqual(result.reply, "Here is the agenda.")
+  }
+
+  func testDeadlineAndCancelledRunsDoNotExecutePendingProposals() async {
+    let delayed = ScriptedModelClient.calls([Call("propose_create", id: "a")], delay: .seconds(30))
+    let box = Toolbox()
+    let client = ScriptedModelClient([delayed, delayed])
+    let limited = PiAgent(client: client, toolbox: box, deadline: 0.01)
+    let timed = await limited.run(history: [], message: "Add milk", runID: "one", chinese: false)
+    XCTAssertEqual(timed.stop, .deadline)
+    let agent = PiAgent(client: client, toolbox: box)
+    let task = Task {
+      await agent.run(history: [], message: "Add bread", runID: "two", chinese: false)
+    }
+    await Task.yield()
+    task.cancel()
+    let cancelled = await task.value
+    XCTAssertEqual(cancelled.stop, .cancelled)
+    XCTAssertTrue(box.log.isEmpty)
+    XCTAssertTrue(cancelled.items.isEmpty)
+  }
 
   func testMultiStepLoopReplaysItemsAndShowsTwoCards() async {
     let (r, client, box) = runner([
@@ -285,6 +458,32 @@ final class AgentRunnerTests: XCTestCase {
 
 /// The SSE decoder, history storage and accounting.
 final class AgentStreamAndHistoryTests: XCTestCase {
+  func testCacheWritesCountOnceInTheWorkerUsageEstimate() {
+    let usage = AgentUsage([
+      "input_tokens": 1000, "output_tokens": 20,
+      "input_tokens_details": [
+        "cached_tokens": 200, "cache_write_tokens": 500,
+        "cache_write_tokens_details": ["ttl_30m_tokens": 300, "ttl_12h_tokens": 200],
+      ],
+    ])
+    XCTAssertEqual(usage?.costMicros, 130)
+    XCTAssertNil(
+      AgentUsage([
+        "input_tokens": 100, "output_tokens": 20,
+        "input_tokens_details": ["cached_tokens": 75, "cache_write_tokens": 40],
+      ]))
+  }
+
+  func testOnlyConfidentActionOrQueryDecisionsSelectScripts() {
+    for confidence in [0.899, -1, 1.001, Double.nan, .infinity] {
+      XCTAssertNil(AgentDecision(intent: .reminder, confidence: confidence).script)
+    }
+    XCTAssertEqual(AgentDecision(intent: .reminder, confidence: 0.90).script, .reminder)
+    XCTAssertEqual(AgentDecision(intent: .query, confidence: 1).script, .query)
+    XCTAssertNil(AgentDecision(intent: .chat, confidence: 1).script)
+    XCTAssertNil(AgentDecision(intent: .uncertain, confidence: 1).script)
+  }
+
   func testTheStreamYieldsACardAsSoonAsItsArgumentsAreDone() throws {
     let body = """
       event: response.created

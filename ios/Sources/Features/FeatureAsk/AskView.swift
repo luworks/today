@@ -15,12 +15,17 @@
     var savedSubject: AskSubject?
     var savedCards: [StoredCard]?
     var savedAgentData: Data?
+    var pendingItems: [PersistentIdentifier] = []
     var needsSave = false
 
     func flush(_ context: ModelContext) {
       guard needsSave else { return }
-      needsSave = false
-      try? context.save()
+      do {
+        try context.save()
+        needsSave = false
+      } catch {
+        // Keep the receipt dirty so the next persistence callback can retry.
+      }
     }
   }
 
@@ -105,13 +110,13 @@
     /// The preview cards of this conversation, each under the AI message that proposed it. They stay after Add / Cancel
     /// (Added, Dropped, Undone) and are saved with the conversation.
     @State var proposals: [CaptureProposal] = []
-    @State var proposalStatusRevision = 0
     /// Shell presents the typed editor above this Ask modal and calls the supplied handler on dismiss.
     let onOpenTask: (OneTask, @escaping () -> Void) -> Void
     let onOpenAlarm: (OneAlarm, @escaping () -> Void) -> Void
 
     static let endID = "chat-end"
     @State var cachedListNames: [String] = []
+    @State var classifying = false
     @State var thinking = false
     /// The agent side of this conversation; created on its first use.
     @State var agent: AskAgentSession?
@@ -212,6 +217,7 @@
               PerformanceTrace.shared.mark(presented ? "chat.shown" : "chat.hidden")
             }
             if !presented {
+              cancelTurn()
               composer.focused = false
               voice.stop()
               greeting = nil
@@ -226,7 +232,7 @@
             refreshListNames()
           }
           .onDisappear {
-            captureTask?.cancel()
+            cancelTurn()
             voice.stop()
             closeOpenCards("ignored")
           }
@@ -287,6 +293,10 @@
 
     var conversation: some View {
       let batchesByAnchor = Self.groupProposalBatches(proposals)
+      let localReceipt =
+        messages.last.map {
+          $0.role == .ai && proposals.last?.anchor == $0.id
+        } ?? false
       let changesByAnchor = Self.groupAgentChanges(agent?.changes ?? [])
       let hasEventProposal = proposals.contains { $0.capture.kind == .event }
       let writableCalendars: [EventCalendarOption] =
@@ -306,24 +316,32 @@
             LazyVStack(alignment: .leading, spacing: 16) {
               if let subject { subjectCard(subject) }
               ForEach(messages) { message in
-                MessageView(message: message).id(message.id)
-                if let batches = batchesByAnchor[message.id] {
-                  cards(for: batches, calendars: writableCalendars)
-                }
-                if let changes = changesByAnchor[message.id] {
-                  agentChanges(changes)
+                // Give the lazy stack one stable row per message, including its cards.
+                VStack(alignment: .leading, spacing: 16) {
+                  MessageView(message: message)
+                    #if DEBUG
+                      .onAppear {
+                        if message.role == .ai, message.id == messages.last?.id {
+                          AskEvalProbe.current?.replyAppeared()
+                        }
+                      }
+                    #endif
+                  if let batches = batchesByAnchor[message.id] {
+                    cards(for: batches, calendars: writableCalendars)
+                  }
+                  if let changes = changesByAnchor[message.id] {
+                    agentChanges(changes)
+                  }
                 }
               }
               if thinking {
-                HStack(spacing: 8) {
-                  ProgressView()
-                  Text("Thinking…").foregroundStyle(.secondary)
-                }
+                ProgressView()
+                  .controlSize(.small)
+                  .accessibilityLabel("Waiting for a response")
               }
               Color.clear.frame(height: 1).id(Self.endID)
             }
             .padding(20)
-            .animation(reduceMotion ? nil : .snappy, value: proposalStatusRevision)
           }
         }
         .performanceDestination("ai")
@@ -354,19 +372,15 @@
               followsTail = false
             }
           }
-          if !isUserScrolling, before.content != after.content || before.viewport != after.viewport
+          if !isUserScrolling, after.content.height > after.viewport.height,
+            before.content != after.content || before.viewport != after.viewport
           {
             let viewportResized = before.viewport != after.viewport
-            followEnd(proxy, animated: !viewportResized)
+            followEnd(proxy, animated: !viewportResized && !localReceipt)
           }
         }
-        .onChange(of: messages) { old, _ in
-          persist()
-          followEnd(proxy, animated: !old.isEmpty)
-        }
-        .onChange(of: proposals.count) {
-          followEnd(proxy)
-        }
+        // Follow once when the new content has a size, including a simultaneous reply and cards.
+        .onChange(of: messages) { persist() }
         .onChange(of: proposals) { persistCards() }
 
       }
@@ -398,8 +412,16 @@
 
     // MARK: Going back
 
+    func cancelTurn() {
+      captureTask?.cancel()
+      captureTask = nil
+      classifying = false
+      thinking = false
+    }
+
     /// Closes the screen and returns to where it was opened from (the sidebar, when opened there).
     func close() {
+      cancelTurn()
       composer.focused = false
       voice.stop()
       onBack(true)
@@ -622,22 +644,36 @@
         return
       }
       guard !typed.isEmpty else { return }
-      let text = typed
       followsTail = true
       composer.draft = ""
-      captureTask?.cancel()
-      thinking = false
-      let turnContext = ConversationContext(
-        turns: messages.map {
-          .init(isUser: $0.role == .user, text: $0.text, timestamp: $0.timestamp)
-        })
+      cancelTurn()
       let sentAt = now()
-      messages.append(ChatMessage(role: .user, text: typed, timestamp: sentAt))
+      let user = ChatMessage(role: .user, text: typed, timestamp: sentAt)
+      messages.append(user)
       turnStart = sentAt
       openSystemEvent = false
+      beginTurn(typed, sentAt: sentAt, anchor: user.id)
+    }
+
+    /// A follow-up may address an existing card. A classifier cannot promote it to a new item.
+    /// Signed-out and older clients can also use the complete local reminder grammar here.
+    func handleLocalTurn(
+      _ text: String, sentAt: Date, followupOnly: Bool = false, offline: Bool = false
+    ) -> Bool {
       if routeAttachedEdit(text) {
         recordTurn("edit", text)
-        return
+        return true
+      }
+      if let last = proposals.last, last.agentID == nil, last.batchSize > 1,
+        last.anchor == messages.dropLast().last?.id, !hasLocalTimeContext, change == nil,
+        SavedReminderRefinement.isRequest(text)
+          || FastLane.isOnlyWhen(
+            text, now: sentAt, calendar: runtime.calendar)
+          || CaptureConversation.isOneOffAnswer(text)
+      {
+        recordTurn("clarify", text)
+        messages.append(reply("Which reminder should change? Open its card to edit it."))
+        return true
       }
       if pending == nil, SavedReminderRefinement.isRequest(text) {
         recordTurn("edit", text)
@@ -648,7 +684,7 @@
         else {
           messages.append(
             reply("Which saved reminder should repeat every day? Open it to edit its repeat rule."))
-          return
+          return true
         }
         var capture = receipt.capture
         capture.title = task.title
@@ -665,7 +701,7 @@
             reply(
               "Should this reminder repeat every day at its current time? Please open it to confirm the repeat rule."
             ))
-          return
+          return true
         }
         clearPreviews()
         var card = PendingChange(
@@ -676,31 +712,28 @@
         card.newRepeatRule = refined.repeatRule
         card.expectedTask = Ledger.snapshot(of: task)
         present(card)
-        return
+        return true
       }
-      let route = AskRouter.plan(
-        text, context: turnContext, pending: pending,
-        savedDraft: proposals.last.map { $0.status != .open } ?? false,
+      let route = PiAgent.plan(
+        text,
+        context: ConversationContext(
+          turns: messages.dropLast().map {
+            .init(isUser: $0.role == .user, text: $0.text, timestamp: $0.timestamp)
+          }),
+        pending: pending,
+        savedDraft: proposals.last.map { $0.status != .open || $0.batchSize > 1 } ?? false,
         agentHasOpenCards: agent?.hasOpenCards == true
           || proposals.contains { $0.agentID != nil && $0.status == .open },
-        hasLocalTimeContext: hasLocalTimeContext, agentAvailable: agentModel.isAvailable(),
+        hasLocalTimeContext: hasLocalTimeContext,
+        agentAvailable: !offline && agentModel.isAvailable(),
         editItems: { editItems() },
         now: sentAt, calendar: runtime.calendar)
       let decision = route.decision
       if let answer = route.previewAnswer, answerOpenPreview(answer) {
         recordTurn("answer", text)
-        return
+        return true
       }
-      // Everything else FastLane doesn't take goes to the agent (§4.1).
-      if route.useAgent {
-        // Not signed in to Luna AI: rules only, no request (§4.7 #3).
-        guard agentModel.isAvailable() else {
-          runLocally(text, typed: typed, error: .unavailable)
-          return
-        }
-        runAgent(typed: typed, text: text, anchor: messages.last?.id ?? UUID())
-        return
-      }
+      guard !route.useAgent else { return false }
       switch decision {
       case .clarifyCorrection:
         recordTurn("clarify", text)
@@ -710,16 +743,18 @@
               ? "请重新说一次要提醒的事项、日期和时间，避免用错日期。还没有添加任何事项。"
               : "Please restate the item, date and time so I use the corrected date. Nothing has been added."
           ))
-        return
+        return true
       case .directReminder(let capture):
-        recordTurn("capture", text)
-        clearPreviews()
-        show([capture], chinese: AgentReply.isChinese(typed), save: false)
-        recordFastLaneReceipt(typed: typed, save: true)
-        return
+        guard !followupOnly else { return false }
+        captureLocally([capture], typed: text)
+        return true
+      case .reminders(let items):
+        guard !followupOnly else { return false }
+        captureLocally(items, typed: text)
+        return true
       case .continuation(let resolved):
         recordTurn("answer", text)
-        let chinese = AgentReply.isChinese(typed)
+        let chinese = AgentReply.isChinese(text)
         // A continuation never duplicates a previously decided card, including after reopening
         // the chat. Undo/Cancel require a deliberate Add again or a new request.
         if let existing = proposals.last(where: { FastLane.sameOneOff($0.capture, resolved) }),
@@ -730,7 +765,7 @@
               existing.status == .added
                 ? (chinese ? "已经添加过了，可在卡片上打开或撤销。" : "Already added. Use Open or Undo on its card.")
                 : (chinese ? "需要的话在卡片上重新添加。" : "Use the card to add it again.")))
-          return
+          return true
         }
         if pending != nil {
           pending = resolved
@@ -739,10 +774,17 @@
           clearPreviews()
           show([resolved], chinese: chinese, save: false)
         }
-        recordFastLaneReceipt(typed: typed, save: true)
-        return
-      case .notFastLane: break
+        recordFastLaneReceipt(typed: text, save: true)
+        return true
+      case .notFastLane: return false
       }
+    }
+
+    func captureLocally(_ items: [Capture], typed: String) {
+      recordTurn("capture", typed)
+      clearPreviews()
+      show(items, chinese: AgentReply.isChinese(typed), save: false)
+      recordFastLaneReceipt(typed: typed)
     }
 
     /// A preview of FastLane's own is open (or the last turn asked for an alarm's time).
@@ -801,9 +843,8 @@
 
     /// FastLane's own open draft was completed by an answer: add it now, with Undo.
     func commitPending(chinese: Bool, save: Bool = true) {
-      guard let batch = proposals.last(where: { $0.agentID == nil })?.batch else { return }
-      let ids = proposals.filter { $0.batch == batch && $0.status == .open }.map(\.id)
-      let text = applyOpenProposals(ids, chinese: chinese, save: false)
+      guard let index = pendingIndex else { return }
+      let text = applyOpenProposals([proposals[index].id], chinese: chinese, save: false)
       if !text.isEmpty {
         messages.append(reply(text))
         persist(save: false)
@@ -824,21 +865,22 @@
       followup = nil
     }
 
-    /// The first item still waiting for Add: what a follow-up like "make it 5pm" edits. Setting nil drops them all.
+    /// A short answer can only address an unambiguous single local card.
+    var pendingIndex: Int? {
+      guard let index = proposals.lastIndex(where: { $0.agentID == nil }),
+        proposals[index].batchSize == 1, proposals[index].status == .open
+      else { return nil }
+      return index
+    }
+
     var pending: Capture? {
-      get {
-        // Continuations only ever complete FastLane's own drafts, never an agent card (§4.2).
-        guard let batch = proposals.last(where: { $0.agentID == nil })?.batch else { return nil }
-        return proposals.first { $0.batch == batch && $0.status == .open }?.capture
-      }
+      get { pendingIndex.map { proposals[$0].capture } }
       nonmutating set {
         guard let newValue else {
           dropOpenCards()
           return
         }
-        if let batch = proposals.last(where: { $0.agentID == nil })?.batch,
-          let i = proposals.firstIndex(where: { $0.batch == batch && $0.status == .open })
-        {
+        if let i = pendingIndex {
           guard proposals[i].pendingExternalID == nil else { return }
           proposals[i].capture = newValue
         }
@@ -860,6 +902,11 @@
       fileprivate func registerEvalProbe() {
         guard let probe = AskEvalProbe.current else { return }
         probe.send = { send($0) }
+        probe.close = { close() }
+        probe.responseTask = { captureTask }
+        probe.add = { add($0) }
+        probe.addAll = { addAll(in: $0) }
+        probe.undo = { undo($0) }
         probe.snapshot = { evalSnapshot() }
         probe.applyChange = {
           if let agent, let open = agent.changes.last(where: { $0.status == .open }) {
@@ -881,7 +928,7 @@
           return .object(o)
         }
         return [
-          "thinking": .bool(thinking),
+          "thinking": .bool(thinking || classifying),
           "messages": .array(
             messages.map {
               ["role": .string($0.role == .user ? "user" : "ai"), "text": .string($0.text)]

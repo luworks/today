@@ -74,10 +74,13 @@ public struct LunaStreamDecoder: Sendable {
       return (dict["delta"] as? String).map { [.textDelta($0)] } ?? []
     case "response.completed":
       finished = true
-      let response = dict["response"] as? [String: Any]
-      let rawOutput = response?["output"] as? [Any] ?? []
+      guard let response = dict["response"] as? [String: Any],
+        response["status"] == nil || response["status"] as? String == "completed",
+        let rawOutput = response["output"] as? [Any]
+      else { throw ModelClientError.incomplete }
       let output = rawOutput.compactMap(JSONValue.fromFoundation)
-      let usage = AgentUsage(response?["usage"].flatMap(JSONValue.fromFoundation))
+      guard output.count == rawOutput.count else { throw ModelClientError.incomplete }
+      let usage = AgentUsage(response["usage"].flatMap(JSONValue.fromFoundation))
       return [.completed(output: output, usage: usage)]
     case "response.incomplete", "response.failed", "error":
       finished = true

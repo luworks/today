@@ -12,12 +12,117 @@ final class AskRouterTests: XCTestCase {
     calendar.date(from: DateComponents(year: 2026, month: 11, day: 1, hour: 9))!
   }
   private func plan(_ text: String, agentOpen: Bool = false, timeContext: Bool = false)
-    -> AskRouter.Plan
+    -> PiAgent.Plan
   {
-    AskRouter.plan(
+    PiAgent.plan(
       text, context: ConversationContext(turns: []), pending: nil, savedDraft: false,
       agentHasOpenCards: agentOpen, hasLocalTimeContext: timeContext, editItems: { [] },
       now: now, calendar: calendar)
+  }
+
+  func testOneReminderCanContainASequenceWithoutConsultingThePlannerOrAccount() throws {
+    for (text, first, second) in [
+      ("今天晚上 9 点提醒我要去打开这个 Travel 的 App，然后 check in", "打开", "check in"),
+      ("今天晚上 9 点提醒我要去定一下这个 Ferry 的 App，然后 check in", "定一下", "check in"),
+      ("今晚九点提醒我拿护照然后出发", "拿护照", "出发"),
+      ("今晚九点提醒我拿护照，接着出发。", "拿护照", "出发"),
+      ("At 9pm tonight, remind me to open the travel app and then check in", "open", "check in"),
+      ("Remind me at 9pm to pack and then leave", "pack", "leave"),
+      ("Remind me at 9pm to pack, then leave", "pack", "leave"),
+    ] {
+      var reads = 0
+      func history() -> ConversationContext {
+        reads += 1
+        return ConversationContext([])
+      }
+      func account() -> Bool {
+        reads += 1
+        return true
+      }
+      let route = PiAgent.plan(
+        text, context: history(), pending: nil, savedDraft: false,
+        agentHasOpenCards: false, hasLocalTimeContext: false, agentAvailable: account(),
+        editItems: {
+          reads += 1
+          return []
+        }, now: now, calendar: calendar)
+      guard case .directReminder(let item) = route.decision else { return XCTFail(text) }
+      XCTAssertEqual(reads, 0)
+      XCTAssertFalse(route.useAgent)
+      XCTAssertEqual(item.kind, .task)
+      XCTAssertEqual(item.hour, 21)
+      XCTAssertEqual(item.minute, 0)
+      XCTAssertEqual(item.day, calendar.startOfDay(for: now))
+      XCTAssertTrue(item.title.contains(first), item.title)
+      XCTAssertTrue(item.title.hasSuffix(second), item.title)
+      XCTAssertEqual(FastLane.localPreview(text, items: [], now: now, calendar: calendar), item)
+    }
+  }
+
+  func testEachTimedReminderGetsItsOwnSlotAndCanShareTheSpokenDay() {
+    for text in [
+      "明天上午九点提醒我交报告，然后下午三点提醒我打电话",
+      "Tomorrow at 9am remind me to submit the report and then remind me at 3pm to call",
+    ] {
+      let route = plan(text)
+      guard case .reminders(let items) = route.decision else { return XCTFail(text) }
+      XCTAssertFalse(route.useAgent)
+      XCTAssertEqual(items.map(\.hour), [9, 15])
+      let day = calendar.startOfDay(for: now.addingTimeInterval(86400))
+      XCTAssertEqual(items.map(\.day), [day, day])
+      XCTAssertNil(FastLane.oneOffReminder(text, now: now, calendar: calendar))
+      XCTAssertNil(FastLane.localPreview(text, items: [], now: now, calendar: calendar))
+    }
+  }
+
+  func testNamedDatesSurviveAndBareTimesInheritOnlyTheCalendarDay() {
+    let examples = [
+      (
+        "Tomorrow at 9am remind me to pack and then remind me on December 25 at 3pm to call",
+        DateComponents(year: 2026, month: 12, day: 25), 15
+      ),
+      (
+        "后天早上六点提醒我收拾，然后早上八点提醒我去机场",
+        DateComponents(year: 2026, month: 11, day: 3), 8
+      ),
+    ]
+    for (text, components, hour) in examples {
+      guard case .reminders(let items) = plan(text).decision else { return XCTFail(text) }
+      XCTAssertEqual(items.count, 2)
+      XCTAssertEqual(items.last?.day, calendar.date(from: components), text)
+      XCTAssertEqual(items.last?.hour, hour, text)
+    }
+  }
+
+  func testAmbiguousSequencesNeverAuthorizeAPartialLocalWrite() {
+    for text in [
+      "今晚九点提醒我拿护照，然后周末出发", "今晚九点提醒我拿护照，然后新建一个待办订票",
+      "今晚九点提醒我拿护照，然后算了", "今晚九点提醒我拿护照，然后明天早上出发",
+      "Remind me at 9pm to pack and then never mind",
+      "Remind me at 9pm to pack and then leave on December 25",
+      "九点提醒我收拾行李，然后15:30出发", "九点提醒我买菜然后删除它", "九点提醒我买菜然后取消",
+      "今晚九点提醒我买菜，然后明天开会", "今晚九点提醒我买菜，然后半小时后出发",
+      "九点提醒我提交，然后帮我查日程", "九点提醒我去车站然后再提醒我取票",
+      "九点提醒我提交，然后叫我起床", "九点提醒我提交，然后第二天取票",
+      "九点提醒我提交，然后改为取票", "九点提醒我买菜，然后倒计时十分钟",
+      "明早九点提醒我提交，然后明早九点提醒我提交", "九点提醒我买菜，然后整理逾期",
+      "每天九点提醒我去车站然后取票", "如果明早九点提醒我看表，然后去散步",
+      "九点提醒我送货，然后不对，是十点", "明天九点提醒我写信，然后八点提醒我寄信",
+      "Remind me to pack and then check in", "Remind me at 9pm to pack and then check in at noon",
+      "Remind me at 9pm to pack and then move it", "Remind me at 9pm to pack and then set an alarm",
+      "Remind me at 9pm to pack and then wake me up",
+      "Remind me at 9pm to pack, then check in at 10pm",
+      "Remind me at 9pm to pack and then mark it done",
+      "Remind me at 9pm to pack and then undo that",
+      "Remind me at 9pm to pack and then show me my calendar",
+      "Can you remind me at 9pm to pack and then leave?",
+      "He said “remind me at 9pm to pack and then leave”", "Remind me at 9pm to pack and then",
+    ] {
+      let route = plan(text)
+      XCTAssertTrue(route.useAgent || route.decision == .clarifyCorrection, text)
+      XCTAssertNil(FastLane.oneOffReminder(text, now: now, calendar: calendar), text)
+      XCTAssertNil(FastLane.localPreview(text, items: [], now: now, calendar: calendar), text)
+    }
   }
 
   func testSpokenListsNeverCollapseIntoOneReminder() {
@@ -115,7 +220,7 @@ final class AskRouterTests: XCTestCase {
   func testCorrectionClarifiesLocallyButBelongsToAnOpenAgentCard() {
     for open in [false, true] {
       var reads = 0
-      let route = AskRouter.plan(
+      let route = PiAgent.plan(
         "提醒我周四，不对，周五下午两点买面包", context: ConversationContext(turns: []),
         pending: nil, savedDraft: false, agentHasOpenCards: open, hasLocalTimeContext: true,
         editItems: {
@@ -152,7 +257,7 @@ final class AskRouterTests: XCTestCase {
   }
 
   func testOnlineMaterialCorrectionGoesToTheModel() {
-    let route = AskRouter.plan(
+    let route = PiAgent.plan(
       "提醒我周四，不对，周五下午两点买面包", context: ConversationContext(turns: []),
       pending: nil, savedDraft: false, agentHasOpenCards: false, hasLocalTimeContext: false,
       agentAvailable: true,
@@ -191,7 +296,7 @@ final class AskRouterTests: XCTestCase {
     let draft = try XCTUnwrap(
       FastLane.localPreview(
         "Call Alex tomorrow at 3pm every week", items: [], now: now, calendar: calendar))
-    let route = AskRouter.plan(
+    let route = PiAgent.plan(
       "make it an alarm", context: ConversationContext(turns: []), pending: draft,
       savedDraft: false, agentHasOpenCards: false, hasLocalTimeContext: true,
       editItems: { [] }, now: now, calendar: calendar)
@@ -209,7 +314,7 @@ final class AskRouterTests: XCTestCase {
 
   /// Matches AskView: try the router's local answer before dispatching its fallback.
   private func refined(_ draft: Capture, answer text: String) throws -> Capture {
-    let route = AskRouter.plan(
+    let route = PiAgent.plan(
       text, context: ConversationContext(turns: []), pending: draft, savedDraft: false,
       agentHasOpenCards: false, hasLocalTimeContext: true, editItems: { [] },
       now: now, calendar: calendar)

@@ -36,11 +36,14 @@ public enum ChatRouting {
       #"^(?:create|add|schedule) (?:a |an )?(?:calendar )?event\b|^new (?:calendar )?event\b"#)
   }
 
-  /// Separate action clauses require separate previews; conjunctions inside an object do not.
+  static let sequenceJoin = #"然后|接着|\b(?:and\s+)?then\b"#
+
+  /// A sequence needs explicit resolution before it can be treated as one reminder.
   public static func hasMultipleActions(_ text: String) -> Bool {
     has(
       text,
-      #"[;；\n]|然后|另外还|\band then\b|\band\s+(?:(?:then|also)\s+)?(?:remind me to\s+)?(?:buy|call|pay|send|email|submit|book|pick up|return|renew|clean|wash|write|finish|take|walk|water)\b"#
+      sequenceJoin
+        + #"|[;；\n]|另外还|\band\s+(?:(?:then|also)\s+)?(?:remind me to\s+)?(?:buy|call|pay|send|email|submit|book|pick up|return|renew|clean|wash|write|finish|take|walk|water)\b"#
     )
       // Dictation can separate requests with only a pause. Leave the whole utterance for
       // the agent if another clause starts with its own time or creation verb.

@@ -17,6 +17,7 @@
         "ToolRegistryTests",
         "ReminderOccurrenceMoveTests",
         "AgentPlannerToolsTests",
+        "HostedDecisionTests",
         "AgentEvalTests"
       ]
     },

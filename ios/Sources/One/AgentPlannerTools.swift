@@ -1031,6 +1031,8 @@
       guard !items.isEmpty else { return .error("no_items", "items is empty.") }
       var results: [JSONValue] = []
       var shown = 0
+      var terminate = false
+      let needsSubject = OneOffReminderRequest.missingSubject(turn.text, now: now, calendar: cal)
       let userWindow: (CaptureTimeWindow, Date)?
       if items.count == 1, !FastLane.hasMultipleActions(turn.text),
         let window = CaptureTimeWindow.detect(in: turn.text)
@@ -1041,6 +1043,13 @@
         userWindow = nil
       }
       for item in items.prefix(8) {
+        if needsSubject {
+          results.append([
+            "error": "missing_title",
+            "message": "Only a time was supplied. Ask what to remind the user about.",
+          ])
+          continue
+        }
         switch capture(item, userWindow: userWindow) {
         case .failure(let error):
           results.append(JSONValue.parse(error.output) ?? .null)
@@ -1080,6 +1089,11 @@
             cards[opened.id] = card
             sink?.show(card)
             shown += 1
+            // Pi's terminate hint is local. Only skip the model's closing sentence when
+            // this proposal completely accounts for a single unambiguous instruction.
+            terminate =
+              items.count == 1 && tier == .direct && sink != nil
+              && matchesRequestedCreation(c)
           }
           results.append([
             "proposal_id": .string(opened.id),
@@ -1090,7 +1104,23 @@
           ])
         }
       }
-      return AgentToolOutcome(["results": .array(results)], cards: shown)
+      var outcome = AgentToolOutcome(["results": .array(results)], cards: shown)
+      outcome.terminate = terminate
+      return outcome
+    }
+
+    private func matchesRequestedCreation(_ capture: Capture) -> Bool {
+      guard ActionPolicy.autoAddReady(capture), !FastLane.hasMultipleActions(turn.text),
+        let requested = FastLane.localPreview(turn.text, items: [], now: now, calendar: cal)
+      else { return false }
+      return requested.policyKind == capture.policyKind
+        && requested.hasDay == capture.hasDay && requested.listName == capture.listName
+        && requested.ringsAsAlarm == capture.ringsAsAlarm && capture.timeWindow == nil
+        && requested.repeatRule == capture.repeatRule
+        && requested.timeWindow == nil && requested.hour == capture.hour
+        && requested.minute == capture.minute && requested.day == capture.day
+        && requested.durationMinutes == capture.durationMinutes
+        && Self.fold(requested.title) == Self.fold(capture.title)
     }
 
     private func editItem(_ type: String, title: String, start: Date?, minutes: Int) -> EditItem {

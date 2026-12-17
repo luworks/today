@@ -106,7 +106,7 @@ public enum AgentRouting {
   /// complete FastLane's own drafts, never Apply an agent card.
   public static func useAgent(_ decision: FastLane.Decision, agentHasOpenCards: Bool) -> Bool {
     switch decision {
-    case .directReminder: false
+    case .directReminder, .reminders: false
     case .clarifyCorrection, .continuation: agentHasOpenCards
     case .notFastLane: true
     }

@@ -1,6 +1,8 @@
 import * as agentV1 from './agent-v1.mjs';
 const encoder = new TextEncoder();
 const MAX_BODY = 24000;
+const MODEL = 'gpt-6-luna', EFFORT = 'medium';
+const MAX_DECISION_INPUT = 4096, MAX_DECISION_BODY = 32768, MAX_DECISION_UPSTREAM = 65536;
 // Agent mode (tools_version present): bounded replayed history, server-owned prompt and tools.
 const AGENT = {v1: agentV1};
 const MAX_AGENT_BODY = 262144, MAX_AGENT_UPSTREAM = 4194304, MAX_ITEMS = 256;
@@ -32,8 +34,11 @@ async function boundedText(source,max) {
 }
 const parse = text => { try{return JSON.parse(text);}catch{fail("invalid_json");} };
 const boundedJSON = async (source,max=MAX_BODY) => parse((await boundedText(source,max)).text);
+function incrementBucket(db,key,limit) {
+ return db.prepare("INSERT INTO buckets VALUES (?,1) ON CONFLICT(key) DO UPDATE SET count=count+1 WHERE count<? RETURNING count").bind(key,limit);
+}
 async function bucket(db,key,limit) {
- const r=await db.prepare("INSERT INTO buckets VALUES (?,1) ON CONFLICT(key) DO UPDATE SET count=count+1 WHERE count<? RETURNING count").bind(key,limit).first();
+ const r=await incrementBucket(db,key,limit).first();
  if(!r)fail("rate_limit",429);
 }
 async function identity(request,db,now) {
@@ -48,7 +53,7 @@ async function identity(request,db,now) {
 async function session(db,user) {
  const token=random();const expires=PERSISTENT;
  await db.prepare("INSERT INTO sessions VALUES (?,?,?)").bind(await hash(token),user.id,expires).run();
- return json({token,expires,username:user.username,model:"gpt-6-luna"});
+ return json({token,expires,username:user.username,model:MODEL,effort:EFFORT});
 }
 const only = (value, keys) => value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).every(k => keys.includes(k));
 const nonempty = value => typeof value === 'string' && value.trim().length > 0;
@@ -81,6 +86,37 @@ export async function expireBuckets(db,now) {
  }
  return total;
 }
+// Decisions only routes submitted text. Neither its answer nor its confidence authorizes a write.
+const intentQuestion = {
+ type:'choice', name:'intent',
+ instructions:"Route a single message in a bilingual calendar and reminders app. Classify the user's request, not words they mention. Use the most specific matching action. Use uncertain for mixed actions of different kinds, corrections, missing essentials, quoted instructions or ambiguity. A task may have no date.",
+ choices:[
+  {value:'reminder',description:'Create reminders or tasks, including several steps at one time or tasks with separate times. 提醒我，记得。'},
+  {value:'event',description:'Add a calendar event, appointment or time block. 安排会议，添加日程。'},
+  {value:'alarm',description:'Set a wake-up or ringing alarm with a time. 叫我起床，定闹钟。'},
+  {value:'edit',description:'Change, cancel, undo or complete an existing item. 改到，推迟，删除。'},
+  {value:'tidy',description:'Tidy overdue reminders. 整理逾期。'},
+  {value:'followup',description:'Supply a missing detail or pick an option. A time alone is a follow-up.'},
+  {value:'query',description:'Read my calendar, availability or tasks, including what comes next and when things are due.'},
+  {value:'chat',description:'Chat, discuss a plan or ask a general question. No planner action requested.'},
+  {value:'uncertain',description:'Mixed, unclear, incomplete, corrected, quoted or reported requests.'}
+ ]
+};
+const intents=intentQuestion.choices.map(c=>c.value);
+export function prepareDecision(body) {
+ if(!only(body,['input'])||!nonempty(body.input))fail('invalid_request');
+ const input=body.input.trim();
+ if(input.length>MAX_DECISION_INPUT)fail('invalid_request');
+ return {model:MODEL,input,questions:[intentQuestion]};
+}
+export function decisionResult(result) {
+ const answers=result?.answers;
+ if(result?.model!==MODEL||!Array.isArray(answers)||answers.length!==1)fail('invalid_decision',502);
+ const answer=answers[0];
+ if(answer?.type!==intentQuestion.type||answer.name!==intentQuestion.name||!intents.includes(answer.choice)
+    ||!Number.isFinite(answer.confidence)||answer.confidence<0||answer.confidence>1)fail('invalid_decision',502);
+ return {intent:answer.choice,confidence:answer.confidence};
+}
 // Agent mode: the client sends only replayed items; prompt, tools, model and limits are fixed here.
 export function prepareAgent(body) {
  if(!body||typeof body!=='object'||Array.isArray(body))fail('invalid_request');
@@ -93,10 +129,10 @@ export function prepareAgent(body) {
  const version=AGENT[body.tools_version], input=body.input;
  if(!Array.isArray(input)||!input.length||input.length>MAX_ITEMS)fail('invalid_request');
  for(const item of input)checkItem(item,version);
- return {model:'gpt-6-luna',instructions:version.instructions,input,tools:version.tools,tool_choice:'auto',parallel_tool_calls:true,
-  reasoning:{effort:'low'},store:false,include:['reasoning.encrypted_content'],max_output_tokens:OUTPUT,stream:body.stream===true};
+ return {model:MODEL,instructions:version.instructions,input,tools:version.tools,tool_choice:'auto',parallel_tool_calls:true,
+  reasoning:{effort:EFFORT},store:false,include:['reasoning.encrypted_content'],max_output_tokens:OUTPUT,stream:body.stream===true};
 }
-// One run = one user message; the server counts its steps so a client cannot loop forever.
+// One run counts only the Responses steps for one message.
 async function runStep(db,user,runId,now) {
  const row=await db.prepare("INSERT INTO runs VALUES (?,?,1,?) ON CONFLICT(run_id) DO UPDATE SET steps=steps+1 WHERE user_id=excluded.user_id AND steps<? RETURNING steps")
   .bind(runId,user.id,now,MAX_STEPS).first();
@@ -106,18 +142,39 @@ async function runStep(db,user,runId,now) {
  fail('run_step_limit',429);
 }
 const safe = n => Number.isSafeInteger(n)&&n>=0;
-// Micro-dollars: uncached input $0.10/M, cached input $0.01/M, output (incl. reasoning) $0.50/M.
-export function cost(u) {
+// Standard Luna rates in nanodollars per token. Cache reads and writes are part of input_tokens.
+// Decisions supports 30m writes only and has no output charge. Round once to whole microdollars.
+export function cost(u,decisions=false) {
  if(!safe(u?.input_tokens)||!safe(u?.output_tokens))return null;
- const cached=Math.min(safe(u.input_tokens_details?.cached_tokens)?u.input_tokens_details.cached_tokens:0,u.input_tokens);
- return Math.ceil(((u.input_tokens-cached)*10+cached+u.output_tokens*50)/100);
+ const details=u.input_tokens_details;
+ if(decisions&&(!u.input_tokens||!safe(details?.cached_tokens)||!safe(details?.cache_write_tokens)
+    ||details.cached_tokens>u.input_tokens))return null;
+ const cached=Math.min(safe(details?.cached_tokens)?details.cached_tokens:0,u.input_tokens);
+ const writes=details?.cache_write_tokens??0, split=details?.cache_write_tokens_details;
+ const long=split?.ttl_12h_tokens??0;
+ if(!safe(writes)||cached+writes>u.input_tokens)return null;
+ if(split&&(!safe(split.ttl_30m_tokens)||!safe(split.ttl_12h_tokens)
+    ||split.ttl_30m_tokens+long!==writes||(decisions&&long>0)))return null;
+ const total=(u.input_tokens-cached-writes)*100+cached*10+(writes-long)*125+long*250
+   +(decisions?0:u.output_tokens*500);
+ return safe(total)?Math.ceil(total/1000):null;
 }
-async function reserve(db,user,now) {
-  const id=crypto.randomUUID();
-  const allowance=await db.prepare("UPDATE budget SET used=used+? WHERE id=1 AND used+?<=ceiling RETURNING used").bind(RESERVE,RESERVE).first();
-  if(!allowance)fail("service_budget_exhausted",429);
-  await db.prepare("INSERT INTO calls VALUES (?,?,?,?,NULL,'pending')").bind(id,user.id,now,RESERVE).run();
-  return id;
+async function reserve(db,user,now,decisionMinute=null) {
+ const id=crypto.randomUUID();
+ // Decisions has no run step. Check the current minute before reserving, then
+ // increment it in the same transaction so concurrent requests cannot both win.
+ const allowed=decisionMinute?" AND NOT EXISTS (SELECT 1 FROM buckets WHERE key=? AND count>=?)":"";
+ const statements=[
+  db.prepare("INSERT INTO calls (id,user_id,started,reserved,charged,status) SELECT ?,?,?,?,NULL,'pending' FROM budget WHERE id=1 AND used+?<=ceiling"+allowed)
+   .bind(id,user.id,now,RESERVE,RESERVE,...(decisionMinute?[decisionMinute,AGENT_MINUTE]:[])),
+  db.prepare("UPDATE budget SET used=used+? WHERE id=1 AND EXISTS (SELECT 1 FROM calls WHERE id=?) RETURNING used")
+   .bind(RESERVE,id)
+ ];
+ if(decisionMinute)statements.push(incrementBucket(db,decisionMinute,AGENT_MINUTE));
+ const [,allowance,minute]=await db.batch(statements);
+ if(decisionMinute&&!minute.results?.length)fail("rate_limit",429);
+ if(!allowance.results?.length)fail("service_budget_exhausted",429);
+ return id;
 }
 async function settle(db,id,usage,status) {
  return settleCharge(db,id,cost(usage),status);
@@ -201,10 +258,12 @@ export default {async scheduled(controller,env,ctx) {ctx.waitUntil(expireBuckets
 async fetch(request,env,ctx) {
  const now=Math.floor(Date.now()/1000), path=new URL(request.url).pathname,db=env.DB;
  try {
-  if(path==="/health"&&request.method==="GET")return json({ok:true,model:"gpt-6-luna",agent:{tools_versions:Object.keys(AGENT),effort:"low",max_steps:MAX_STEPS,daily_runs:null}});
+  if(path==="/health"&&request.method==="GET")return json({ok:true,model:MODEL,
+   agent:{tools_versions:Object.keys(AGENT),effort:EFFORT,max_steps:MAX_STEPS,daily_runs:null},
+   decisions:{model:MODEL,question:intentQuestion.name,type:intentQuestion.type,intents,max_input_utf16:MAX_DECISION_INPUT}});
   if(!db)fail("service_unavailable",503);
-  const ip=await hash((request.headers.get("CF-Connecting-IP")||"unknown")+":"+Math.floor(now/86400));
   if(["/auth/register","/auth/login"].includes(path)&&request.method==="POST") {
+   const ip=await hash((request.headers.get("CF-Connecting-IP")||"unknown")+":"+Math.floor(now/86400));
    await bucket(db,"login:"+ip+":"+Math.floor(now/60),10);
    const body=await boundedJSON(request);const username=typeof body.username==="string"?body.username.toLowerCase().trim():"", password=body.password;
    if(!/^[a-z0-9_.-]{3,48}$/.test(username)||typeof password!=="string"||password.length<12||password.length>128)fail("invalid_credentials");
@@ -227,35 +286,57 @@ async fetch(request,env,ctx) {
   const user=await identity(request,db,now);
   if(path==="/auth/session"&&request.method==="GET") {
    const runs=await db.prepare("SELECT COUNT(*) AS n FROM runs WHERE user_id=? AND started>=?").bind(user.id,Math.floor(now/86400)*86400).first();
-   return json({username:user.username,model:"gpt-6-luna",dailyRunLimit:null,runsUsed:runs?.n||0});
+   return json({username:user.username,model:MODEL,effort:EFFORT,dailyRunLimit:null,runsUsed:runs?.n||0});
   }
   if(path==="/auth/logout"&&request.method==="POST") {await db.prepare("DELETE FROM sessions WHERE token_hash=?").bind(user.tokenHash).run();return json({ok:true});}
   if(path==="/auth/account"&&request.method==="DELETE") {await db.batch([db.prepare("DELETE FROM sessions WHERE user_id=?").bind(user.id),db.prepare("DELETE FROM calls WHERE user_id=?").bind(user.id),db.prepare("DELETE FROM runs WHERE user_id=?").bind(user.id),db.prepare("DELETE FROM users WHERE id=?").bind(user.id)]);return json({ok:true});}
-  if(!["/v1/responses","/v1/transcriptions"].includes(path)||request.method!=="POST")fail("not_found",404);
+  if(!["/v1/decisions","/v1/responses","/v1/transcriptions"].includes(path)||request.method!=="POST")fail("not_found",404);
   if(!env.OPENAI_API_KEY)fail("service_unavailable",503);
   if(path==="/v1/transcriptions")return await transcribe(request,env,user,now);
-  // Agent steps only (P4 removed the strict-JSON mode and the Decisions route).
-  const raw=await boundedText(request,MAX_AGENT_BODY), parsed=parse(raw.text);
-  if(!parsed||typeof parsed!=='object'||!('tools_version' in parsed))fail('tools_version_required');
-  const body=prepareAgent(parsed), runId=parsed.run_id;
+  const decision=path==='/v1/decisions';
+  const parsed=await boundedJSON(request,decision?MAX_DECISION_BODY:MAX_AGENT_BODY);
+  if(!decision&&(!parsed||typeof parsed!=='object'||!('tools_version' in parsed)))fail('tools_version_required');
+  const body=decision?prepareDecision(parsed):prepareAgent(parsed);
   const payload=JSON.stringify(body);
-  // Each counter is atomic; denied attempts may consume quota, never call OpenAI.
-  // An agent step consumes one step of its run (6 max).
-  await bucket(db,"agent-minute:"+user.id+":"+Math.floor(now/60),AGENT_MINUTE);
-  await runStep(db,user,runId,now);
-  const id=await reserve(db,user,now);
+  // Both requests consume the same per-user minute quota. Only Responses spends a run step.
+  const minute="agent-minute:"+user.id+":"+Math.floor(now/60);
+  if(!decision){
+   await bucket(db,minute,AGENT_MINUTE);
+   await runStep(db,user,parsed.run_id,now);
+  }
+  const id=await reserve(db,user,now,decision?minute:null);
   let upstream;
   try {
    upstream=await fetch("https://api.openai.com"+path,{method:"POST",headers:{"authorization":"Bearer "+env.OPENAI_API_KEY,"content-type":"application/json"},body:payload,redirect:"manual",signal:AbortSignal.timeout(30000)});
    if(!upstream.ok){
     if(upstream.status===400){
      // OpenAI rejects invalid requests (e.g. a bad replayed item) before generating; nothing is billed.
+     await settleCharge(db,id,0,'rejected');
+     if(decision)return json({error:'upstream_rejected',upstream_status:400,request_id:id},502);
      const detail=await boundedJSON(upstream,65536).catch(()=>({}));
-     await db.batch([db.prepare("UPDATE calls SET charged=0,status='rejected' WHERE id=?").bind(id),db.prepare("UPDATE budget SET used=used-? WHERE id=1").bind(RESERVE)]);
      const e=detail?.error||{};
      return json({error:'upstream_rejected',upstream_status:400,code:typeof e.code==='string'?e.code:null,param:typeof e.param==='string'?e.param:null,message:typeof e.message==='string'?e.message.slice(0,500):null,request_id:id},400);
     }
     return await upstreamFailure(db,id,upstream.status);
+   }
+   if(decision){
+    // A malformed or truncated verdict must not look like an offline device. The
+    // phone treats invalid_decision as uncertainty and skips automatic fallback.
+    const result=await boundedJSON(upstream,MAX_DECISION_UPSTREAM).catch(()=>null);
+    const charge=result?.model===MODEL?cost(result.usage,true):null;
+    let answer;
+    try {answer=decisionResult(result);} catch {
+     // A refusal or malformed answer may still have a valid billable usage receipt.
+     await settleCharge(db,id,charge,'invalid_decision');
+     return json({error:'invalid_decision',request_id:id},502);
+    }
+    if(charge===null){
+     await settleCharge(db,id,null,'invalid_decision');
+     return json({error:'invalid_decision',request_id:id},502);
+    }
+    // The full reservation is already in D1. A slow settlement can only retain it.
+    ctx.waitUntil(settleCharge(db,id,charge,'classified'));
+    return json(answer);
    }
    if(body.stream){
     const [client,ledger]=upstream.body.tee();
