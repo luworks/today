@@ -47,6 +47,83 @@ before/after comparison.
 | Two deadlines | 1 | 9,392.43 ms | 9,195.51 ms |
 | Original local control | 1 | 52.27 ms | 65.01 ms |
 
+## Production gateway after #473
+
+The Worker from `511e1eebd` took all production traffic on December 17 at
+22:12 UTC. The health response identified one intent question, nine choices
+and Medium effort for Responses. An isolated HTTPS run verified that both
+model routes reject unsigned requests. A successful decision left the account's
+run count at zero. A separate Responses step increased it to one. Sign-out
+revoked that session and deletion revoked the second one.
+
+The iOS 27.2 simulator replayed the same nine sends in the same order as the
+reference above, without waiting for the keyboard to settle. Both versions
+used their respective production gateways. The synthetic calendar, time zone
+and frozen clock stayed the same. These were sequential runs with different
+network and host conditions. Each count below is per version.
+
+| Send to first SwiftUI receipt | Count | Reference median | #473 median |
+| --- | ---: | ---: | ---: |
+| Mandarin with English check-in | 6 | 13,024.48 ms | 393.71 ms |
+| English | 1 | 4,201.55 ms | 657.51 ms |
+| Two deadlines | 1 | 9,195.51 ms | 337.57 ms |
+| Original local control | 1 | 65.01 ms | 606.57 ms |
+
+Both versions stored ten correct reminders. Responses steps fell from 16 to
+zero. The mixed-language median improved by a factor of 33.08. The old local
+control acquired a network round trip. The new median across the nine turns
+was 404.34 ms and none met 50 ms. The first turn had no observed decision.
+Local fallback saved the item once and the receipt appeared after 2,545.18 ms.
+The remaining eight verdicts arrived in a median 309.12 ms. From verdict to
+script completion the median was 17.51 ms, with all eight within 50 ms.
+Appearance after the verdict took a median 51.27 ms. The end-to-end 50 ms
+and 200× targets remain unmet.
+
+The full first run failed its acceptance checks. In the additional cases an
+alarm used the local script, but an explicit team meeting with an event score
+of 0.99 required two Responses steps. The correct one-hour event appeared in
+3,861.63 ms. The test-only three-request allowance then interrupted discussion
+and clarification. Neither wrote anything. With per-call accounting in a
+separate run, the discussion completed in two steps and a reminder missing
+its subject elicited a question in one step despite a score of 0.91. Neither
+left a card or a stored item. An explicit calendar command kept the 09:15
+start and 90-minute duration without a Responses call.
+
+The next trial used the same deployed Worker and a client that also recognizes
+complete, time-bounded meeting commands after an event decision. These checks
+use a 650 ms delay before Send. They are separate from the comparison above.
+
+* The Mandarin team meeting returned a 0.99 verdict. The script took 25.55 ms
+  after classification and its receipt appeared 896.96 ms after Send. The
+  English meeting scored 0.97 and took 7.59 ms and 291.73 ms respectively.
+  Both kept the exact requested hour, without a Responses step.
+* The six creation requests saved seven items. Discussion and clarification
+  each finished in one Medium step with no writes. All eight turns finished.
+  The separate requirement that every turn receive a verdict failed on the
+  first reminder. Local fallback saved it once in a turn lasting 1,750.02 ms.
+  The cause of the missing verdicts is unknown.
+* Every created test account was deleted. Each subsequent session request
+  returned HTTP 401. The simulated services exercised Today persistence and
+  receipts. No real calendar, notification scheduling or physical phone was used.
+
+### Connection setup on the simulator
+
+To isolate transport cost, three new ephemeral sessions each issued two public
+`GET /health` requests. The fresh requests took 398, 248 and 197 ms. Their
+respective second requests took 97, 148 and 72 ms. URLSession metrics confirmed
+HTTP/2 reuse on all three second requests. This small sample cannot establish
+why the two Ask turns lacked a verdict.
+
+The follow-up shares one ephemeral gateway session across account operations,
+transcription, Decisions and Responses. On its public health probe the first
+data request took 781 ms. The next data request and a streamed read took 178
+and 118 ms, both reusing the connection. All nine public probes returned 200.
+There was no authentication, audio or model traffic in the probes. The signed-in
+timings above preceded this connection change. It has no measured effect on
+end-to-end model latency yet. No request is sent to warm up a connection.
+The shared session has a 45 s resource timeout to accommodate transcription.
+Decisions still has a 1.5 s deadline and PiAgent still has 30 s from Send.
+
 ## Full Ask with a local Worker and live Decisions
 
 These trials used the four [timed inputs](../../tests/fixtures/ask-capture-latency.json)

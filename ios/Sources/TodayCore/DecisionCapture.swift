@@ -24,7 +24,7 @@ public enum DecisionCapture {
       else { return nil }
     } else {
       guard !ChatRouting.requestsReminder(text), !ChatRouting.hasMultipleActions(text),
-        let item = FastLane.localPreview(text, items: [], now: now, calendar: calendar),
+        var item = FastLane.localPreview(text, items: [], now: now, calendar: calendar),
         let hour = item.hour, let start = item.clockTime(calendar: calendar)
       else { return nil }
       if intent == .alarm {
@@ -38,11 +38,17 @@ public enum DecisionCapture {
       } else {
         // A bare clock in the past rolls forward to tomorrow. Only an explicit day
         // still resolves to a date when parsed from the start of today.
-        guard ChatRouting.requestsEvent(text), !FastLane.asksForAlarm(text),
+        guard !FastLane.asksForAlarm(text),
           item.policyKind == .event, item.hasDay,
           CaptureParser.parse(text, now: calendar.startOfDay(for: now), calendar: calendar).hasDay,
           !matches(#"和|与|跟|邀请|一起|@|\b(?:with|invite|attendees?|guests?)\b"#, in: text)
         else { return nil }
+        if !ChatRouting.requestsEvent(text) {
+          guard item.durationMinutes != nil, let title = scheduledMeetingTitle(text) else {
+            return nil
+          }
+          item.title = title
+        }
       }
       items = [item]
     }
@@ -97,9 +103,36 @@ public enum DecisionCapture {
     RegexCache.containsMatch(pattern, in: text, caseInsensitive: true)
   }
 
+  // "Schedule a meeting" need not say "event". Require the complete command,
+  // including a bounded title, so removing the verb cannot lose another request.
+  private static func scheduledMeetingTitle(_ text: String) -> String? {
+    for pattern in meetingRequests {
+      if let match = RegexCache.firstMatch(pattern, in: text, caseInsensitive: true),
+        let title = Range(match.range(at: 1), in: text)
+      {
+        return String(text[title])
+      }
+    }
+    return nil
+  }
+
+  private static let twelveHourClock = #"\b(?:0?[1-9]|1[0-2])(?::[0-5]\d)?\s*[ap]m\b"#
   private static let clock =
-    #"\b(?:0?[1-9]|1[0-2])(?::[0-5]\d)?\s*[ap]m\b|(?:00|1[3-9]|2[0-3])[:：][0-5]\d"#
+    twelveHourClock + #"|(?:00|1[3-9]|2[0-3])[:：][0-5]\d"#
     + #"|(?:今早|明早|今晚|明晚|早上|上午|下午|晚上|中午|凌晨|到|至)\s*(?:[零一二两三四五六七八九十]{1,3}|\d{1,2})\s*点(?:钟|半|[一三]刻|\s*[零一二两三四五六七八九十\d]{1,3}\s*分?)?"#
+  // Both endpoints inherit the same explicit day part. Leave ambiguous noon,
+  // midnight and conflicting 24-hour notation to the agent.
+  private static let meetingClock =
+    #"\s*(?:[一二两三四五六七八九]|十一?|0?[1-9]|1[01])\s*点"#
+    + #"(?:钟|半|[一三]刻|\s*[0-5]?\d\s*分?|(?:零?[一二三四五六七八九]|[二三四五]?十[一二三四五六七八九]?)分)?"#
+  private static let meetingRequests = [
+    #"^(?:今天|明天|后天)\s*(?:上午|早上|下午|晚上)"# + meetingClock + #"\s*(?:到|至)"#
+      + meetingClock + #"\s*[，,]?\s*请?(?:帮我)?安排(?:一?[个场])?\s*"#
+      + #"((?:团队|部门|全员|小组|项目|产品|设计|研发)?(?:例行|同步|评审|启动|复盘)?会议)[。！!]?$"#,
+    #"^(?:please\s+)?schedule\s+(?:a\s+)?((?:(?:team|project|planning|design|review)\s+)?meeting)"#
+      + #"\s+(?:today|tomorrow)\s+from\s+"# + twelveHourClock + #"\s+to\s+"#
+      + twelveHourClock + #"[.!]?$"#,
+  ]
   private static let unresolvedTime =
     #"\d|[零一二两三四五六七八九十]\s*[年月日号点分时]|今早|明早|今晚|明晚|早上|上午|下午|晚上|中午|凌晨|过会|稍后|左右|大约|下个|明年|明日|时间|时区"#
     + #"|\b(?:around|about|ish|later|sometime|morning|afternoon|evening|night|next|UTC|GMT|[ECMP][DS]T)\b"#

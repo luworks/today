@@ -53,13 +53,19 @@
 
     @Test
     func alarmAndCalendarScriptsSaveTheRequestedKindAndSupportUndo() async throws {
-      for intent in [AgentDecision.Intent.alarm, .event] {
+      let cases: [(AgentDecision.Intent, String, String, Int?)] = [
+        (.alarm, "明早七点半叫我起床", "起床", nil),
+        (.event, "帮我加个日程，明天下午三点看牙。", "看牙", nil),
+        (.event, "明天下午三点到四点安排团队会议", "团队会议", 60),
+        (.event, "Schedule a team meeting tomorrow from 3pm to 4:30pm", "team meeting", 90),
+      ]
+      for (intent, text, title, minutes) in cases {
         let client = RoutingFixture { _ in AgentDecision(intent: intent, confidence: 0.98) }
         let h = try EvalHarness(
           world: world, model: AgentModel(client: client, isAvailable: { true }))
         defer { h.dispose() }
         try await h.open()
-        h.probe.send(intent == .alarm ? "明早七点半叫我起床" : "帮我加个日程，明天下午三点看牙。")
+        h.probe.send(text)
         await h.probe.responseTask()?.value
         #expect(client.responses.requests.isEmpty)
         let cards = try #require(h.probe.snapshot()["proposals"]?.array)
@@ -68,12 +74,13 @@
         let item = try #require(cards[0]["item"]?.string)
         let saved = try #require(h.store()[item])
         #expect(saved["kind"]?.string == intent.rawValue)
+        #expect(saved["title"]?.string == title)
         if intent == .alarm {
           #expect(saved["time"] == "07:30")
           #expect(saved["on"] == true)
         } else {
           #expect(saved["start"] == "2026-12-18T15:00")
-          #expect(saved["title"] == "看牙")
+          if let minutes { #expect(saved["minutes"]?.int == minutes) }
         }
         let id = try #require(cards[0]["id"]?.string.flatMap(UUID.init(uuidString:)))
         h.probe.undo(id)

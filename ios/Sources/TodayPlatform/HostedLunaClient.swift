@@ -21,7 +21,7 @@
     private let loadDecision: @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
     public init(configuration: @escaping @Sendable () -> Configuration? = Self.live) {
-      self.init(configuration: configuration) { try await Self.session.data(for: $0) }
+      self.init(configuration: configuration) { try await AIService.network.data(for: $0) }
     }
 
     init(
@@ -49,24 +49,6 @@
 
     private static let log = Logger(subsystem: "com.luworks.today", category: "Agent")
     private static let encoder = OSAllocatedUnfairLock(uncheckedState: JSONEncoder())
-    private static let session: URLSession = {
-      let config = URLSessionConfiguration.ephemeral
-      config.urlCache = nil
-      config.httpCookieStorage = nil
-      config.waitsForConnectivity = false
-      // The Worker's upstream timeout is 30 s per step; the run deadline is enforced by PiAgent.
-      config.timeoutIntervalForRequest = 30
-      config.timeoutIntervalForResource = 35
-      return URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
-    }()
-
-    private final class NoRedirect: NSObject, URLSessionTaskDelegate, Sendable {
-      func urlSession(
-        _ session: URLSession, task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
-        completionHandler: @escaping @Sendable (URLRequest?) -> Void
-      ) { completionHandler(nil) }
-    }
 
     struct Body: Encodable {
       let input: [JSONValue]
@@ -85,7 +67,7 @@
           }
           var accepted = false
           do {
-            var http = URLRequest(url: configuration.endpoint)
+            var http = URLRequest(url: configuration.endpoint, timeoutInterval: 30)
             http.httpMethod = "POST"
             http.setValue("application/json", forHTTPHeaderField: "Content-Type")
             http.setValue("text/event-stream", forHTTPHeaderField: "Accept")
@@ -98,7 +80,7 @@
             guard (http.httpBody?.count ?? 0) <= 250_000 else {
               throw ModelClientError.rejected("request_too_large")
             }
-            let (bytes, response) = try await Self.session.bytes(for: http)
+            let (bytes, response) = try await AIService.network.bytes(for: http)
             guard let status = (response as? HTTPURLResponse)?.statusCode else {
               throw ModelClientError.network
             }
