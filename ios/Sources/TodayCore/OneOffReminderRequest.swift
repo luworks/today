@@ -55,7 +55,7 @@ public enum OneOffReminderRequest {
   }
 
   /// "Can you …?", "你能…吗？": a question is not permission to write (it may be answered or previewed).
-  static func isQuestion(_ text: String) -> Bool {
+  public static func isQuestion(_ text: String) -> Bool {
     let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
     if t.hasSuffix("?") || t.hasSuffix("？") { return true }
     return RegexCache.containsMatch(

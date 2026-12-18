@@ -334,7 +334,7 @@ public enum ChatRouting {
     return text
   }
 
-  static func isQuestion(_ text: String) -> Bool {
+  public static func isQuestion(_ text: String) -> Bool {
     has(text, #"[?？]|什么|怎么|吗|多少|几|是不是|^(?:what|how|when|which|why|do |is |am |any)"#)
   }
 
