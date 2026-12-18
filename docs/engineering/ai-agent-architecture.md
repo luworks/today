@@ -10,6 +10,9 @@ This section describes the current code. The P0–P4 design below records the mi
   and returns only intent and confidence. Nothing is sent while typing. Quick Add
   already has an explicit type. Closing or superseding the turn cancels the request
   and invalidates its result. The phone gives the exchange 1.5 seconds.
+  Account, voice and Ask requests can reuse one ephemeral HTTPS connection
+  without a warm-up request. The app sets credentials per request, rejects
+  redirects and disables cookie, credential and response storage in the session.
 * **Validate the whole request.** At confidence 0.90 or above a recognized action can
   select a local script. No model-supplied item ID, date, title or code runs on this
   path. `DecisionCapture` requires independent evidence of the same kind and all
@@ -17,8 +20,11 @@ This section describes the current code. The P0–P4 design below records the mi
   Separate timed reminders get ordered cards, sharing only a calendar day. Filing
   candidates are shared across the batch. Other scripts handle explicit alarms,
   calendar entries, attached edits, draft answers, Tidy and a small set of read-only
-  questions over a complete local snapshot. Unsupported fields, an incomplete
-  batch or a missing target send the entire request to the agent.
+  questions over a complete local snapshot. A meeting command without the word
+  “event” also qualifies when the entire text matches a supported creation
+  request with a date, a time range and a meeting title. That script declines
+  requests with invitees or locations. Unsupported fields, an incomplete batch
+  or a missing target send the entire request to the agent.
 * **One loop per chat.** Conversation, uncertainty, low confidence and requests the
   scripts cannot resolve use the [Responses API](https://developers.openai.com/api/docs/models/gpt-6-luna)
   with `gpt-6-luna` and explicit `medium` effort. The chat owns a Swift `PiAgent`,
