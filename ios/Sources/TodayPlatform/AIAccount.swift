@@ -135,10 +135,17 @@
         completionHandler: @escaping @Sendable (URLRequest?) -> Void
       ) { completionHandler(nil) }
     }
-    private static let network: URLSession = {
+    /// Reuse a live connection across sign-in, transcription, Decisions and Responses.
+    /// Only the individual request knows the bearer. No preflight is sent while typing.
+    static let network: URLSession = {
       let config = URLSessionConfiguration.ephemeral
       config.urlCache = nil
       config.httpCookieStorage = nil
+      config.urlCredentialStorage = nil
+      config.waitsForConnectivity = false
+      // Allow the longest request (40 s for transcription) plus transport cleanup.
+      // Decisions and PiAgent enforce their own 1.5 s and 30 s wall-clock deadlines.
+      config.timeoutIntervalForResource = 45
       return URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
     }()
     @MainActor public static func transcribe(_ audio: Data) async throws -> String {

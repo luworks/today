@@ -40,6 +40,26 @@
     }
 
     @Test
+    func switchingAccountsDiscardsThePreviousResultAndUsesOnlyTheNewCredentials() async throws {
+      let active = OSAllocatedUnfairLock(initialState: Self.account)
+      let client = HostedLunaClient(configuration: { active.withLock { $0 } }) { request in
+        let input = try #require(request.httpBody.flatMap { JSONValue.parse($0)?["input"]?.string })
+        let authorization = request.value(forHTTPHeaderField: "Authorization")
+        if input == "First" {
+          #expect(authorization == "Bearer synthetic")
+          active.withLock { $0 = .init(endpoint: Self.account.endpoint, bearer: "second") }
+        } else {
+          #expect(input == "Second")
+          #expect(authorization == "Bearer second")
+        }
+        return Self.response(Self.valid)
+      }
+      await #expect(throws: CancellationError.self) { try await client.decide("First") }
+      let next = try await client.decide("Second")
+      #expect(next == AgentDecision(intent: .reminder, confidence: 0.96))
+    }
+
+    @Test
     func validatesCredentialsAndTheUTF16LimitBeforeSending() async throws {
       let full = String(repeating: "📅", count: 2_048)
       let client = HostedLunaClient(configuration: { Self.account }) { request in
