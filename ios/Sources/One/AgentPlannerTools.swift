@@ -49,6 +49,10 @@
       case move(Date)
       case rename(String)
       case done
+      case reopen
+      case setList(String)
+      case setRepeat(String?)
+      case setEnabled(Bool)
       case delete
     }
     package var target: Target
@@ -69,6 +73,7 @@
     /// Set from the turn when the card is shown (`AgentTurn.askedForAction`).
     package var askedForAction = false
     package var previewFirst = false
+    package var isBulkDelete = false
 
     package var kind: ActionPolicy.Kind {
       switch target {
@@ -87,13 +92,17 @@
       switch operation {
       case .move: fields = kind == .reminder ? [.due] : [.start]
       case .rename: fields = [.title]
-      case .done: fields = [.done]
+      case .done, .reopen: fields = [.done]
+      case .setList: fields = [.list]
+      case .setRepeat: fields = [.repeatRule]
+      case .setEnabled: fields = [.enabled]
       case .delete: fields = []
       }
       return ActionPolicy.Request(
         tool: isDelete ? .proposeDelete : .proposeEdit, source: .agent, kind: kind,
         fields: fields, askedForAction: askedForAction, userAskedToMoveEvent: userAskedToMove,
-        attendees: live ?? attendees, changedSincePreview: changed, previewFirst: previewFirst)
+        attendees: live ?? attendees, changedSincePreview: changed, previewFirst: previewFirst,
+        isBulkDelete: isBulkDelete)
     }
   }
 
@@ -566,10 +575,17 @@
       let folded: String
       let words: [String]
       let hanPairs: [String]
+      let listAll: Bool
+
+      private static let genericQueries: Set<String> = [
+        "all", "alarm", "alarms", "reminder", "reminders", "event", "events",
+        "闹钟", "提醒", "日程", "事件", "所有", "全部",
+      ]
 
       init(_ query: String) {
         let q = AgentPlannerTools.fold(query)
         folded = q
+        listAll = q.isEmpty || Self.genericQueries.contains(q)
         words = q.split(separator: " ").filter { $0.count >= 2 }.map(String.init)
         let han = Array(
           q.filter {
@@ -585,15 +601,31 @@
         }
       }
 
-      /// 2 = one contains the other; 1 = a shared word (or two Han characters); 0 = no match.
-      func score(_ title: String) -> Int {
-        guard !folded.isEmpty else { return 0 }
+      /// 2 = one contains the other or shares a bilingual concept; 1 = shared word/pair or listAll; 0 = no match.
+      func score(_ title: String, allowListAll: Bool = false) -> Int {
+        if listAll { return allowListAll ? 1 : 0 }
         let t = AgentPlannerTools.fold(title)
         guard !t.isEmpty else { return 0 }
         if t.contains(folded) || folded.contains(t) { return 2 }
+        if Editing.sharesConcept(folded, t) { return 2 }
         if words.contains(where: { t.contains($0) }) { return 1 }
         if hanPairs.contains(where: { t.contains($0) }) { return 1 }
         return 0
+      }
+
+      /// Matches clock expressions like "7点", "6点半", "7:00", "07:00", "6:30am" against an alarm's hour/minute.
+      func matchesClock(hour: Int, minute: Int) -> Bool {
+        guard !folded.isEmpty else { return false }
+        let hhmm = String(format: "%02d:%02d", hour, minute)
+        let hm = String(format: "%d:%02d", hour, minute)
+        let h12 = hour == 0 ? 12 : (hour > 12 ? hour - 12 : hour)
+        let suffix = hour < 12 ? "am" : "pm"
+        let zhMin = minute == 30 ? "半" : (minute == 0 ? "" : "\(minute)分")
+        let tokens = [
+          hhmm, hm, "\(h12):\(String(format: "%02d", minute))",
+          "\(h12)\(suffix)", "\(h12) \(suffix)", "\(hour)点\(zhMin)", "\(hour)点",
+        ]
+        return tokens.contains { folded.contains($0) }
       }
     }
 
@@ -645,9 +677,10 @@
         ?? DateInterval(start: today, duration: 86_400 * 60)
       var found: [(score: Int, distance: TimeInterval, value: JSONValue)] = []
       let hasExplicitRange = a["start"]?.string != nil || a["end"]?.string != nil
+      let allowListAll = !want.isEmpty
       if matches(want, "reminder") {
         for t in tasks(includeDone: includeDone) {
-          let s = prepared.score(t.title)
+          let s = prepared.score(t.title, allowListAll: allowListAll)
           guard s > 0 else { continue }
           if let due = t.due, hasExplicitRange, !window.contains(due) {
             continue
@@ -663,17 +696,19 @@
           in: window, includeDone: false, includeEvents: wantEvents, includeTasks: false,
           includeAlarms: wantAlarms)
         {
-          let s = prepared.score(e.title)
+          let s = prepared.score(e.title, allowListAll: allowListAll)
           guard s > 0 else { continue }
           let value = describe(e)
           if let valueID = value["id"] { foundIDs.insert(valueID) }
           found.append((s, abs(e.start.timeIntervalSince(now)), value))
         }
       }
-      // An alarm with no ring in the window is still findable by its label.
+      // An alarm with no ring in the window (including OFF alarms) is findable by label, time, or generic list query.
       if wantAlarms {
         for alarm in alarms() {
-          let s = prepared.score(alarm.label)
+          let labelScore = prepared.score(alarm.label, allowListAll: allowListAll || wantAlarms)
+          let clockScore = prepared.matchesClock(hour: alarm.hour, minute: alarm.minute) ? 2 : 0
+          let s = max(labelScore, clockScore)
           guard s > 0 else { continue }
           let alarmID = JSONValue.string(id(for: alarm, prefix: "a"))
           guard !foundIDs.contains(alarmID) else { continue }
@@ -1031,7 +1066,9 @@
       guard !items.isEmpty else { return .error("no_items", "items is empty.") }
       var results: [JSONValue] = []
       var shown = 0
-      var terminate = false
+      var allDirect = true
+      var singleMatchesRequest = false
+      var hasExtendedCreation = false
       let needsSubject = OneOffReminderRequest.missingSubject(turn.text, now: now, calendar: cal)
       let userWindow: (CaptureTimeWindow, Date)?
       if items.count == 1, !FastLane.hasMultipleActions(turn.text),
@@ -1044,6 +1081,7 @@
       }
       for item in items.prefix(8) {
         if needsSubject {
+          allDirect = false
           results.append([
             "error": "missing_title",
             "message": "Only a time was supplied. Ask what to remind the user about.",
@@ -1052,6 +1090,7 @@
         }
         switch capture(item, userWindow: userWindow) {
         case .failure(let error):
+          allDirect = false
           results.append(JSONValue.parse(error.output) ?? .null)
         case .success(let c):
           let kind: ActionPolicy.Kind =
@@ -1066,6 +1105,7 @@
               askedForAction: turn.askedForAction, reportedSpeech: turn.reportedSpeech,
               previewFirst: turn.previewFirst || c.timeWindow != nil))
           if case .refuse(let reason) = tier {
+            allDirect = false
             var refused: [String: JSONValue] = [
               "error": "refused", "reason": .string(reason.rawValue),
             ]
@@ -1076,6 +1116,7 @@
             results.append(.object(refused))
             continue
           }
+          if tier != .direct || !ActionPolicy.autoAddReady(c) { allDirect = false }
           let key = [
             kind.rawValue, Self.fold(c.title), c.hasDay ? "\(c.day.timeIntervalSince1970)" : "",
             "\(c.hour ?? -1):\(c.minute)", "\(c.durationMinutes ?? 0)", c.listName ?? "",
@@ -1089,11 +1130,12 @@
             cards[opened.id] = card
             sink?.show(card)
             shown += 1
-            // Pi's terminate hint is local. Only skip the model's closing sentence when
-            // this proposal completely accounts for a single unambiguous instruction.
-            terminate =
-              items.count == 1 && tier == .direct && sink != nil
-              && matchesRequestedCreation(c)
+            if items.count == 1 && matchesRequestedCreation(c) { singleMatchesRequest = true }
+            if items.count > 1 || c.repeatRule != nil || c.listName != nil
+              || c.durationMinutes != nil
+            {
+              hasExtendedCreation = true
+            }
           }
           results.append([
             "proposal_id": .string(opened.id),
@@ -1105,7 +1147,12 @@
         }
       }
       var outcome = AgentToolOutcome(["results": .array(results)], cards: shown)
-      outcome.terminate = terminate
+      // Skip the redundant closing LLM round-trip when every proposal is a clean direct creation
+      // whose receipt will be written by code (preserving single-item mismatch checks).
+      outcome.terminate =
+        allDirect && shown > 0 && sink != nil
+        && !ChatRouting.isQuestion(turn.text) && !OneOffReminderRequest.isQuestion(turn.text)
+        && (singleMatchesRequest || hasExtendedCreation)
       return outcome
     }
 
@@ -1133,6 +1180,14 @@
     /// item's day (an edit, not a new item); an alarm's ambiguous hour is in the morning. Words with
     /// neither ("推迟一小时") shift the start.
     private func newStart(_ words: String, item: EditItem) -> Date? {
+      // A relative shift on an existing item ("1 hour later", "back 1 hour", "推迟半小时", "提前15分钟")
+      // shifts the item's own start rather than adding to `now`.
+      if let start = item.start,
+        !RegexCache.containsMatch(#"\b(?:in|from\s+now)\b"#, in: words, caseInsensitive: true),
+        let shift = Editing.postponeAmount(in: words)
+      {
+        return start.addingTimeInterval(TimeInterval(shift * 60))
+      }
       guard let w = when(words, alarm: item.type == "alarm") else {
         return Editing.newStart(for: item, text: words, now: now, calendar: cal)
       }
@@ -1165,9 +1220,17 @@
         case .failure(let e): return .failure(e)
         case .success(let o): operation = o
         }
+        let before: String
+        switch operation {
+        case .setList:
+          before = t.listName.isEmpty ? (turn.chinese ? "提醒事项" : "Reminders") : t.listName
+        case .setRepeat: before = t.repeatRule ?? (turn.chinese ? "不重复" : "Once")
+        case .reopen: before = turn.chinese ? "已完成" : "Completed"
+        default: before = label(t.due)
+        }
         return .success(
           AgentChange(
-            target: .task(t), operation: operation, title: t.title, before: label(t.due),
+            target: .task(t), operation: operation, title: t.title, before: before,
             after: after(operation, title: t.title), attendees: 0, isOrganizer: true,
             expectedTask: Ledger.snapshot(of: t), baseStart: t.due, itemID: shortID,
             userAskedToMove: asked))
@@ -1189,8 +1252,18 @@
             .error("not_supported", "Renaming events isn't supported. Open the event to rename it.")
           )
         }
-        if operation == .done {
+        if operation == .done || operation == .reopen {
           return .failure(.error("not_supported", "Events can't be marked done."))
+        }
+        if case .setList = operation {
+          return .failure(.error("not_supported", "Events don't belong to reminder lists."))
+        }
+        if case .setRepeat = operation {
+          return .failure(
+            .error("not_supported", "Changing event recurrence isn't supported here."))
+        }
+        if case .setEnabled = operation {
+          return .failure(.error("not_supported", "Only alarms can be turned on or off."))
         }
         let audience = calendar.audience(externalID: e.externalID)
         let n = audience?.attendees ?? 0
@@ -1237,16 +1310,28 @@
         case .failure(let err): return .failure(err)
         case .success(let o): operation = o
         }
-        if operation == .done {
+        if operation == .done || operation == .reopen {
           return .failure(
             .error(
               "not_supported",
               "Stopping an alarm is not finishing a task; alarms can't be marked done."))
         }
+        if case .setList = operation {
+          return .failure(.error("not_supported", "Alarms don't belong to reminder lists."))
+        }
+        if case .setRepeat = operation {
+          return .failure(.error("not_supported", "Changing alarm repeat isn't supported here."))
+        }
+        let before: String
+        if case .setEnabled = operation {
+          before = alarm.isOn ? (turn.chinese ? "开启" : "On") : (turn.chinese ? "关闭" : "Off")
+        } else {
+          before = String(format: "%02d:%02d", alarm.hour, alarm.minute)
+        }
         return .success(
           AgentChange(
             target: .alarm(alarm), operation: operation, title: alarm.label,
-            before: String(format: "%02d:%02d", alarm.hour, alarm.minute),
+            before: before,
             after: after(operation, title: alarm.label), attendees: 0, isOrganizer: true,
             baseStart: next, itemID: shortID, userAskedToMove: asked))
       case nil:
@@ -1259,6 +1344,10 @@
       case .move(let d): label(d)
       case .rename(let name): name
       case .done: turn.chinese ? "标为完成" : "Mark completed"
+      case .reopen: turn.chinese ? "重新打开" : "Reopen"
+      case .setList(let name): name
+      case .setRepeat(let rule): rule ?? (turn.chinese ? "不重复" : "Once")
+      case .setEnabled(let on): on ? (turn.chinese ? "开启" : "On") : (turn.chinese ? "关闭" : "Off")
       case .delete: turn.chinese ? "删除" : "Delete"
       }
     }
@@ -1280,14 +1369,42 @@
       if let name = a["title"]?.string?.trimmingCharacters(in: .whitespaces), !name.isEmpty {
         return .success(.rename(name))
       }
-      if a["done"]?.bool == true { return .success(.done) }
-      if a["enabled"]?.bool != nil || a["list"]?.string != nil || a["repeat"]?.string != nil
-        || a["done"]?.bool == false
+      if let done = a["done"]?.bool {
+        return .success(done ? .done : .reopen)
+      }
+      if let enabled = a["enabled"]?.bool {
+        guard kind == "alarm" else {
+          return .failure(.error("not_supported", "Only alarms can be turned on or off."))
+        }
+        return .success(.setEnabled(enabled))
+      }
+      if let rawList = a["list"]?.string, !rawList.trimmingCharacters(in: .whitespaces).isEmpty {
+        guard kind == "task" else {
+          return .failure(.error("not_supported", "Only reminders belong to lists."))
+        }
+        guard let resolvedList = listName(rawList) else {
+          return .failure(
+            .error("unknown_list", "There's no list named “\(rawList)”. Call list_lists."))
+        }
+        return .success(.setList(resolvedList))
+      }
+      if let rawRepeat = a["repeat"]?.string,
+        !rawRepeat.trimmingCharacters(in: .whitespaces).isEmpty
       {
-        return .failure(
-          .error(
-            "not_supported",
-            "That change isn't supported from chat yet. Tell the user to open the item."))
+        guard kind == "task" else {
+          return .failure(
+            .error("not_supported", "Changing repeat is only supported for reminders."))
+        }
+        let lower = rawRepeat.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        if ["never", "once", "不重复", "一次"].contains(lower) {
+          return .success(.setRepeat(nil))
+        }
+        let parsed = CaptureParser.parse(rawRepeat, now: now, calendar: cal)
+        guard let rule = parsed.repeatRule else {
+          return .failure(
+            .error("unreadable_repeat", "Couldn't read the repeat rule “\(rawRepeat)”."))
+        }
+        return .success(.setRepeat(rule))
       }
       return .failure(.error("no_change", "No field to change was given."))
     }
@@ -1298,10 +1415,16 @@
       change.previewFirst = turn.previewFirst
       let tier = ActionPolicy.tier(change.request())
       if case .refuse(let reason) = tier {
-        let hint =
-          reason == .meetingsStayFixed
-          ? "Meetings stay where they are unless the user explicitly asks to move this one."
-          : "This change isn't allowed."
+        let hint: String
+        switch reason {
+        case .meetingsStayFixed:
+          hint = "Meetings stay where they are unless the user explicitly asks to move this one."
+        case .bulkDelete:
+          hint =
+            "Bulk deletion isn't supported from chat. Delete items one at a time or in Calendar/Reminders."
+        default:
+          hint = "This change isn't allowed."
+        }
         return AgentToolOutcome([
           "error": "refused", "reason": .string(reason.rawValue), "message": .string(hint),
         ])
@@ -1321,7 +1444,11 @@
       if !tier.allowsAddAll {
         out["needs_confirmation"] = .array(card.consequences.map(JSONValue.string))
       }
-      return AgentToolOutcome(.object(out), cards: 1)
+      var outcome = AgentToolOutcome(.object(out), cards: 1)
+      outcome.terminate =
+        tier == .direct && sink != nil
+        && !ChatRouting.isQuestion(turn.text) && !OneOffReminderRequest.isQuestion(turn.text)
+      return outcome
     }
 
     private func kindName(_ id: String) -> String {
@@ -1350,8 +1477,12 @@
       var preResolved: Resolved?
       var preSnapshot: CalendarMoveSnapshot?
       // A clock time supplied in a follow-up wins even if the tool repeats the old window.
+      // Support any-day evening/afternoon/morning window expressions ("明天晚上", "tomorrow evening", etc.).
       if let words = fields["when_text"]?.string,
-        ["evening", "tonight", "晚上", "改到晚上"].contains(words.lowercased())
+        let parsedEditWhen = Optional(when(words, alarm: kindName(shortID) == "alarm")),
+        parsedEditWhen?.hour == nil,
+        let editTimeWindow = CaptureTimeWindow.detect(in: words)
+          ?? (["evening", "tonight", "晚上", "改到晚上"].contains(words.lowercased()) ? .evening : nil)
       {
         eveningTargetID = nil
         let start: Date?
@@ -1380,28 +1511,28 @@
           duration = 0
         case nil: return .error("unknown_id", "Resolve the target first.")
         }
-        guard let start, let interval = cal.dateInterval(of: .day, for: start),
-          let evening = cal.date(bySettingHour: 18, minute: 0, second: 0, of: start)
+        let targetDay =
+          parsedEditWhen?.namesDay == true ? (parsedEditWhen?.day ?? start) : (start ?? now)
+        guard let targetDay, let interval = cal.dateInterval(of: .day, for: targetDay)
         else { return .error("missing_day", "Ask which day to use.") }
         guard let busy = busyIntervals(in: interval, excluding: shortID) else {
           return .error("not_available", "Calendar is still loading. Try again shortly.")
         }
-        if turn.words == .user, turn.askedForAction, AgentRouting.userAskedToMove(turn.text) {
+        if editTimeWindow == .evening, turn.words == .user, turn.askedForAction,
+          AgentRouting.userAskedToMove(turn.text)
+        {
           eveningTargetID = shortID
         }
-        let gaps = DaySchedule.freeGaps(
-          busy: busy, day: start, now: now, minimum: 1, calendar: cal)
         guard
-          let gap = gaps.first(where: {
-            max($0.start, evening).addingTimeInterval(max(60, duration)) <= $0.end
-          })
+          let slot = editTimeWindow.suggestedTime(
+            day: interval.start, now: now, busy: busy,
+            durationMinutes: max(1, Int(duration / 60)), calendar: cal)
         else {
           return .error(
             "no_evening_gap",
-            "No full-duration evening slot is available on this date. Ask whether to use another day; do not move another item."
+            "No full-duration slot is available in that part of the day. Ask whether to use another day; do not move another item."
           )
         }
-        let slot = max(gap.start, evening)
         let f = Self.eveningSlotFormatter
         if f.timeZone != cal.timeZone { f.timeZone = cal.timeZone }
         if case .object(var object) = fields {
@@ -1424,9 +1555,22 @@
           "not_supported", "Deleting a whole series isn't supported from chat. Open it in Calendar."
         )
       }
+      let priorDeleteInRun = book.entries.contains {
+        $0.run == turn.runID && $0.tool == .proposeDelete
+      }
+      let isBulkDelete = Editing.mentionsEverything(turn.text) || priorDeleteInRun
+      if isBulkDelete {
+        return AgentToolOutcome([
+          "error": "refused", "reason": .string(ActionPolicy.Refusal.bulkDelete.rawValue),
+          "message":
+            "Bulk deletion isn't supported from chat. Delete items one at a time or open Calendar/Reminders.",
+        ])
+      }
       switch change(a["id"]?.string ?? "", operation: { _ in .success(.delete) }) {
       case .failure(let e): return e
-      case .success(let c): return show(c, why: why(a))
+      case .success(var c):
+        c.isBulkDelete = isBulkDelete
+        return show(c, why: why(a))
       }
     }
 
@@ -1533,12 +1677,16 @@
         id: opened.id, body: .tidy(rows), tier: tier, why: why(a), chinese: turn.chinese)
       cards[opened.id] = card
       sink?.show(card)
-      return AgentToolOutcome(
+      var outcome = AgentToolOutcome(
         [
           "proposal_id": .string(opened.id), "status": "shown_to_user",
           "rows": .number(Double(rows.count)), "applied_after_reply": .bool(tier == .direct),
         ],
         cards: 1)
+      outcome.terminate =
+        tier == .direct && sink != nil
+        && !ChatRouting.isQuestion(turn.text) && !OneOffReminderRequest.isQuestion(turn.text)
+      return outcome
     }
 
     // MARK: Card decisions (from the screen)
@@ -1641,6 +1789,10 @@
         case .move(let d): op = .move(d)
         case .rename(let n): op = .rename(n)
         case .done: op = .done
+        case .reopen: op = .reopen
+        case .setList(let l): op = .setList(l)
+        case .setRepeat(let r): op = .setRepeat(r)
+        case .setEnabled: return AgentApplyOutcome(kind: .failed)
         case .delete: op = .delete
         }
         do {
@@ -1705,8 +1857,9 @@
         switch change.operation {
         case .move(let d): edit = .move(d)
         case .rename(let n): edit = .rename(n)
+        case .setEnabled(let on): edit = .setEnabled(on)
         case .delete: edit = .delete
-        case .done: return AgentApplyOutcome(kind: .failed)
+        case .done, .reopen, .setList, .setRepeat: return AgentApplyOutcome(kind: .failed)
         }
         do {
           let proposal = try AttachedAlarmChange(alarm: alarm, edit: edit)

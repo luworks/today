@@ -94,6 +94,16 @@
         o["op"] = "rename"
         o["rename"] = .string(name)
       case .done: o["op"] = "done"
+      case .reopen: o["op"] = "reopen"
+      case .setList(let name):
+        o["op"] = "list"
+        o["list"] = .string(name)
+      case .setRepeat(let rule):
+        o["op"] = "repeat"
+        o["repeat"] = rule.map(JSONValue.string) ?? .null
+      case .setEnabled(let on):
+        o["op"] = "enabled"
+        o["enabled"] = .bool(on)
       case .delete: o["op"] = "delete"
       }
       return .object(o)

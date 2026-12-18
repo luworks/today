@@ -223,6 +223,12 @@
       case .move: return zh ? "改时间 · \(kind)" : "Move \(kind)"
       case .rename: return zh ? "改名 · \(kind)" : "Rename \(kind)"
       case .done: return zh ? "标为完成 · \(kind)" : "Complete \(kind)"
+      case .reopen: return zh ? "重新打开 · \(kind)" : "Reopen \(kind)"
+      case .setList: return zh ? "移至列表 · \(kind)" : "Move \(kind) to list"
+      case .setRepeat: return zh ? "改重复 · \(kind)" : "Repeat · \(kind)"
+      case .setEnabled(let on):
+        return on
+          ? (zh ? "开启 · \(kind)" : "Turn on \(kind)") : (zh ? "关闭 · \(kind)" : "Turn off \(kind)")
       case .delete: return zh ? "删除 · \(kind)" : "Delete \(kind)"
       }
     }
