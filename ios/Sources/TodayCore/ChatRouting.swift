@@ -67,7 +67,7 @@ public enum ChatRouting {
     if has(text, #"^提醒(?:我)?\s+.+\s+alarm[.!?]*$"#) { return true }
     return has(
       text,
-      #"^(?:(?:please|can you|could you|would you)\s+)?(?:(?:set|create|add|make) (?:me )?(?:an? )?(?:alarm|timer)\b|wake me\b)|^(?:(?:请|可以|能不能|能|可不可以)(?:你)?(?:帮我)?|帮我)?(?:(?:设|定|加|创建).{0,12}(?:闹钟|计时器)|[明天早上晚今后午晨点分半零一二三四五六七八九十两0-9:：\s]*(?:叫醒我|叫我起床))"#
+      #"^(?:(?:please|can you|could you|would you)\s+)?(?:(?:set|create|add|make)\s+(?:me\s+)?(?:an?\s+)?(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)\s+)?(?:alarm|timer)\b|wake me\b)|^(?:(?:请|可以|能不能|能|可不可以)(?:你)?(?:帮我)?|帮我)?(?:[明天早上下晚今后午晨点分钟小时半零一二三四五六七八九十两0-9:：\s]*(?:以后|之后|后)?\s*(?:请|帮我)?(?:设(?:置)?|定|加|创建).{0,12}(?:闹钟|计时器)|[明天早上晚今后午晨点分半零一二三四五六七八九十两0-9:：\s]*(?:叫醒我|叫我起床))"#
     )
   }
 
@@ -94,20 +94,22 @@ public enum ChatRouting {
   // Match CaptureParser's weekday vocabulary as complete tokens, including Sunday 日/天.
   private static let chineseWeekday = #"(?:下下|下|这个?|本|每(?:个)?)?(?:周|星期|礼拜)[一二三四五六日天]"#
   private static let chineseTimeToken =
-    #"(?:"# + #"每(?:个)?工作日|每(?:个)?周末|"# + CaptureParser.chineseWeeklyDays + "|" + chineseWeekday
-    + #"|[明天早上下晚今后中午晨点分半零一二三四五六七八九十两0-9:：\s])"#
+    #"(?:"# + #"每天|每日|每(?:个)?工作日|每(?:个)?周末|"# + CaptureParser.chineseWeeklyDays + "|"
+    + chineseWeekday
+    + #"|[明天早上下晚今后中午晨点分半刻个月号日年零一二三四五六七八九十两0-9:：\s])"#
   private static let leadingChineseTimePattern = "^" + chineseTimeToken + #"*(?:的时候)?"#
   private static let chineseReminderObjectPrefix =
     #"^(?:(?:一个|一条|个|条)?提醒[，,：:]\s*)?"# + chineseTimeToken + "*"
   private static let englishRecurrenceLeadPattern =
     "^(?:" + CaptureParser.englishWeeklyDays
-    + #"|every\s+weekday|weekdays|every\s+weekend|weekends)\s+(?:(?:at\s+)?[0-9]{1,2}(?::[0-9]{2})?\s*(?:am|pm)\s*)?[, ]*"#
+    + #"|every\s+day|daily|every\s+weekday|weekdays|every\s+weekend|weekends)\s+(?:(?:at\s+)?[0-9]{1,2}(?::[0-9]{2})?\s*(?:am|pm)\s*)?[, ]*"#
   private static let chineseDirectRequestPattern =
-    #"^(?:(?:请|麻烦|可以|能不能|能|可不可以)(?:你)?(?:帮我)?|帮我)?"#
+    #"^(?:那(?:么)?|顺便|另外|还有|再|然后)?[，,]?\s*(?:(?:请|麻烦|可以|能不能|能|可不可以)(?:你)?(?:帮我)?|帮我)?(?:在)?\s*"#
     + chineseTimeToken
     + #"*(?:的时候)?(?:吧)?[，,]?\s*(?:就)?(?:提醒我|提醒一下|提醒(?=\s+\S)|记得|别忘了|帮我记|新建|添加|(?:增加|新增)\s*(?:一?个|一条)?\s*(?:reminder|提醒事项|提醒|待办事项|待办|任务)|加一个|加个)"#
   private static let chineseTimedClausePattern =
-    #"(?:^|[，,。；;]|然后)\s*"# + chineseTimeToken + #"+(?:的时候)?提醒我"#
+    #"(?:^|[，,。；;]|然后)\s*(?:"# + chineseTimeToken + #"+(?:的时候)?提醒我|提醒我\s*"# + chineseTimeToken
+    + #"+)"#
 
   /// Inspect the leading action, not action words inside the object of an explicit request.
   private static func isChineseReportedActionQuestion(_ text: String) -> Bool {
@@ -221,6 +223,17 @@ public enum ChatRouting {
       if has(text, #"需要什么|需要哪些|怎么|是否|是什么意思|为什么|有几个"#) { return .conversation }
       return .capture
     }
+    // Leading relative days ("3天后提醒我...", "In 3 days remind me...") precede an imperative.
+    if !isQuestion(text),
+      let prefix = RegexCache.firstRange(
+        #"^(?:(?:\d+|[零一二两三四五六七八九十]{1,3})\s*(?:个)?(?:天|日|周|星期|礼拜)\s*(?:以后|之后|后)\s*|(?:in|after)\s+(?:\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:days?|weeks?)[, ]+)"#,
+        in: requestBody(text), caseInsensitive: true),
+      prefix.upperBound < requestBody(text).endIndex
+    {
+      let rest = String(requestBody(text)[prefix.upperBound...]).trimmingCharacters(
+        in: .whitespacesAndNewlines)
+      if intent(rest) == .capture { return .capture }
+    }
     if Dialogue.startsNewItem(text) {
       // Dialogue's unanchored matcher also protects editing follow-ups. At this NEW-message
       // boundary require the request itself, rather than a report/question quoting its words.
@@ -230,7 +243,7 @@ public enum ChatRouting {
       }
       return has(
         requestBody(text),
-        #"^(?:remind me|don't forget|new (?:reminder|task|event)|add (?:a |an )?(?:reminder|task|event|to-?do)|set (?:a |an )?reminder)\b|^when i\b.+\bremind me\b"#
+        #"^(?:remind me|don't forget|new (?:reminder|task|event)|(?:add|create|schedule|book|set)\s+(?:a\s+|an\s+)?(?!(?:question|comment)\b)\S+)\b|^when i\b.+\bremind me\b"#
       )
         ? .capture : .conversation
     }
@@ -278,7 +291,7 @@ public enum ChatRouting {
     if parsed.hasDay || parsed.hour != nil,
       has(
         text,
-        #"\b(?:meeting|appointment|lunch|dinner|dentist|flight|class|interview)\b|会议|开会|面试|上课|聚餐|航班|看牙|体检"#
+        #"\b(?:meeting|appointment|lunch|dinner|dentist|flight|class|interview)\b|会议|开会|评审会|同步会|例会|周会|站会|产品会|项目会|团队会|复盘会|面试|上课|聚餐|航班|看牙|体检"#
       )
     {
       return .capture
@@ -321,7 +334,7 @@ public enum ChatRouting {
     return text
   }
 
-  static func isQuestion(_ text: String) -> Bool {
+  public static func isQuestion(_ text: String) -> Bool {
     has(text, #"[?？]|什么|怎么|吗|多少|几|是不是|^(?:what|how|when|which|why|do |is |am |any)"#)
   }
 

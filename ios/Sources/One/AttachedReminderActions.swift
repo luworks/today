@@ -76,6 +76,29 @@
           withExtendedLifetime(toast) { undoManager.undo() }
           guard Ledger.snapshot(of: task) == expected else { throw Failure.changed }
         }
+      case .reopen:
+        guard expected.isDone else { throw Failure.noChange }
+        var draft = expected
+        draft.isDone = false
+        draft.doneAt = nil
+        return try edit(
+          task, before: expected, after: draft, context: context,
+          reminders: reminders, ledger: ledger, actor: actor, channel: channel)
+      case .setList(let listName):
+        let trimmed = listName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != expected.listName else { throw Failure.noChange }
+        var draft = expected
+        draft.listName = trimmed
+        return try edit(
+          task, before: expected, after: draft, context: context,
+          reminders: reminders, ledger: ledger, actor: actor, channel: channel)
+      case .setRepeat(let rule):
+        guard expected.repeatRule != rule else { throw Failure.noChange }
+        var draft = expected
+        draft.repeatRule = rule
+        return try edit(
+          task, before: expected, after: draft, context: context,
+          reminders: reminders, ledger: ledger, actor: actor, channel: channel)
       case .delete:
         let backup = task.copy()
         let externalID = task.externalID
@@ -120,12 +143,37 @@
       try persist(
         task, from: before, to: after, context: context, reminders: reminders,
         alreadyVerified: true)
+      let action: LedgerAction
+      let beforeText: String
+      let afterText: String
+      if before.due != after.due {
+        action = .redated
+        beforeText = ledger.timeLabel(before.due, none: "No date")
+        afterText = ledger.timeLabel(after.due, none: "No date")
+      } else if before.title != after.title {
+        action = .edited
+        beforeText = before.title
+        afterText = after.title
+      } else if before.listName != after.listName {
+        action = .edited
+        beforeText = before.listName.isEmpty ? "Reminders" : before.listName
+        afterText = after.listName.isEmpty ? "Reminders" : after.listName
+      } else if before.repeatRule != after.repeatRule {
+        action = .edited
+        beforeText = before.repeatRule ?? "Once"
+        afterText = after.repeatRule ?? "Once"
+      } else if before.isDone != after.isDone {
+        action = after.isDone ? .completed : .reopened
+        beforeText = before.isDone ? "Completed" : "Open"
+        afterText = after.isDone ? "Completed" : "Open"
+      } else {
+        action = .edited
+        beforeText = before.title
+        afterText = after.title
+      }
       let entry = ledger.record(
-        before.title == after.title ? .redated : .edited, task: task, title: after.title,
-        before: before.title == after.title
-          ? ledger.timeLabel(before.due, none: "No date") : before.title,
-        after: before.title == after.title
-          ? ledger.timeLabel(after.due, none: "No date") : after.title,
+        action, task: task, title: after.title,
+        before: beforeText, after: afterText,
         beforeDate: before.due, afterDate: after.due, actor: actor, channel: channel,
         approval: actor == .you ? .userMade : .asked, context: context)
       return Receipt {
@@ -169,6 +217,10 @@
       let accepted = try reminders.commitEdit(task, draft: after, expected: before)
       task.title = after.title
       task.due = after.due
+      task.isDone = after.isDone
+      task.doneAt = after.doneAt
+      task.listName = after.listName
+      task.repeatRule = after.repeatRule
       do { try context.save() } catch {
         if accepted != nil {
           reminders.scheduleReconcile(after: .milliseconds(50))
@@ -176,6 +228,10 @@
         }
         task.title = before.title
         task.due = before.due
+        task.isDone = before.isDone
+        task.doneAt = before.doneAt
+        task.listName = before.listName
+        task.repeatRule = before.repeatRule
         throw error
       }
       reminders.didPersistEdit(task, accepted: accepted)

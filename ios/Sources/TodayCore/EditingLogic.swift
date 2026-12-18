@@ -37,7 +37,7 @@ public enum Editing {
       }
   }
 
-  static func mentionsEverything(_ text: String) -> Bool {
+  public static func mentionsEverything(_ text: String) -> Bool {
     has(
       text,
       #"所有|全部|每一?个|\ball\b|\bevery\b|everything|(?:下午|上午|晚上|今天|明天|这周|本周|周.)的(?:事|会|安排|日程|任务|活动|都)|都(?:推|改|挪|取消|删|延)"#
@@ -96,7 +96,7 @@ public enum Editing {
   // MARK: Which item?
 
   /// Words that mean the same thing in both languages. A hit counts as one shared "concept", whatever the language.
-  private static let conceptGroups: [[String]] = [
+  public static let conceptGroups: [[String]] = [
     ["lunch", "午饭", "午餐", "午休"], ["dinner", "晚饭", "晚餐"], ["breakfast", "早饭", "早餐"],
     ["meeting", "会议", "开会"], ["dentist", "牙医", "牙科"], ["doctor", "医生", "门诊", "看病"],
     ["weekly report", "周报"], ["report", "报告"], ["email", "邮件", "mail"], ["milk", "牛奶"],
@@ -109,7 +109,24 @@ public enum Editing {
     ["mom", "妈妈", "mother"], ["dad", "爸爸", "father"],
     ["sales", "销售"], ["quarterly", "季度"], ["rent", "租金"], ["haircut", "理发"], ["train", "火车", "高铁"],
     ["exam", "考试"],
+    ["yoga", "瑜伽"], ["coffee", "咖啡"], ["package", "快递"], ["plumber", "水管工", "修水管"],
+    ["passport", "护照"], ["medicine", "吃药", "药"], ["alarm", "闹钟", "起床"],
+    ["laundry", "洗衣服", "衣服"], ["shopping", "购物"], ["utilities", "水电费"],
+    ["reimbursement", "报销"], ["workout", "锻炼", "运动"],
   ]
+
+  /// Whether two strings share any bilingual planner concept (e.g. "买牛奶" and "Buy milk", "瑜伽课" and "Yoga class").
+  public static func sharesConcept(_ lhs: String, _ rhs: String) -> Bool {
+    let a = lhs.lowercased()
+    let b = rhs.lowercased()
+    guard !a.isEmpty, !b.isEmpty else { return false }
+    for group in conceptGroups {
+      if group.contains(where: { a.contains($0) }) && group.contains(where: { b.contains($0) }) {
+        return true
+      }
+    }
+    return false
+  }
   private static let sortedConceptGroups: [[String]] = conceptGroups.map {
     $0.sorted { $0.count > $1.count }
   }
@@ -232,7 +249,7 @@ public enum Editing {
 
   /// "半小时", "一小时", "两天", "30 minutes", "a day", "half an hour" → minutes. Negative for "提前 / earlier". Nil if no amount.
   /// A day is 1440 minutes. "三天后" (in three days) is not an amount to shift by.
-  static func postponeAmount(in text: String) -> Int? {
+  public static func postponeAmount(in text: String) -> Int? {
     let lower = text.lowercased()
     func first(_ pattern: String) -> [String?]? {
       guard let m = RegexCache.firstMatch(pattern, in: lower) else { return nil }

@@ -101,13 +101,16 @@ public enum ActionPolicy {
     public var reportedSpeech: Bool
     /// Settings > AI Changes is Preview First: a clear request gets a card to tap, not a direct write.
     public var previewFirst: Bool
+    /// Deleting multiple items or acting on an "all / everything" delete request is forbidden (§1.3).
+    public var isBulkDelete: Bool
 
     public init(
       tool: AgentTool, source: Source, words: Words = .user, kind: Kind,
       fields: Set<Field> = [], askedForAction: Bool = false,
       userAskedToMoveEvent: Bool = false, attendees: Int = 0, affectsSeries: Bool = false,
       fromNote: Bool = false, viaMakeTask: Bool = false, fromAlarmStop: Bool = false,
-      changedSincePreview: Bool = false, reportedSpeech: Bool = false, previewFirst: Bool = false
+      changedSincePreview: Bool = false, reportedSpeech: Bool = false, previewFirst: Bool = false,
+      isBulkDelete: Bool = false
     ) {
       self.tool = tool
       self.source = source
@@ -124,6 +127,7 @@ public enum ActionPolicy {
       self.changedSincePreview = changedSincePreview
       self.reportedSpeech = reportedSpeech
       self.previewFirst = previewFirst
+      self.isBulkDelete = isBulkDelete
     }
   }
 
@@ -142,6 +146,7 @@ public enum ActionPolicy {
     case noteIsNotATask
     case changedSincePreview
     case reportedSpeech
+    case bulkDelete
   }
 
   public enum Tier: Equatable, Sendable {
@@ -181,6 +186,8 @@ public enum ActionPolicy {
     guard !r.changedSincePreview else { return .refuse(.changedSincePreview) }
     // Principle 1: what someone else said or plans is not the user's request.
     guard !(r.reportedSpeech && effect == .create) else { return .refuse(.reportedSpeech) }
+    // §1.3: bulk deletion ("delete all events") is never supported from chat.
+    guard !(r.isBulkDelete && effect == .delete) else { return .refuse(.bulkDelete) }
     // Principle 4: stopping an alarm never finishes a task.
     guard !(r.fromAlarmStop && r.fields.contains(.done)) else {
       return .refuse(.stoppingAlarmIsNotCompletion)

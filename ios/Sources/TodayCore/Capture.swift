@@ -286,6 +286,9 @@ public enum CaptureParser {
   private static let rangeENPattern =
     lead
     + #"(?<![:：.\d])\b(\d{1,2})(?:[:：](\d{2}))?\s*(am|pm)?\s*(?:-|–|to|~)\s*(\d{1,2})(?:[:：](\d{2}))?\s*(am|pm)\b"#
+  private static let range24hPattern =
+    lead
+    + #"(?<![:：.\d])\b([01]?\d|2[0-3])[:：]([0-5]\d)\s*(?:-|–|to|~|到|至)\s*([01]?\d|2[0-3])[:：]([0-5]\d)\b(?!\s*(?:am|pm))"#
   private static let bareRangePattern =
     lead
     + #"(?<![:：.\d])\b(\d{1,2})(?:[:：](\d{2}))?\s*(?:to|-|–|until|till)\s*(\d{1,2})(?:[:：](\d{2}))?\b(?!\s*(?:am|pm|%|\d|:|分|个|人|天|号|月|日))"#
@@ -364,6 +367,8 @@ public enum CaptureParser {
       relativeHour = c.hour
       relativeMinute = c.minute ?? 0
       setDay(target)
+    } else if let days = takeRelativeDays(from: &text) {
+      setDay(offset(days))
     }
 
     let isASCII = text.allSatisfy(\.isASCII)
@@ -475,6 +480,15 @@ public enum CaptureParser {
       hour = startH
       minute = Int(m[1] ?? "") ?? 0
       if let h = hour, let e = endH { duration = (e * 60 + endM) - (h * 60 + minute) }
+    } else if let m = peek(range24hPattern, in: text),
+      let sh = Int(m[0] ?? ""), let sm = Int(m[1] ?? ""),
+      let eh = Int(m[2] ?? ""), let em = Int(m[3] ?? ""),
+      (eh * 60 + em) > (sh * 60 + sm),
+      take(range24hPattern, from: &text) != nil
+    {
+      hour = sh
+      minute = sm
+      duration = (eh * 60 + em) - (sh * 60 + sm)
     } else if let g = peek(bareRangePattern, in: text),
       let a = Int(g[0] ?? ""), let b = Int(g[2] ?? ""), (1...12).contains(a), (1...12).contains(b),
       g[1] != nil || g[3] != nil || b != a,
@@ -1133,6 +1147,45 @@ public enum CaptureParser {
     "nine": 9, "ten": 10, "fifteen": 15, "twenty": 20, "thirty": 30, "forty": 40,
     "forty-five": 45,
   ]
+
+  private static let relativeDaysZH =
+    "(" + chineseNumToken + #")\s*(?:个)?(?:天|日)\s*(?:以后|之后|后)"#
+  private static let relativeWeeksZH =
+    "(" + chineseNumToken + #")\s*(?:个)?(?:周|星期|礼拜)\s*(?:以后|之后|后)"#
+  private static let relativeDaysInEN =
+    #"\b(?:in|after)\s+(\d+|"# + relativeWordsEN + #")\s+days?\b"#
+  private static let relativeDaysLaterEN =
+    #"\b(\d+|"# + relativeWordsEN + #")\s+days?\s+(?:later|from\s+now)\b"#
+  private static let relativeWeeksInEN =
+    #"\b(?:in|after)\s+(\d+|"# + relativeWordsEN + #")\s+weeks?\b"#
+  private static let relativeWeeksLaterEN =
+    #"\b(\d+|"# + relativeWordsEN + #")\s+weeks?\s+(?:later|from\s+now)\b"#
+
+  /// Days from today for "3天后", "一周后", "in 3 days", "2 weeks from now". Removes the match.
+  private static func takeRelativeDays(from text: inout String) -> Int? {
+    let isASCII = text.allSatisfy(\.isASCII)
+    if !isASCII, let m = take(relativeDaysZH, from: &text), let n = amount(m[0]),
+      (1...365).contains(n)
+    {
+      return n
+    }
+    if !isASCII, let m = take(relativeWeeksZH, from: &text), let n = amount(m[0]),
+      (1...52).contains(n)
+    {
+      return n * 7
+    }
+    if let m = take(relativeDaysInEN, from: &text) ?? take(relativeDaysLaterEN, from: &text),
+      let n = amount(m[0]), (1...365).contains(n)
+    {
+      return n
+    }
+    if let m = take(relativeWeeksInEN, from: &text) ?? take(relativeWeeksLaterEN, from: &text),
+      let n = amount(m[0]), (1...52).contains(n)
+    {
+      return n * 7
+    }
+    return nil
+  }
 
   /// Minutes from now for "30分钟后", "半小时后", "一个半小时后", "in 2 hours", "in an hour", "in half an hour". Removes the match.
   private static func takeRelativeMinutes(from text: inout String) -> Int? {

@@ -31,9 +31,10 @@ import TodayCore
     ])
     #expect(
       answer("今天下一件事是什么？", day)
-        == "Up next today\n10:00 · Alarm · Tea\n10:00 · Reminder · Invoice")
-    #expect(answer("我今天下一个日程是什么", day) == "Up next today\n15:30 · Event · Review")
-    #expect(answer(" What's   my next EVENT today? ", day) == answer("今天下一个日程是什么？", day))
+        == "今天接下来的安排\n10:00 · 闹钟 · Tea\n10:00 · 提醒 · Invoice")
+    #expect(answer("我今天下一个日程是什么", day) == "今天接下来的安排\n15:30 · 日程 · Review")
+    #expect(
+      answer(" What's   my next EVENT today? ", day) == "Up next today\n15:30 · Event · Review")
     let us = DecisionQuery.answer(
       "What’s my next event?", day: day, now: at(9), calendar: calendar,
       locale: Locale(identifier: "en_US"))
@@ -49,8 +50,10 @@ import TodayCore
     ])
     #expect(
       answer("今天几点有会议？", day)
+        == "今天接下来的会议\n10:00 · 日程 · 会议\n16:00 · 日程 · Team meeting")
+    #expect(
+      answer("When are my meetings today?", day)
         == "Upcoming meetings today\n10:00 · Event · 会议\n16:00 · Event · Team meeting")
-    #expect(answer("When are my meetings today?", day) == answer("今天几点有会", day))
     day.today.append(.init(title: "Planning", start: at(12)))
     #expect(answer("今天几点开会", day) == nil)
   }
@@ -65,7 +68,9 @@ import TodayCore
     #expect(
       answer(prompt, day)
         == "Still due today\n08:00 · Reminder · Rent\n15:00 · Reminder · Buy milk")
-    #expect(answer("今天还有哪些提醒到期？", day) == answer(prompt, day))
+    #expect(
+      answer("今天还有哪些提醒到期？", day)
+        == "今天到期的提醒\n08:00 · 提醒 · Rent\n15:00 · 提醒 · Buy milk")
     day.anytime = 1
     #expect(answer(prompt, day) == nil)
   }
@@ -83,8 +88,9 @@ import TodayCore
         .init(title: "Later", start: at(0, 31, day: 21), kind: .reminder),
       ])
     let expected = "Due in the next hour\n23:45 · Reminder · Call\nTomorrow 00:30 · Reminder · Pay"
+    let expectedZH = "接下来一小时到期\n23:45 · 提醒 · Call\n明天 00:30 · 提醒 · Pay"
     #expect(answer("What’s due in the next hour?", day, now: at(23, 30)) == expected)
-    #expect(answer("接下来一小时有什么到期？", day, now: at(23, 30)) == expected)
+    #expect(answer("接下来一小时有什么到期？", day, now: at(23, 30)) == expectedZH)
   }
 
   @Test func tomorrowSkipsAllDayContinuationsAndRejectsStaleRows() throws {
@@ -95,7 +101,7 @@ import TodayCore
     ])
     let prompt = try #require(ButlerGreeting.question(day, now: at(9), calendar: calendar))
     #expect(answer(prompt, day) == "First tomorrow\n07:20 · Event · Train")
-    #expect(answer("明天第一件事是什么？", day) == answer(prompt, day))
+    #expect(answer("明天第一件事是什么？", day) == "明天最早的安排\n07:20 · 日程 · Train")
     day.tomorrow = [.init(title: "Wrong day", start: at(7, day: 22))]
     #expect(answer(prompt, day) == nil)
     #expect(answer("What's next today?", day) == nil)

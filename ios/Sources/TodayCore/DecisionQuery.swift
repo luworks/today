@@ -44,6 +44,7 @@ public enum DecisionQuery {
     guard snapshot.isComplete, let today = calendar.dateInterval(of: .day, for: now) else {
       return nil
     }
+    let zh = AgentReply.isChinese(text)
     let heading: String
     let rows: [ButlerGreeting.Item]
     switch question {
@@ -55,7 +56,10 @@ public enum DecisionQuery {
       }
       guard let first = ButlerGreeting.firstOf(candidates) else { return nil }
       rows = candidates.filter { $0.start == first.start }
-      heading = tomorrow ? "First tomorrow" : "Up next today"
+      heading =
+        tomorrow
+        ? (zh ? "明天最早的安排" : "First tomorrow")
+        : (zh ? "今天接下来的安排" : "Up next today")
     case .meetings:
       // The feed has no meeting flag and drops finished events. Only report upcoming
       // entries when every timed event is explicitly labeled as a meeting.
@@ -68,18 +72,18 @@ public enum DecisionQuery {
               in: item.title, caseInsensitive: true)
         })
       else { return nil }
-      heading = "Upcoming meetings today"
+      heading = zh ? "今天接下来的会议" : "Upcoming meetings today"
     case .dueToday:
       guard snapshot.anytime == 0 else { return nil }
       rows = snapshot.today.filter {
         $0.kind == .reminder && calendar.isDate($0.start, inSameDayAs: now)
       }
-      heading = "Still due today"
+      heading = zh ? "今天到期的提醒" : "Still due today"
     case .dueSoon:
       let limit = now.addingTimeInterval(3600)
       let items = limit >= today.end ? snapshot.today + snapshot.tomorrow : snapshot.today
       rows = items.filter { $0.kind == .reminder && $0.start > now && $0.start <= limit }
-      heading = "Due in the next hour"
+      heading = zh ? "接下来一小时到期" : "Due in the next hour"
     }
     guard !rows.isEmpty else { return nil }
     var lines = [heading]
@@ -88,11 +92,11 @@ public enum DecisionQuery {
       guard !item.isAllDay, !title.isEmpty else { return nil }
       let kind =
         switch item.kind {
-        case .alarm: "Alarm"
-        case .event: "Event"
-        case .reminder: "Reminder"
+        case .alarm: zh ? "闹钟" : "Alarm"
+        case .event: zh ? "日程" : "Event"
+        case .reminder: zh ? "提醒" : "Reminder"
         }
-      let prefix = question == .dueSoon && item.start >= today.end ? "Tomorrow " : ""
+      let prefix = question == .dueSoon && item.start >= today.end ? (zh ? "明天 " : "Tomorrow ") : ""
       let parts = AlarmPlan.timeParts(
         hour: calendar.component(.hour, from: item.start),
         minute: calendar.component(.minute, from: item.start), locale: locale)

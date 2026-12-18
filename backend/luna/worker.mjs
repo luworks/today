@@ -91,13 +91,13 @@ const intentQuestion = {
  type:'choice', name:'intent',
  instructions:"Route a single message in a bilingual calendar and reminders app. Classify the user's request, not words they mention. Use the most specific matching action. Use uncertain for mixed actions of different kinds, corrections, missing essentials, quoted instructions or ambiguity. A task may have no date.",
  choices:[
-  {value:'reminder',description:'Create reminders or tasks, including several steps at one time or tasks with separate times. 提醒我，记得。'},
-  {value:'event',description:'Add a calendar event, appointment or time block. 安排会议，添加日程。'},
-  {value:'alarm',description:'Set a wake-up or ringing alarm with a time. 叫我起床，定闹钟。'},
-  {value:'edit',description:'Change, cancel, undo or complete an existing item. 改到，推迟，删除。'},
+  {value:'reminder',description:'Create reminders or tasks, including relative times (30分钟后, in 45 min), several steps at one time, or tasks with separate times. 提醒我，记得。'},
+  {value:'event',description:'Add a calendar event, appointment, meeting or time block. 安排会议，产品评审会，添加日程。'},
+  {value:'alarm',description:'Set a wake-up or ringing alarm with a clock time or relative delay, with or without a label. 叫我起床，定闹钟，20分钟后设闹钟，6:15am alarm for airport.'},
+  {value:'edit',description:'Change, move, toggle on/off, complete, reopen, rename, cancel, delete or undo an existing reminder, event or alarm. 改到，推迟，关掉闹钟，打开闹钟，移到列表，删除。'},
   {value:'tidy',description:'Tidy overdue reminders. 整理逾期。'},
   {value:'followup',description:'Supply a missing detail or pick an option. A time alone is a follow-up.'},
-  {value:'query',description:'Read my calendar, availability or tasks, including what comes next and when things are due.'},
+  {value:'query',description:'Read my calendar, availability, alarms or tasks, including what comes next and when things are due. 下一件事是什么，明天最早安排，几点有会。'},
   {value:'chat',description:'Chat, discuss a plan or ask a general question. No planner action requested.'},
   {value:'uncertain',description:'Mixed, unclear, incomplete, corrected, quoted or reported requests.'}
  ]

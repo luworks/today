@@ -29,8 +29,9 @@ public enum DecisionCapture {
       else { return nil }
       if intent == .alarm {
         // A later date would become a reminder that rings instead of a one-off alarm.
+        // Allow default "Alarm"/"起床" or a clean custom label (e.g. "赶高铁", "Airport", "收衣服").
         guard ChatRouting.requestsAlarm(text), item.policyKind == .alarm,
-          item.title == "Alarm" || item.title == "起床",
+          !item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
           start.timeIntervalSince(now) <= 86_400,
           AlarmPlan.nextFire(
             hour: hour, minute: item.minute, weekdays: [], after: now, calendar: calendar) == start
@@ -117,9 +118,14 @@ public enum DecisionCapture {
   }
 
   private static let twelveHourClock = #"\b(?:0?[1-9]|1[0-2])(?::[0-5]\d)?\s*[ap]m\b"#
+  private static let relativeClock =
+    #"(?:\d+|[零一二两三四五六七八九十]{1,3}|半)\s*(?:个)?(?:分钟|小时|钟头)\s*(?:以后|之后|后)"#
+    + #"|\b(?:in|after)\s+(?:\d+|a|an|one|two|three|four|five|six|ten|fifteen|twenty|thirty|forty|forty-five|half\s+an?)\s*(?:minutes?|mins?|hours?|hrs?)\b"#
+    + #"|\b(?:\d+|a|an|one|two|three|four|five|six|ten|fifteen|twenty|thirty|forty|forty-five)\s*(?:minutes?|mins?|hours?|hrs?)\s+(?:later|from\s+now)\b"#
   private static let clock =
-    twelveHourClock + #"|(?:00|1[3-9]|2[0-3])[:：][0-5]\d"#
+    twelveHourClock + #"|(?:[01]?\d|2[0-3])[:：][0-5]\d"#
     + #"|(?:今早|明早|今晚|明晚|早上|上午|下午|晚上|中午|凌晨|到|至)\s*(?:[零一二两三四五六七八九十]{1,3}|\d{1,2})\s*点(?:钟|半|[一三]刻|\s*[零一二两三四五六七八九十\d]{1,3}\s*分?)?"#
+    + "|" + relativeClock
   // Both endpoints inherit the same explicit day part. Leave ambiguous noon,
   // midnight and conflicting 24-hour notation to the agent.
   private static let meetingClock =
@@ -128,13 +134,13 @@ public enum DecisionCapture {
   private static let meetingRequests = [
     #"^(?:今天|明天|后天)\s*(?:上午|早上|下午|晚上)"# + meetingClock + #"\s*(?:到|至)"#
       + meetingClock + #"\s*[，,]?\s*请?(?:帮我)?安排(?:一?[个场])?\s*"#
-      + #"((?:团队|部门|全员|小组|项目|产品|设计|研发)?(?:例行|同步|评审|启动|复盘)?会议)[。！!]?$"#,
-    #"^(?:please\s+)?schedule\s+(?:a\s+)?((?:(?:team|project|planning|design|review)\s+)?meeting)"#
+      + #"((?:团队|部门|全员|小组|项目|产品|设计|研发)?(?:例行|同步|评审|启动|复盘)?会议?)[。！!]?$"#,
+    #"^(?:please\s+)?schedule\s+(?:a\s+)?((?:(?:team|project|planning|design|review)\s+)?(?:meeting|workshop|sync|standup))"#
       + #"\s+(?:today|tomorrow)\s+from\s+"# + twelveHourClock + #"\s+to\s+"#
       + twelveHourClock + #"[.!]?$"#,
   ]
   private static let unresolvedTime =
-    #"\d|[零一二两三四五六七八九十]\s*[年月日号点分时]|今早|明早|今晚|明晚|早上|上午|下午|晚上|中午|凌晨|过会|稍后|左右|大约|下个|明年|明日|时间|时区"#
+    #"\d+\s*[:：]\s*\d+|\d+\s*(?:am|pm|点|分|时|号|日|月|年)|\d+[/.-]\d+|[零一二两三四五六七八九十]\s*[年月日号点分时]|今早|明早|今晚|明晚|早上|上午|下午|晚上|中午|凌晨|过会|稍后|左右|大约|下个|明年|明日|时间|时区"#
     + #"|\b(?:around|about|ish|later|sometime|morning|afternoon|evening|night|next|UTC|GMT|[ECMP][DS]T)\b"#
   private static let ambiguousRequest =
     #"[;；\n“”「」"]|不对|不必|不要|不用|不是|别|说错|如果|否则|或者|还是|其实|每|重复|另[外一]|顺便|倒计时|邀请|(?:他|她|别人)说|\b(?:actually|instead|if|unless|otherwise|don['’]t|do not|not|never|also|or|said|asked|told|repeat|every|timer)\b"#

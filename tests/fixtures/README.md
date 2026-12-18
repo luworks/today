@@ -276,3 +276,10 @@ Use TodayMock with `-uiTesting -uiTestingNow 18:00 -dataset <absolute path to ea
 `TimePreviewTests.swift` keeps synthetic openings, alternative priorities and 25 pairs of estimated lengths inline. Cases check that moving one suggestion preserves earlier deadlines, each reminder is accounted for exactly once and latest starts leave room for the following work.
 
 `ios/Eval/Tests/OneLogicTests/WorkClockTests.swift` uses synthetic timers, task links and a fixed UTC morning for pause, resume, overlapping events, expiry, ringing and relaunch. Return examples include a fractional minute, a call, an earlier deadline, concurrent work and midnight. No real alarms or user records are involved.
+
+### AI Planner Intelligence Hill-Climb Benchmarks (2026-12-17)
+
+| Fixture | Purpose |
+|---|---|
+| [`ai-planner-benchmark-v1.json`](ai-planner-benchmark-v1.json) | 60-case bilingual v1 benchmark covering reminders, events, alarms, multi-item utterances, edits/toggles/deletes, queries, and safety/ambiguity over a fixed synthetic world (`2026-12-17T09:30:00 America/Los_Angeles`). Evaluated via `scripts/ai/planner_eval.py`. |
+| [`ai-planner-benchmark-v2.json`](ai-planner-benchmark-v2.json) | 50-case adversarial & multi-turn v2 benchmark adding 8 multi-turn conversations, colloquial temporal expressions, compound multi-edits, clock-only and cross-language alarm/item lookups, busy-slot evening rescheduling, availability/conflict queries, and bulk-delete/injection safety traps. Evaluated via `scripts/ai/planner_eval.py`. |

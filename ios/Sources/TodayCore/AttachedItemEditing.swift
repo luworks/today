@@ -2,7 +2,9 @@ import Foundation
 
 /// A proposed change, not permission to write. The caller must revalidate the item and show a preview.
 public struct AttachedItemEdit: Equatable {
-  public enum Operation: Equatable { case move(Date), rename(String), delete, done }
+  public enum Operation: Equatable {
+    case move(Date), rename(String), delete, done, reopen, setList(String), setRepeat(String?)
+  }
   public var target: String?
   public var operation: Operation?
   public var reason: String

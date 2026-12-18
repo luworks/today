@@ -11,6 +11,7 @@
     package enum Edit {
       case rename(String)
       case move(Date)
+      case setEnabled(Bool)
       case delete
     }
 
@@ -31,13 +32,20 @@
     }
 
     private let id: PersistentIdentifier
-    private let systemID: UUID
+    private let systemID: UUID?
     private let before: AlarmSnapshot
     private let createdAt: Date
     private let edit: Edit
 
     package init(alarm: OneAlarm, edit: Edit) throws {
-      guard !alarm.isDeleted, alarm.modelContext != nil, let systemID = alarm.alarmKitID else {
+      guard !alarm.isDeleted, alarm.modelContext != nil else {
+        throw Failure.unavailable
+      }
+      if case .setEnabled = edit {
+        // Off alarms may have no AlarmKit ID yet; toggling them on schedules a new ID.
+      } else if case .delete = edit {
+        // Off alarms can be deleted even when unscheduled.
+      } else if alarm.alarmKitID == nil {
         throw Failure.unavailable
       }
       if case .rename(let name) = edit, name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -45,7 +53,7 @@
         throw Failure.unsupported
       }
       self.id = alarm.persistentModelID
-      self.systemID = systemID
+      self.systemID = alarm.alarmKitID
       self.before = alarm.activitySnapshot
       self.createdAt = alarm.createdAt
       self.edit = edit
@@ -87,21 +95,32 @@
       case .delete: throw Failure.unsupported
       case .rename(let name):
         after.label = name.trimmingCharacters(in: .whitespacesAndNewlines)
+      case .setEnabled(let enabled):
+        if !enabled {
+          switch alarms.state(of: alarm) {
+          case .ringing, .snoozing, .paused: throw Failure.active
+          case .scheduled, nil: break
+          }
+        }
+        after.isOn = enabled
       case .move(let date):
         switch alarms.state(of: alarm) {
         case .scheduled: break
         case .ringing, .snoozing, .paused: throw Failure.active
-        case nil: throw Failure.unavailable
+        case nil: if before.isOn { throw Failure.unavailable }
         }
-        guard before.weekdays.isEmpty, before.isOn, date > now else { throw Failure.unsupported }
+        guard before.isOn else { throw Failure.unsupported }
         let calendar = runtime.calendar
         let parts = calendar.dateComponents([.hour, .minute], from: date)
-        guard let hour = parts.hour, let minute = parts.minute,
-          let next = calendar.nextDate(
-            after: now, matching: DateComponents(hour: hour, minute: minute, second: 0),
-            matchingPolicy: .nextTime),
-          calendar.isDate(next, equalTo: date, toGranularity: .minute)
-        else { throw Failure.unsupported }
+        guard let hour = parts.hour, let minute = parts.minute else { throw Failure.unsupported }
+        if before.weekdays.isEmpty {
+          guard date > now,
+            let next = calendar.nextDate(
+              after: now, matching: DateComponents(hour: hour, minute: minute, second: 0),
+              matchingPolicy: .nextTime),
+            calendar.isDate(next, equalTo: date, toGranularity: .minute)
+          else { throw Failure.unsupported }
+        }
         after.hour = hour
         after.minute = minute
       }
@@ -112,8 +131,13 @@
       let payload = AlarmChange(
         before: before, after: alarm.activitySnapshot,
         beforeCreatedAt: createdAt, afterCreatedAt: alarm.createdAt)
+      let action: LedgerAction
+      switch edit {
+      case .setEnabled(let on): action = on ? .switchedOn : .switchedOff
+      default: action = .edited
+      }
       var entry = ledger.record(
-        .edited, item: alarm, kind: "alarm", title: alarmTitle(alarm, runtime: runtime),
+        action, item: alarm, kind: "alarm", title: alarmTitle(alarm, runtime: runtime),
         actor: actor, channel: channel, approval: actor == .you ? .userMade : .asked,
         snapshot: payload, context: context)
       entry.itemRef = Ledger.ref(alarm.persistentModelID)

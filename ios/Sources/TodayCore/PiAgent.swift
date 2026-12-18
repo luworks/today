@@ -108,7 +108,7 @@ public final class PiAgent {
         }
         // Only complete call/output pairs can ever enter replay.
         result.items = items
-        if result.calls.count == 1, terminal {
+        if !calls.isEmpty, terminal {
           result.stop = .finished
           break
         }
