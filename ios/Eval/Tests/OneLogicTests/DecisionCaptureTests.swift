@@ -110,6 +110,43 @@ final class DecisionCaptureTests: XCTestCase {
     XCTAssertEqual(sync.durationMinutes, 60)
   }
 
+  func testMeetingCommandsKeepTheTitleAndBothEndsOfTheRange() throws {
+    for (text, title, start, minutes) in [
+      ("明天下午三点到四点安排团队会议", "团队会议", date(18, 15), 60),
+      ("后天上午九点半到十一点，帮我安排一场项目评审会议。", "项目评审会议", date(19, 9, 30), 90),
+      ("明天下午2点15分至三点四十五分安排会议", "会议", date(18, 14, 15), 90),
+      ("Schedule a team meeting tomorrow from 2pm to 3pm", "team meeting", date(18, 14), 60),
+      ("Please schedule a meeting today from 4pm to 4:30pm.", "meeting", date(17, 16), 30),
+    ] {
+      let items = try XCTUnwrap(resolve(text, .event), text)
+      XCTAssertEqual(items.count, 1, text)
+      let event = try XCTUnwrap(items.first)
+      XCTAssertEqual(event.policyKind, .event)
+      XCTAssertEqual(event.title, title)
+      XCTAssertEqual(event.clockTime(calendar: calendar), start)
+      XCTAssertEqual(event.durationMinutes, minutes)
+      XCTAssertNil(resolve(text, .reminder), text)
+      XCTAssertNil(resolve(text, .alarm), text)
+    }
+  }
+
+  func testMeetingMentionsAndIncompleteCommandsStillNeedTheAgent() {
+    for text in [
+      "明天下午三点到四点团队会议", "明天下午三点到四点安排了团队会议", "明天下午三点到四点安排团队会议好吗？",
+      "同事让我明天下午三点到四点安排团队会议", "明天下午三点到四点不要安排团队会议",
+      "明天下午三点到四点安排团队会议并邀请小王", "明天下午三点到四点在三楼安排团队会议",
+      "明天下午三点到四点安排取消团队会议", "明天下午三点到四点安排团队会议，然后提醒我寄快递",
+      "明天下午三点安排团队会议", "明天下午四点到三点安排团队会议", "下午三点到四点安排团队会议",
+      "明天上午十三点到十四点安排团队会议", "明天下午三点到四点七十分安排团队会议", "明天上午十一点到十二点安排会议",
+      "Schedule a team meeting tomorrow from 2pm to 3pm with Sam",
+      "Schedule a team meeting tomorrow from 2pm to 3pm in room A",
+      "Should I schedule a meeting tomorrow from 2pm to 3pm?",
+      "Schedule a meeting tomorrow from 4pm to 3pm",
+    ] {
+      XCTAssertNil(resolve(text, .event), text)
+    }
+  }
+
   func testTheDecisionCannotOverrideTheWordsOrMintAnotherKind() {
     for intent: AgentDecision.Intent in [
       .alarm, .event, .edit, .tidy, .followup, .query, .chat, .uncertain,
