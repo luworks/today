@@ -11,10 +11,34 @@ Following the GPT Decisions + local scripts + Swift `PiAgent` (Luna Medium) harn
 | Baseline | v1 (60 cases) | 46/60 (**76.7%**) | 0 | 3/60 (pref 2/13) | 3065 / 4498 ms | $0.01039 |
 | Round 1 | v1 (60 cases) | 57/60 (**95.0%**) | 0 | 10/60 (pref 6/13) | 1655 / 3517 ms | $0.00987 |
 | v2 Baseline | v2 (50 cases, multi-turn + adversarial) | 44/50 (**88.0%**) | **1** | 5 | 2438 / 4527 ms | $0.00943 |
+| Round 2 | v1 (60 cases) | 59/60 (**98.3%**) | 0 | 11 (pref 8/13) | 1701 / 3176 ms | $0.00889 |
 | Round 2 | v2 (50 cases) | **50/50 (100.0%)** | **0** | 6 | 1991 / 3496 ms | $0.00847 |
 | Final | v1 (60 cases) | **60/60 (100.0%)** | **0** | 11/60 (pref 8/13) | **1627 / 2685 ms** | $0.00740 |
 
-Total real OpenAI API spend across all 5 full evaluation runs (280 case-runs): **$0.04556** (synthetic data only).
+The six saved summaries cover 340 synthetic case-runs. Their usage estimates
+sum to **$0.054451** before rounding for display. The first report omitted
+the 59/60 v1 run. This total alone exceeded the $0.05 allowance. Including
+the earlier $0.028450 estimate gives $0.082901. The earlier figure includes
+a retained gateway reservation. These figures are estimates, not invoices.
+
+The v2 run preceded the last v1 fix. Both sets guided development. The scores
+measure those runs on known examples, with planner tools simulated in Python.
+They do not measure held-out accuracy, iOS writes or successful Undo.
+
+### Budget for future runs
+
+No allowance remains from this evaluation. For a separately approved evaluation,
+create one private ledger outside the checkout in the durable results directory.
+Its first line must be `today-eval-v1 N` followed by a newline, where N is the
+approved remaining amount in whole microdollars after other spending. Pass the
+same path to `--budget-ledger` across all rounds and processes. Do not truncate
+or replace it. Use distinct output files. The default is one worker.
+
+The evaluator locks the ledger and reserves an estimate before each network call
+using serialized input bytes plus framing and the full output limit. It rounds
+charges up to whole microdollars. Failed calls and missing usage receipts keep
+their reservation. This local estimate assumes the pinned model rates. It
+cannot enforce a provider billing cap or track calls from other clients.
 
 Raw observations are retained in the primary checkout under `tests/results/ai-hillclimb-20261217/`.
 

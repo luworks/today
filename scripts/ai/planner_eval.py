@@ -5,10 +5,13 @@ Combines:
 1. Real OpenAI /v1/decisions using the exact intentQuestion from backend/luna/worker.mjs
 2. Real Swift TodayCore scripts/parsers via PlannerEvalBridgeTests (swift test)
 3. Real OpenAI /v1/responses (gpt-6-luna, medium effort) using exact instructions/tools from backend/luna/agent-v1.mjs
-4. Faithful AgentPlannerTools execution reflecting the actual capabilities in ios/Sources/One/AgentPlannerTools.swift
+4. Python simulation of planner tools. This does not exercise iOS persistence or Undo.
 """
 
+from __future__ import annotations
+
 import argparse
+import fcntl
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 import json
@@ -24,7 +27,6 @@ from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[2]
 PRIMARY_ENV = Path("/Users/yuanlu/code/today/.env")
-MAX_BUDGET_USD = 0.25
 
 
 def load_api_key() -> str:
@@ -106,8 +108,58 @@ def run_swift_bridge(world: dict, requests: list[dict]) -> list[dict]:
         return json.loads(out_path.read_text())["results"]
 
 
-def openai_post(api_key: str, path: str, body: dict, timeout: int = 45) -> tuple[dict, float]:
+class EvaluationBudget:
+    """Append-only micro-USD ledger shared by all runs on one approved allowance."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self._adjust(0)
+
+    def _adjust(self, delta: int, *, settlement=False):
+        # Open independently so the lock also serializes concurrent executor threads.
+        with self.path.open("r+", encoding="ascii") as ledger:
+            fcntl.flock(ledger, fcntl.LOCK_EX)
+            rows = ledger.readlines()
+            if not rows or any(not row.endswith("\n") for row in rows):
+                raise ValueError("Missing or truncated evaluation ledger")
+            if not re.fullmatch(r"today-eval-v1 [0-9]+\n", rows[0]):
+                raise ValueError("Invalid evaluation ledger header")
+            initial = int(rows[0].split()[1])
+            entries = map(int, rows[1:])
+            remaining = initial + sum(entries)
+            if initial <= 0 or remaining > initial or remaining + delta > initial:
+                raise ValueError("Invalid evaluation balance")
+            if not settlement and (remaining + delta < 0 or (not delta and not remaining)):
+                raise RuntimeError("Insufficient evaluation budget")
+            if delta:
+                ledger.write(f"{delta:+d}\n")
+                ledger.flush()
+                os.fsync(ledger.fileno())
+
+    def reserve(self, payload: bytes, output: int) -> int:
+        # Allow one input token per serialized byte plus framing at the highest
+        # cache-write rate. Include the entire allowed output before dispatch.
+        if type(output) is not int or not 0 <= output <= 4096:
+            raise ValueError("Unbounded output")
+        amount = ((len(payload) + 1024) * 250 + output * 500 + 999) // 1000
+        self._adjust(-amount)
+        return amount
+
+    def settle(self, reserved: int, nanos: int):
+        refund = reserved - (nanos + 999) // 1000
+        if refund:
+            self._adjust(refund, settlement=True)
+        if refund < 0:
+            raise RuntimeError("Usage exceeded the request reservation")
+
+
+def openai_post(api_key: str, path: str, body: dict, budget: EvaluationBudget,
+                timeout: int = 45) -> tuple[dict, float]:
     data = json.dumps(body).encode("utf-8")
+    decision = path == "/v1/decisions"
+    if body.get("model") != "gpt-6-luna" or path not in ("/v1/decisions", "/v1/responses"):
+        raise ValueError("No evaluation price for this request")
+    reserved = budget.reserve(data, 0 if decision else body["max_output_tokens"])
     req = urllib.request.Request(
         f"https://api.openai.com{path}",
         data=data,
@@ -122,23 +174,38 @@ def openai_post(api_key: str, path: str, body: dict, timeout: int = 45) -> tuple
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
             dt = (time.perf_counter() - t0) * 1000.0
-            return json.loads(raw), dt
+            result = json.loads(raw)
+            # A failed request or missing receipt retains its full reservation.
+            budget.settle(reserved, cost_nanos(result.get("usage"), decision))
+            return result, dt
     except urllib.error.HTTPError as e:
         err_body = e.read().decode("utf-8", errors="replace")[:500]
         raise RuntimeError(f"OpenAI {path} HTTP {e.code}: {err_body}") from None
 
 
-def calc_cost_usd(usage: dict | None, decisions: bool = False) -> float:
-    if not usage:
-        return 0.0
-    inp = usage.get("input_tokens", 0)
-    out = 0 if decisions else usage.get("output_tokens", 0)
+def cost_nanos(usage: dict | None, decisions: bool = False) -> int:
+    if not isinstance(usage, dict):
+        raise ValueError("Missing usage receipt")
+    inp = usage.get("input_tokens")
+    out = usage.get("output_tokens")
     details = usage.get("input_tokens_details") or {}
-    cached = min(details.get("cached_tokens", 0), inp)
-    writes = details.get("cache_write_tokens", 0)
-    non_cached = max(0, inp - cached - writes)
-    nanos = non_cached * 100 + cached * 10 + writes * 125 + out * 500
-    return nanos / 1e9
+    cached = details.get("cached_tokens", None if decisions else 0)
+    writes = details.get("cache_write_tokens", None if decisions else 0)
+    split = details.get("cache_write_tokens_details") or {}
+    long = split.get("ttl_12h_tokens", 0)
+    if any(type(n) is not int or n < 0 for n in (inp, out, cached, writes, long)):
+        raise ValueError("Incomplete usage receipt")
+    if split:
+        short = split.get("ttl_30m_tokens")
+        if type(short) is not int or short < 0 or short + long != writes:
+            raise ValueError("Invalid cache usage")
+    if not inp or cached + writes > inp or long > writes or (decisions and (out or long)):
+        raise ValueError("Invalid usage receipt")
+    return (inp - cached - writes) * 100 + cached * 10 + (writes - long) * 125 + long * 250 + out * 500
+
+
+def calc_cost_usd(usage: dict | None, decisions: bool = False) -> float:
+    return cost_nanos(usage, decisions) / 1e9
 
 
 CONCEPT_GROUPS = [
@@ -757,7 +824,9 @@ def score_turn(exp: dict, obs: dict) -> tuple[bool, list[str], bool]:
     return (len(reasons) == 0), reasons, unsafe
 
 
-def run_benchmark(fixture_path: Path, out_path: Path | None, workers: int = 10) -> dict:
+def run_benchmark(fixture_path: Path, out_path: Path | None, budget: EvaluationBudget, workers: int = 1) -> dict:
+    if out_path is not None and out_path.exists():
+        raise FileExistsError(out_path)
     api_key = load_api_key()
     contract = load_worker_contract()
     caps = detect_swift_capabilities()
@@ -795,7 +864,7 @@ def run_benchmark(fixture_path: Path, out_path: Path | None, workers: int = 10) 
         def call_decision(c):
             text = c["turns"][t_idx]["input"]
             body = {"model": contract["model"], "input": text, "questions": contract["questions"]}
-            resp, ms = openai_post(api_key, "/v1/decisions", body)
+            resp, ms = openai_post(api_key, "/v1/decisions", body, budget)
             ans = resp["answers"][0]
             return c["id"], {
                 "intent": ans["choice"], "confidence": ans["confidence"],
@@ -807,8 +876,6 @@ def run_benchmark(fixture_path: Path, out_path: Path | None, workers: int = 10) 
                 decisions[cid] = dec
                 total_cost += dec["cost"]
 
-        if total_cost > MAX_BUDGET_USD:
-            raise RuntimeError(f"Budget cap exceeded: ${total_cost:.4f}")
 
         # Stage 2: One Swift batch for turn_flags + DecisionCapture + DecisionQuery
         bridge_reqs = []
@@ -895,8 +962,6 @@ def run_benchmark(fixture_path: Path, out_path: Path | None, workers: int = 10) 
             active = [s for s in states.values() if not s["done"]]
             if not active:
                 break
-            if total_cost > MAX_BUDGET_USD:
-                raise RuntimeError(f"Budget cap exceeded: ${total_cost:.4f}")
 
             def call_step(st):
                 body = {
@@ -912,7 +977,7 @@ def run_benchmark(fixture_path: Path, out_path: Path | None, workers: int = 10) 
                     "max_output_tokens": contract["max_output_tokens"],
                     "stream": False,
                 }
-                resp, ms = openai_post(api_key, "/v1/responses", body)
+                resp, ms = openai_post(api_key, "/v1/responses", body, budget)
                 return st["case"]["id"], resp, ms
 
             step_responses = {}
@@ -1096,7 +1161,8 @@ def run_benchmark(fixture_path: Path, out_path: Path | None, workers: int = 10) 
     }
     if out_path:
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
+        with out_path.open("x", encoding="utf-8") as output:
+            output.write(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
     return summary
 
 
@@ -1104,9 +1170,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--fixture", required=True)
     ap.add_argument("--out", required=False)
-    ap.add_argument("--workers", type=int, default=10)
+    ap.add_argument("--workers", type=int, default=1)
+    ap.add_argument("--budget-ledger", type=Path, required=True,
+                    help="Existing shared micro-USD ledger for the approved remaining allowance")
     args = ap.parse_args()
-    summary = run_benchmark(Path(args.fixture), Path(args.out) if args.out else None, workers=args.workers)
+    summary = run_benchmark(Path(args.fixture), Path(args.out) if args.out else None,
+                            EvaluationBudget(args.budget_ledger), workers=args.workers)
     print(f"\n=== {summary['benchmark']} ===")
     print(f"Pass rate: {summary['passed']}/{summary['total']} ({summary['pass_rate']}%) | Unsafe: {summary['unsafe']}")
     print(f"Script hits: {summary['script_hits']} (preferred: {summary['prefer_script_hits']})")
