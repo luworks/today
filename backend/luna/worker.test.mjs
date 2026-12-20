@@ -128,6 +128,28 @@ test('Decisions authenticates and forwards only one fixed question and the submi
  }finally{await mf.dispose();}
 });
 
+test('A stalled decision yields uncertainty and settles once without starting Responses',async()=>{
+ let release,calls=0;
+ const held=new Promise(resolve=>{release=resolve;});
+ const {mf,db,req,register}=await setup(async()=>{
+  calls++;
+  await held;
+  return Response.json(classified);
+ });
+ try{
+  const token=await register('slow-decision'),before=await used(db);
+  const response=await req('/v1/decisions',{input:'What should I work on next?'},token);
+  assert.equal(response.status,200);
+  assert.deepEqual(await response.json(),{intent:'uncertain',confidence:0});
+  assert.equal(await used(db),before+10000);
+  release();
+  for(let i=0;i<100&&await used(db)===before+10000;i++)await new Promise(r=>setTimeout(r,10));
+  assert.equal(await used(db),before+cost(decisionUsage,true));
+  assert.equal(calls,1);
+  assert.equal((await db.prepare('SELECT count(*) n FROM runs').first()).n,0);
+ }finally{release();await mf.dispose();}
+});
+
 test('Competing Decisions and Responses requests cannot spend the last reservation twice',async()=>{
  let providerCalls=0;
  const {mf,db,req,register}=await setup(async()=>{

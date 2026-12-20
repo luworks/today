@@ -233,6 +233,29 @@
     }
 
     @Test
+    func slowClassificationStillAllowsOneConversationalReply() async throws {
+      for timedOut in [true, false] {
+        let model = ScriptedModelClient([ScriptedModelClient.reply("Let's plan your next steps.")])
+        let client = RoutingFixture(responses: model) { _ in
+          if timedOut { throw ModelClientError.network }
+          return AgentDecision(intent: .uncertain, confidence: 0)
+        }
+        let h = try EvalHarness(
+          world: world, model: AgentModel(client: client, isAvailable: { true }))
+        defer { h.dispose() }
+        try await h.open()
+        h.probe.send("你好，接下来我应该先做些什么呢？")
+        await h.probe.responseTask()?.value
+        #expect(model.requests.count == 1)
+        #expect(
+          h.probe.snapshot()["messages"]?.array?.last?["text"]?.string
+            == "Let's plan your next steps.")
+        #expect(h.store().isEmpty)
+        #expect(h.probe.snapshot()["proposals"] == [])
+      }
+    }
+
+    @Test
     func offlineOrOldWorkersKeepLocalCaptureAndAvoidAnotherRequest() async throws {
       for failure in [
         ModelClientError.network, .quota("rate_limit"), .unavailable,

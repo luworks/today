@@ -256,7 +256,8 @@ async function transcribe(request,env,user,now) {
 const sse = {"content-type":"text/event-stream","cache-control":"no-store","x-content-type-options":"nosniff"};
 export default {async scheduled(controller,env,ctx) {ctx.waitUntil(expireBuckets(env.DB,Math.floor(controller.scheduledTime/1000)));},
 async fetch(request,env,ctx) {
- const now=Math.floor(Date.now()/1000), path=new URL(request.url).pathname,db=env.DB;
+ const received=Date.now();
+ const now=Math.floor(received/1000), path=new URL(request.url).pathname,db=env.DB;
  try {
   if(path==="/health"&&request.method==="GET")return json({ok:true,model:MODEL,
    agent:{tools_versions:Object.keys(AGENT),effort:EFFORT,max_steps:MAX_STEPS,daily_runs:null},
@@ -305,6 +306,26 @@ async fetch(request,env,ctx) {
    await runStep(db,user,parsed.run_id,now);
   }
   const id=await reserve(db,user,now,decision?minute:null);
+  const work=forward({path,env,payload,db,id,decision,body,ctx});
+  if(!decision)return await work;
+  // Leave room for the mobile round trip inside the phone's 1.5 s deadline.
+  // Never race authentication, rate limiting or the spend reservation.
+  // Keep the usage receipt even if the phone disconnects before the timer.
+  ctx.waitUntil(work.then(()=>{}));
+  let timer;
+  try {
+   const slow=new Promise(resolve=>{
+    timer=setTimeout(()=>resolve(null),Math.max(0,600-(Date.now()-received)));
+   });
+   const response=await Promise.race([work,slow]);
+   if(response)return response;
+   // Only the phone can start Responses. A late verdict has no side effects.
+   return json({intent:'uncertain',confidence:0});
+  } finally {clearTimeout(timer);}
+ } catch(error) {return json({error:error.status?error.message:"service_unavailable"},error.status||503);}
+}};
+
+async function forward({path,env,payload,db,id,decision,body,ctx}){
   let upstream;
   try {
    upstream=await fetch("https://api.openai.com"+path,{method:"POST",headers:{"authorization":"Bearer "+env.OPENAI_API_KEY,"content-type":"application/json"},body:payload,redirect:"manual",signal:AbortSignal.timeout(30000)});
@@ -350,5 +371,4 @@ async fetch(request,env,ctx) {
    await db.prepare("UPDATE calls SET status='unknown' WHERE id=?").bind(id).run();
    return json({error:"upstream_unavailable",request_id:id},502);
   }
- } catch(error) {return json({error:error.status?error.message:"service_unavailable"},error.status||503);}
-}};
+}
