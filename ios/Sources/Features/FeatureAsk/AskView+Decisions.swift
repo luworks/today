@@ -31,7 +31,21 @@
               // The previous Worker does not expose Decisions. Preserve its local-first behavior.
               if handleLocalTurn(text, sentAt: sentAt) { return }
               await runAgent(text, anchor: anchor, startedAt: startedAt, allowLocalFallback: true)
-            case .network, .unavailable, .quota:
+            case .network:
+              // Decisions can time out while Responses is reachable. Keep the
+              // existing offline capture path, then try conversation once.
+              if handleLocalTurn(text, sentAt: sentAt, offline: true) { return }
+              if !agentModel.isAvailable()
+                || FastLane.localPreview(
+                  text, items: { editItems() }, now: sentAt, calendar: runtime.calendar) != nil
+              {
+                runLocally(text, typed: text, error: .network)
+                return
+              }
+              await runAgent(
+                text, anchor: anchor, startedAt: startedAt, allowLocalFallback: false,
+                previewOnly: true)
+            case .unavailable, .quota:
               if !handleLocalTurn(text, sentAt: sentAt, offline: true) {
                 runLocally(text, typed: text, error: error as? ModelClientError ?? .network)
               }

@@ -45,6 +45,13 @@ an online turn. Only the latest submitted message belongs here. The body limit i
 the string, requires 1–4,096 units, and rejects other fields, including questions,
 history, tools, model, effort and run id, before accessing the rate and budget counters.
 
+The Worker gives classification 600 ms from request receipt, leaving time for
+the network within the client's 1.5 s deadline. Authentication, validation,
+rate checks and the spending reservation always finish before this fallback.
+A slow verdict returns `{"intent":"uncertain","confidence":0}` so the client
+can continue with Responses. The Worker finishes accounting in the background
+and discards the late verdict. It never starts a second model request itself.
+
 The Worker sends one named `choice` question to the
 [OpenAI Decisions API](https://developers.openai.com/api/docs/guides/decisions).
 It owns the English instructions and labels. The model is `gpt-6-luna`. Reasoning
