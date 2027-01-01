@@ -68,6 +68,7 @@
     /// What the item looked like when the card was prepared (§4.2).
     package var expectedTask: TaskSnapshot?
     package var expectedEvent: ProposalSnapshot?
+    package var expectedAlarm: AlarmSnapshot?
     /// The item's start when the card was prepared; a revision recomputes from here.
     package var baseStart: Date?
     package var itemID: String
@@ -1108,7 +1109,9 @@
             .init(
               tool: .proposeCreate, source: .agent, words: turn.words, kind: kind, fields: fields,
               askedForAction: turn.askedForAction, reportedSpeech: turn.reportedSpeech,
-              previewFirst: turn.previewFirst || c.timeWindow != nil))
+              previewFirst: turn.previewFirst || c.timeWindow != nil,
+              onDeviceModel: turn.onDeviceModel,
+              clearlyAdds: LocalPlanner.clearlyAdds(turn.text)))
           if case .refuse(let reason) = tier {
             allDirect = false
             var refused: [String: JSONValue] = [
@@ -1338,7 +1341,8 @@
             target: .alarm(alarm), operation: operation, title: alarm.label,
             before: before,
             after: after(operation, title: alarm.label), attendees: 0, isOrganizer: true,
-            baseStart: next, itemID: shortID, userAskedToMove: asked))
+            expectedAlarm: alarm.activitySnapshot, baseStart: next, itemID: shortID,
+            userAskedToMove: asked))
       case nil:
         return .failure(.error("unknown_id", "No item with that id. Call find_items first."))
       }
@@ -1756,7 +1760,8 @@
           changed = true
         }
       case .alarm(let a):
-        changed = a.isDeleted || a.modelContext == nil
+        changed =
+          a.isDeleted || a.modelContext == nil || change.expectedAlarm != a.activitySnapshot
       }
       switch ActionPolicy.recheck(
         shown: card.tier, now: change.request(attendees: live, changed: changed))

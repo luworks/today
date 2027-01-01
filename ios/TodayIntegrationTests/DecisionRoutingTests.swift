@@ -311,6 +311,8 @@
       #expect(h.store()[key]?["due"] == "2026-12-18T15:00")
 
       await send("把浇水的那个改到下午五点吧")
+      #expect(h.store()[key]?["due"] == "2026-12-18T15:00")
+      await h.probe.applyChange()
       #expect(h.store()[key]?["due"] == "2026-12-18T17:00")
 
       await send("给花浇水有什么建议？")

@@ -119,6 +119,43 @@ import Testing
     #expect(arguments(done.calls.first).contains("t1"))
   }
 
+  @Test(arguments: [
+    "Delete Gym", "Move Gym to tomorrow at 5pm", "把浇水的那个改到下午五点吧", "把买牛奶加到明天",
+    "Set Gym to 5pm", "Remind me about Gym at 6 instead of 5", "Turn the gym alarm off",
+    "取消看牙医", "买牛奶做完了", "提醒我交房租的那个推迟到5点",
+  ])
+  func aChangeIsNeverTakenForSomethingNew(_ text: String) {
+    #expect(!LocalPlanner.clearlyAdds(text))
+  }
+
+  @Test(arguments: [
+    "明天下午3点提醒我交房租", "每天早上8点吃药", "Remind me to cancel the gym tomorrow",
+    "帮我记一下，明天下午三点要给阳台的花浇水，别忘了", "明天3点开会，提前10分钟提醒我",
+    "Add a dentist appointment Friday at 3pm, remind me 30 minutes before",
+    "Set an alarm for 6:15 tomorrow", "提醒我把花搬进来",
+  ])
+  func somethingNewIsAddedAtOnce(_ text: String) {
+    #expect(LocalPlanner.clearlyAdds(text))
+  }
+
+  @Test(arguments: ["Delete Gym", "取消健身", "Move Gym to 5pm", "提醒我那个事"])
+  func anOrderThatCameToNothingIsNeverReportedAsDone(_ text: String) {
+    let result = run(text, #"{"actions":[]}"#, "Gym is deleted. 已处理。")
+    #expect(result.calls.isEmpty)
+    #expect(result.reply?.contains("deleted") == false)
+    #expect(result.prompts.count == 1)
+  }
+
+  @Test(arguments: [
+    ("I finished the report", "The report is marked as completed."),
+    ("给小王发消息说我晚到", "消息发送了。"), ("Send Leo a message", "Message sent to Leo."),
+  ])
+  func aClaimWithoutACardIsReplaced(_ text: String, _ claim: String) {
+    let result = run(text, claim, claim)
+    #expect(result.calls.isEmpty)
+    #expect(result.reply == AgentReply.nothingChanged(chinese: AgentReply.isChinese(text)))
+  }
+
   @Test func anInventedItemIsDropped() {
     let result = run(
       "明天下午3点提醒我交房租",

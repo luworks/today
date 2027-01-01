@@ -279,6 +279,43 @@
     }
 
     @Test
+    func theOnDeviceModelAddsByItselfOnlyWhenAskedToAdd() async throws {
+      let a = try AgentFixture()
+      defer { a.dispose() }
+      for (index, step) in [("Delete Gym", false), ("Remind me about Gym at 5pm", true)]
+        .enumerated()
+      {
+        a.tools.turn = AgentTurn(
+          text: step.0, chinese: false, runID: "local\(index)", onDeviceModel: true)
+        let shown = await a.call(
+          "propose_create",
+          ["items": [["kind": "reminder", "title": "Gym", "when_text": "today 5pm"]]])
+        let result = try #require(shown["results"]?.array?.first)
+        #expect(result["applied_after_reply"]?.bool == step.1)
+      }
+    }
+
+    @Test
+    func anAlarmCardIsVoidOnceTheAlarmChanged() async throws {
+      let a = try AgentFixture()
+      defer { a.dispose() }
+      let alarm = OneAlarm(hour: 7, minute: 0, label: "[QA] Gym")
+      a.context.insert(alarm)
+      try a.context.save()
+      a.tools.turn = AgentTurn(
+        text: "delete my gym alarm", chinese: false, runID: "r1", onDeviceModel: true)
+      let found = await a.call("find_items", ["query": "Gym", "kinds": ["alarm"]])
+      let id = try #require(found["items"]?.array?.first?["id"]?.string)
+      let out = await a.call("propose_delete", ["id": .string(id), "scope": "this"])
+      let card = try #require(out["proposal_id"]?.string)
+      alarm.label = "[QA] Medication"
+      alarm.hour = 8
+      try a.context.save()
+      #expect(await a.tools.apply(card).kind == .void)
+      #expect(!alarm.isDeleted && alarm.modelContext != nil)
+    }
+
+    @Test
     func aCurrentReminderCardAppliesRecordsAndUndoes() async throws {
       let a = try AgentFixture()
       defer { a.dispose() }

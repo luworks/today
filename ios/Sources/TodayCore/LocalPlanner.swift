@@ -148,6 +148,16 @@ public enum LocalPlanner {
         let built = LocalActions(turn: turn, context: context).items(for: actions)
         if !built.isEmpty { return .items(built) }
       }
+      if !turn.reportsDone, commands(turn.text) {
+        return .items([
+          AgentItem.assistantMessage(
+            turn.declines
+              ? AgentReply.nothingChanged(chinese: turn.chinese)
+              : turn.say(
+                "没有改动任何内容。请说出是哪一项，想怎么处理。",
+                "Nothing was changed. Please name the item and what to do with it."))
+        ])
+      }
     }
     let index = acting ? 1 : 0
     guard generations.count > index else {
@@ -157,11 +167,47 @@ public enum LocalPlanner {
           maxTokens: 512))
     }
     let reply = clean(generations[index])
+    if acting || turn.isOutward, claimsAction(reply) {
+      return .items([
+        AgentItem.assistantMessage(AgentReply.nothingChanged(chinese: turn.chinese))
+      ])
+    }
     return .items([
       AgentItem.assistantMessage(
         reply.isEmpty
           ? turn.say("我没听明白，请换个说法。", "I didn’t follow. Please say it another way.") : reply)
     ])
+  }
+
+  private static let changeCue =
+    "\(LocalActions.deleteCue)|\(LocalActions.doneCue)|\(LocalActions.reopenCue)|\(LocalActions.onCue)|\(LocalActions.offCue)"
+    + #"|改|推迟|延后|延期|提前|挪|移|调|换|重命名|放到|把|\b(?:move|change|reschedule|push|postpone|delay|shift|make|rename|snooze|put|bring|instead|edit|update|turn|switch)\b"#
+  private static let addLead =
+    #"提醒我|叫我|叫醒我|添加|新建|新增|加(?:一?个|一?条)|(?:设|定)(?:一?个|置)|记(?:一?下|得|住)|\b(?:remind|wake) me\b|\b(?:add|create|schedule|book|new)\b|\bset (?:an?|another|up)\b|\bput .+ on (?:my|the) calendar\b"#
+  private static let existingCue =
+    #"改(?:到|成|为|叫|名)|(?:推迟|延后|延期|提前|推|挪|移动?|调整?|换)(?:到|成)|[那这](?:个|条)|\binstead\b|\bset (?!an?\b|another\b|up\b)"#
+
+  public static func clearlyAdds(_ text: String) -> Bool {
+    guard !has(text, existingCue) else { return false }
+    let plain = RegexCache.replacingMatches(
+      LocalActions.leadCue, in: text, with: "", caseInsensitive: true)
+    guard let change = RegexCache.firstRange(changeCue, in: plain, caseInsensitive: true)
+    else { return true }
+    guard let add = RegexCache.firstRange(addLead, in: plain, caseInsensitive: true)
+    else { return false }
+    return add.lowerBound <= change.lowerBound
+  }
+
+  static func commands(_ text: String) -> Bool {
+    has(text, changeCue) || has(text, #"提醒|闹钟|叫醒?我|添加|\b(?:remind|alarm|wake|add|set)\b"#)
+  }
+
+  static func claimsAction(_ text: String) -> Bool {
+    AgentReply.claimsDone(text)
+      || has(
+        text,
+        #"\b(?:deleted|removed|cancell?ed|moved|rescheduled|postponed|added|created|updated|changed|renamed|marked|completed|scheduled|saved|sent|invited|set (?:to|for)|turned (?:on|off))\b|(?:删除?|取消|改|移|挪|推迟|加|设|标记|完成|关闭?|打开|发送?|邀请|安排|创建|保存)(?:好|掉|完|上)?了|已经?.{0,6}(?:删|取消|改|移|推迟|加|设|标|完成|关|开|发|邀请|创建|保存)"#
+      )
   }
 
   public static func replayable(_ items: [JSONValue]) -> [JSONValue] {

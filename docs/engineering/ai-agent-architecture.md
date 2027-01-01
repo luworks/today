@@ -50,7 +50,9 @@ This section describes the current code. The P0–P4 design below records the mi
   `LocalPlannerClient` is a `ModelClient` for the same `PiAgent` loop and
   `AgentPlannerTools`. Code reads the planner first, decides whether the message may act,
   and grounds every proposed title, date and item ID in what the user wrote or the planner
-  holds; anything ungrounded is dropped. New items are added at once with Undo, but
+  holds; anything ungrounded is dropped. New items are added at once with Undo when the
+  message clearly asks for something new (`LocalPlanner.clearlyAdds`), and an order that
+  produced no card is answered by code, never by the model. But
   `ActionPolicy` (`onDeviceModel`) keeps every change to an existing item, including
   completing, deleting and Tidy, on a preview card until the user taps Apply: the small
   model can pick the wrong item. Consequence cards and Undo are unchanged. `scripts/ai/local_planner_eval.py` scores it. Invalid
