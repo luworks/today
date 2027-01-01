@@ -76,9 +76,11 @@ struct VoiceWaveformLogicTests {
     // After .noSpeech, keeps rolling 0.8 s window and retries every 200 ms indefinitely.
     #expect(gate.trimCountAfterNoSpeech(bufferCount: bufferCount) == 0)
     bufferCount += 1_600
-    #expect(!gate.shouldDetect(newSamples: 1_600, bufferCount: bufferCount))
+    let earlyRetry = gate.shouldDetect(newSamples: 1_600, bufferCount: bufferCount)
+    #expect(!earlyRetry)
     bufferCount += 1_600
-    #expect(gate.shouldDetect(newSamples: 1_600, bufferCount: bufferCount))
+    let strideRetry = gate.shouldDetect(newSamples: 1_600, bufferCount: bufferCount)
+    #expect(strideRetry)
     let trim = gate.trimCountAfterNoSpeech(bufferCount: bufferCount)
     #expect(trim == 3_200)
     bufferCount -= trim
