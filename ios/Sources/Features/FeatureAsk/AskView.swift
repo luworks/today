@@ -335,7 +335,7 @@
                   }
                 }
               }
-              if thinking {
+              if thinking || offlineThinking {
                 ProgressView()
                   .controlSize(.small)
                   .accessibilityLabel("Waiting for a response")

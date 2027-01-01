@@ -219,4 +219,70 @@ final class OfflineCaptureTests: XCTestCase {
     XCTAssertEqual(windowCaptures.count, 1)
     XCTAssertNotNil(windowCaptures[0].timeWindow)
   }
+
+  func testRejectsFabricatedDayFlippedPeriodAndMismatchedRepeat() {
+    // 1. No day spoken -> model invents "明天三点" -> rejected
+    XCTAssertTrue(
+      OfflineCaptureParser.resolve(
+        [OfflineCaptureItem(kind: "event", title: "和张三开会", whenText: "明天三点")],
+        sourceText: "七点叫我起床，然后添加和张三开会的日程，三点",
+        now: now, calendar: calendar
+      ).isEmpty)
+
+    // 2. "明天七点" mutated to "后天七点" -> rejected
+    XCTAssertTrue(
+      OfflineCaptureParser.resolve(
+        [OfflineCaptureItem(kind: "alarm", title: "起床", whenText: "后天七点")],
+        sourceText: "明天七点叫我起床", now: now, calendar: calendar
+      ).isEmpty)
+
+    // 3. Flipped AM/PM (7am -> 7pm) -> rejected
+    XCTAssertTrue(
+      OfflineCaptureParser.resolve(
+        [OfflineCaptureItem(kind: "alarm", title: "Wake up", whenText: "7pm tomorrow")],
+        sourceText: "set an alarm for 7am tomorrow", now: now, calendar: calendar
+      ).isEmpty)
+
+    // 4. Mismatched repeat frequency ("every day" -> "every week") -> rejected
+    XCTAssertTrue(
+      OfflineCaptureParser.resolve(
+        [
+          OfflineCaptureItem(
+            kind: "reminder", title: "take pills", whenText: "9am", repeatRule: "every week")
+        ],
+        sourceText: "remind me to take pills every day at 9am",
+        now: now, calendar: calendar
+      ).isEmpty)
+  }
+
+  func testDayInsideTitleOrAfterChineseConnectorDoesNotShiftEarlierItems() {
+    let today = calendar.startOfDay(for: now)
+    let tomorrow = calendar.date(byAdding: .day, value: 1, to: today)!
+
+    // 1. Day word inside title ("Friday report") must not move reminders to Friday
+    let titleDay = OfflineCaptureParser.resolve(
+      [
+        OfflineCaptureItem(
+          kind: "reminder", title: "call Bob about the Friday report", whenText: "3pm"),
+        OfflineCaptureItem(kind: "reminder", title: "email Sam", whenText: "4pm"),
+      ],
+      sourceText:
+        "remind me to call Bob about the Friday report at 3pm and remind me to email Sam at 4pm",
+      now: now, calendar: calendar)
+    XCTAssertEqual(titleDay.count, 2)
+    XCTAssertTrue(calendar.isDate(titleDay[0].day, inSameDayAs: today))
+    XCTAssertTrue(calendar.isDate(titleDay[1].day, inSameDayAs: today))
+
+    // 2. Chinese connector "然后" isolates later clause's "明早"
+    let zhConnector = OfflineCaptureParser.resolve(
+      [
+        OfflineCaptureItem(kind: "reminder", title: "打电话", whenText: "下午五点"),
+        OfflineCaptureItem(kind: "alarm", title: "起床", whenText: "明早七点"),
+      ],
+      sourceText: "下午五点提醒我打电话然后明早七点叫我起床",
+      now: now, calendar: calendar)
+    XCTAssertEqual(zhConnector.count, 2)
+    XCTAssertTrue(calendar.isDate(zhConnector[0].day, inSameDayAs: today))
+    XCTAssertTrue(calendar.isDate(zhConnector[1].day, inSameDayAs: tomorrow))
+  }
 }

@@ -334,11 +334,12 @@
       enum EngineError: Error, Sendable {
         case insufficientMemory
         case unloaded
+        case notForeground
       }
 
       private var container: ModelContainer?
-      private var inFlightLoad: Task<ModelContainer, any Error>?
-      private var activeGeneration: Task<String, any Error>?
+      private var inFlightLoad: (generation: Int, task: Task<ModelContainer, any Error>)?
+      private var activeGeneration: (generation: Int, task: Task<String, any Error>)?
       private var idleUnloadTask: Task<Void, Never>?
       private var loadGeneration = 0
 
@@ -346,9 +347,9 @@
         loadGeneration += 1
         idleUnloadTask?.cancel()
         idleUnloadTask = nil
-        activeGeneration?.cancel()
+        activeGeneration?.task.cancel()
         activeGeneration = nil
-        inFlightLoad?.cancel()
+        inFlightLoad?.task.cancel()
         inFlightLoad = nil
         container = nil
         Memory.clearCache()
@@ -369,10 +370,17 @@
         unload()
       }
 
-      private func loadOrReuseContainer(from directory: URL) async throws -> ModelContainer {
+      private func loadOrReuseContainer(
+        from directory: URL, isAppActive: @Sendable () async -> Bool
+      ) async throws -> ModelContainer {
+        guard await isAppActive() else { throw EngineError.notForeground }
         if let existing = container { return existing }
-        if let existingTask = inFlightLoad {
-          return try await existingTask.value
+        if let existingLoad = inFlightLoad {
+          let loaded = try await existingLoad.task.value
+          guard loadGeneration == existingLoad.generation, await isAppActive() else {
+            throw EngineError.unloaded
+          }
+          return loaded
         }
 
         let available = UInt64(os_proc_available_memory())
@@ -388,30 +396,38 @@
             using: SwiftTransformersTokenizerLoader()
           )
         }
-        inFlightLoad = task
+        inFlightLoad = (gen, task)
         do {
           let loaded = try await task.value
-          inFlightLoad = nil
-          guard loadGeneration == gen else {
+          if inFlightLoad?.generation == gen {
+            inFlightLoad = nil
+          }
+          guard loadGeneration == gen, await isAppActive() else {
             Memory.clearCache()
             throw EngineError.unloaded
           }
           container = loaded
           return loaded
         } catch {
-          if loadGeneration == gen {
+          if inFlightLoad?.generation == gen {
             inFlightLoad = nil
           }
           throw error
         }
       }
 
-      func generateJSON(for text: String, directory: URL) async throws -> String {
+      func generateJSON(
+        for text: String, directory: URL, isAppActive: @Sendable () async -> Bool
+      ) async throws -> String {
         idleUnloadTask?.cancel()
         idleUnloadTask = nil
-        let loaded = try await loadOrReuseContainer(from: directory)
+        let loaded = try await loadOrReuseContainer(from: directory, isAppActive: isAppActive)
         try Task.checkCancellation()
+        guard await isAppActive() else { throw EngineError.notForeground }
 
+        // Serialize GPU inference: cancel any previous in-flight generation first.
+        activeGeneration?.task.cancel()
+        let gen = loadGeneration
         let task = Task<String, any Error> {
           let session = ChatSession(
             loaded,
@@ -421,16 +437,20 @@
           )
           return try await session.respond(to: text)
         }
-        activeGeneration = task
+        activeGeneration = (gen, task)
         defer {
-          activeGeneration = nil
+          if activeGeneration?.generation == gen {
+            activeGeneration = nil
+          }
           scheduleIdleUnload()
         }
-        return try await withTaskCancellationHandler {
+        let output = try await withTaskCancellationHandler {
           try await task.value
         } onCancel: {
           task.cancel()
         }
+        guard loadGeneration == gen else { throw EngineError.unloaded }
+        return output
       }
     }
   #endif
@@ -569,9 +589,12 @@
       #if targetEnvironment(simulator)
         return []
       #else
+        guard UIApplication.shared.applicationState == .active else { return [] }
         guard let dir = await store.readyDirectoryIfDownloaded() else { return [] }
         do {
-          let raw = try await engine.generateJSON(for: text, directory: dir)
+          let raw = try await engine.generateJSON(for: text, directory: dir) {
+            await MainActor.run { UIApplication.shared.applicationState == .active }
+          }
           guard !Task.isCancelled else { return [] }
           let items = OfflineCaptureParser.extractItems(from: raw)
           return OfflineCaptureParser.resolve(items, sourceText: text, now: now, calendar: calendar)
