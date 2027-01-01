@@ -362,7 +362,7 @@
         .frame(width: 44, height: 44)
         .contentShape(Rectangle())
         .gesture(
-          DragGesture(minimumDistance: 0)
+          DragGesture(minimumDistance: 0, coordinateSpace: .global)
             .updating($isTouching) { _, state, _ in
               state = true
             }

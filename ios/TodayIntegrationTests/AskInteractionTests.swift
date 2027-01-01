@@ -17,6 +17,7 @@
     @MainActor
     private final class Dictation: SpeechInputDriving {
       var transcript: (@MainActor (String) -> Void)?
+      var streamTranscript: (@MainActor (String, Bool) -> Void)?
       var status: (@MainActor (VoiceInput.State) -> Void)?
       var partial: (@MainActor (String, String, Bool?) -> Void)?
       var level: (@MainActor (Double, TimeInterval, Bool) -> Void)?
@@ -40,12 +41,13 @@
         onLevel:
           @escaping @MainActor (_ level: Double, _ elapsed: TimeInterval, _ quiet: Bool) ->
           Void,
-        onTranscript: @escaping @MainActor (String) -> Void,
+        onTranscript: @escaping @MainActor (_ text: String, _ allowAutoSend: Bool) -> Void,
         onState: @escaping @MainActor (VoiceInput.State) -> Void
       ) async {
         partial = onPartial
         level = onLevel
-        transcript = onTranscript
+        streamTranscript = onTranscript
+        transcript = { text in onTranscript(text, true) }
         status = onState
         onState(.listening)
       }
@@ -79,7 +81,13 @@
       #expect(voice.liveCommitted == "Pay rent")
       #expect(voice.liveTail == "tomorrow at 3pm")
       voice.finish(andSend: true)
-      driver.transcript?("Pay rent tomorrow at 3pm")
+      driver.streamTranscript?("Pay rent tomorrow at 3pm", false)
+      driver.status?(.idle)
+      #expect(voice.delivery?.sendImmediately == false)
+
+      await voice.start()
+      voice.finish(andSend: true)
+      driver.streamTranscript?("Pay rent tomorrow at 3pm", true)
       driver.status?(.idle)
       #expect(voice.delivery?.sendImmediately == true)
 

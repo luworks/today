@@ -37,9 +37,8 @@ struct VoiceWaveformLogicTests {
   }
 
   @Test
-  func speechGateIgnoresZeroBuffersAndSingleBumpsBeforeHearingSpeech() {
+  func speechGateRequiresContinuousSpeechAndResetsOnSilence() {
     var gate = VoiceSpeechGate()
-    // All-zero first buffer must not drag floorDb to -infinity.
     gate.ingest(decibels: -.infinity, durationMs: 100)
     for _ in 0..<5 {
       gate.ingest(decibels: -52, durationMs: 100)
@@ -47,62 +46,43 @@ struct VoiceWaveformLogicTests {
     #expect(gate.thresholdDb == -40)
     #expect(!gate.heardSpeech)
 
-    // A single 50 ms tap bump is not sustained speech.
+    // Brief bumps separated by silence must never accumulate into heardSpeech.
     gate.ingest(decibels: -24, durationMs: 50)
     #expect(!gate.heardSpeech)
-
     gate.ingest(decibels: -50, durationMs: 3_600)
     #expect(gate.shouldShowQuietNotice(hasTranscript: false))
     #expect(!gate.shouldShowQuietNotice(hasTranscript: true))
-
-    // Sustained speech clears the quiet notice.
     gate.ingest(decibels: -24, durationMs: 120)
+    #expect(!gate.heardSpeech)
+
+    // 150 ms of continuous speech clears the quiet notice.
+    gate.ingest(decibels: -24, durationMs: 40)
     #expect(gate.heardSpeech)
     #expect(!gate.shouldShowQuietNotice(hasTranscript: false))
   }
 
   @Test
-  func languageDetectionGateTrimsLeadingSilenceAndThrottlesRetries() {
+  func languageDetectionGateUsesRollingWindowAndThrottlesRetries() {
     var gate = VoiceLanguageDetectionGate()
-    // 2.5 seconds of leading silence never locks language and requests pre-roll trimming.
-    var trimmed = false
     var bufferCount = 0
-    for _ in 0..<12 {
-      bufferCount += 3_200
-      let decision = gate.ingest(
-        sampleCount: 3_200, heardSpeech: false, bufferCount: bufferCount)
-      #expect(decision.action == .wait)
-      if decision.trimToPreRoll {
-        trimmed = true
-        bufferCount = VoiceLanguageDetectionGate.preRollSamples
-      }
-    }
-    #expect(trimmed)
-    #expect(!gate.speechStarted)
 
-    // Speech begins: waits until 0.8 s (12,800 samples) before first detect.
+    // Accumulates 0.8 s before first detection regardless of energy gate (preserves soft speech).
     for step in 1...4 {
       bufferCount += 3_200
-      let decision = gate.ingest(
-        sampleCount: 3_200, heardSpeech: true, bufferCount: bufferCount)
-      if step < 4 {
-        #expect(decision.action == .wait)
-      } else {
-        #expect(decision.action == .detect)
-      }
+      let detect = gate.shouldDetect(newSamples: 3_200, bufferCount: bufferCount)
+      #expect(detect == (step == 4))
     }
 
-    // Small chunk right after .noSpeech is throttled; next 200 ms stride retries.
-    #expect(
-      gate.ingest(sampleCount: 1_000, heardSpeech: true, bufferCount: bufferCount + 1_000).action
-        == .wait)
-    #expect(
-      gate.ingest(sampleCount: 2_200, heardSpeech: true, bufferCount: bufferCount + 3_200).action
-        == .detect)
-
-    // After 2.0 s of speech without detection, falls back cleanly.
-    #expect(
-      gate.ingest(sampleCount: 20_000, heardSpeech: true, bufferCount: 30_000).action == .fallback)
+    // After .noSpeech, keeps rolling 0.8 s window and retries every 200 ms indefinitely.
+    #expect(gate.trimCountAfterNoSpeech(bufferCount: bufferCount) == 0)
+    bufferCount += 1_600
+    #expect(!gate.shouldDetect(newSamples: 1_600, bufferCount: bufferCount))
+    bufferCount += 1_600
+    #expect(gate.shouldDetect(newSamples: 1_600, bufferCount: bufferCount))
+    let trim = gate.trimCountAfterNoSpeech(bufferCount: bufferCount)
+    #expect(trim == 3_200)
+    bufferCount -= trim
+    #expect(bufferCount == VoiceLanguageDetectionGate.windowSamples)
   }
 
   @Test

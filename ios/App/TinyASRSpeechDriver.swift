@@ -365,6 +365,7 @@
 
     private var lidModel: TinylidHandle?
     private var cachedASR: (packID: String, model: TinyASR.Model)?
+    private var highestSessionID = 0
     private var activeSessionID: Int?
     private var activeStream: StreamPhase?
 
@@ -390,6 +391,8 @@
       fallbackLocales: [String],
       contextPhrases: [String]
     ) {
+      guard sessionID >= highestSessionID else { return }
+      highestSessionID = sessionID
       activeSessionID = sessionID
       activeStream = .detecting(
         paths: paths,
@@ -402,8 +405,7 @@
 
     func ingest(
       sessionID: Int,
-      samples: [Float],
-      heardSpeech: Bool
+      samples: [Float]
     ) throws -> StreamSnapshot? {
       guard activeSessionID == sessionID, !samples.isEmpty, let phase = activeStream else {
         return nil
@@ -412,38 +414,32 @@
       case .detecting(
         let paths, let fallbackLocales, let contextPhrases, var gate, var bufferedPCM):
         bufferedPCM.append(contentsOf: samples)
-        let decision = gate.ingest(
-          sampleCount: samples.count, heardSpeech: heardSpeech, bufferCount: bufferedPCM.count)
-        if decision.trimToPreRoll, bufferedPCM.count > VoiceLanguageDetectionGate.preRollSamples {
-          bufferedPCM.removeFirst(bufferedPCM.count - VoiceLanguageDetectionGate.preRollSamples)
-        }
-
-        let resolvedLanguage: String?
-        switch decision.action {
-        case .wait:
+        guard gate.shouldDetect(newSamples: samples.count, bufferCount: bufferedPCM.count) else {
           activeStream = .detecting(
             paths: paths, fallbackLocales: fallbackLocales,
             contextPhrases: contextPhrases, gate: gate, bufferedPCM: bufferedPCM)
           return nil
-        case .detect:
-          switch try detectLanguage(pcm: bufferedPCM, paths: paths) {
-          case .language(let code):
-            resolvedLanguage = TinyASRModelCatalog.normalizedLanguage(
-              detected: code, fallbackLocales: fallbackLocales)
-          case .noSpeech, .fallback:
-            activeStream = .detecting(
-              paths: paths, fallbackLocales: fallbackLocales,
-              contextPhrases: contextPhrases, gate: gate, bufferedPCM: bufferedPCM)
-            return nil
-          }
+        }
+
+        let resolvedLanguage: String
+        switch try detectLanguage(pcm: bufferedPCM, paths: paths) {
+        case .language(let code):
+          resolvedLanguage = TinyASRModelCatalog.normalizedLanguage(
+            detected: code, fallbackLocales: fallbackLocales)
         case .fallback:
           resolvedLanguage = TinyASRModelCatalog.normalizedLanguage(
             detected: nil, fallbackLocales: fallbackLocales)
+        case .noSpeech:
+          let trim = gate.trimCountAfterNoSpeech(bufferCount: bufferedPCM.count)
+          if trim > 0 { bufferedPCM.removeFirst(trim) }
+          activeStream = .detecting(
+            paths: paths, fallbackLocales: fallbackLocales,
+            contextPhrases: contextPhrases, gate: gate, bufferedPCM: bufferedPCM)
+          return nil
         }
 
-        guard let language = resolvedLanguage else { return nil }
         let recognizer = try makeRecognizer(
-          language: language, paths: paths, contextPhrases: contextPhrases)
+          language: resolvedLanguage, paths: paths, contextPhrases: contextPhrases)
         var committed: [Word] = []
         var partialOpen: [Word] = []
         var partialTail: [Word] = []
@@ -709,10 +705,11 @@
       (@MainActor (_ committed: String, _ tail: String, _ tailJoins: Bool?) -> Void)?
     private var onLevel:
       (@MainActor (_ level: Double, _ elapsed: TimeInterval, _ quiet: Bool) -> Void)?
-    private var onTranscript: (@MainActor (String) -> Void)?
+    private var onTranscript: (@MainActor (_ text: String, _ allowAutoSend: Bool) -> Void)?
     private var onState: (@MainActor (VoiceInput.State) -> Void)?
     private var sessionActive = false
     private var finishing = false
+    private var disrupted = false
     private var generation = 0
     private var lastLiveText = ""
 
@@ -734,8 +731,13 @@
     func prewarm() {
       guard prewarmTask == nil else { return }
       let locales = Locale.preferredLanguages
-      prewarmTask = Task.detached(priority: .utility) { [modelStore, engine] in
-        guard let paths = await modelStore.localPathsIfReady() else { return }
+      prewarmTask = Task.detached(priority: .utility) { [weak self, modelStore, engine] in
+        guard let paths = await modelStore.localPathsIfReady() else {
+          await MainActor.run { [weak self] in
+            self?.prewarmTask = nil
+          }
+          return
+        }
         await engine.prewarm(paths: paths, fallbackLocales: locales)
       }
     }
@@ -748,7 +750,7 @@
         contextPhrases: [],
         onPartial: { _, _, _ in },
         onLevel: { _, _, _ in },
-        onTranscript: onTranscript,
+        onTranscript: { text, _ in onTranscript(text) },
         onState: onState
       )
     }
@@ -761,7 +763,7 @@
       onLevel:
         @escaping @MainActor (_ level: Double, _ elapsed: TimeInterval, _ quiet: Bool) ->
         Void,
-      onTranscript: @escaping @MainActor (String) -> Void,
+      onTranscript: @escaping @MainActor (_ text: String, _ allowAutoSend: Bool) -> Void,
       onState: @escaping @MainActor (VoiceInput.State) -> Void
     ) async {
       stop()
@@ -892,9 +894,7 @@
                   }
                 }
 
-                if let snapshot = try await engine.ingest(
-                  sessionID: token, samples: samples, heardSpeech: gate.heardSpeech)
-                {
+                if let snapshot = try await engine.ingest(sessionID: token, samples: samples) {
                   if !snapshot.committed.isEmpty || !snapshot.tail.isEmpty {
                     hasTranscript = true
                   }
@@ -913,25 +913,27 @@
 
               if Task.isCancelled { return }
               if let tail = resampler?.drain(), !tail.isEmpty {
-                _ = try? await engine.ingest(
-                  sessionID: token, samples: tail, heardSpeech: gate.heardSpeech)
+                _ = try? await engine.ingest(sessionID: token, samples: tail)
               }
               let finalText = try await engine.finishStreaming(
                 sessionID: token, heardSpeech: gate.heardSpeech)
               await MainActor.run { [weak self] in
                 guard let self, self.generation == token else { return }
-                if finalText.isEmpty {
-                  self.end(.serviceError("No speech detected. Try again."))
-                } else {
-                  self.onTranscript?(finalText)
+                if !finalText.isEmpty {
+                  self.onTranscript?(finalText, !self.disrupted)
                   self.end(.idle)
+                } else if !self.lastLiveText.isEmpty {
+                  self.onTranscript?(self.lastLiveText, false)
+                  self.end(.idle)
+                } else {
+                  self.end(.serviceError("No speech detected. Try again."))
                 }
               }
             } catch {
               await MainActor.run { [weak self] in
                 guard let self, self.generation == token else { return }
                 if !self.lastLiveText.isEmpty {
-                  self.onTranscript?(self.lastLiveText)
+                  self.onTranscript?(self.lastLiveText, false)
                   self.end(.idle)
                 } else {
                   self.end(.failed)
@@ -946,24 +948,39 @@
     }
 
     private func installAudioObservers(audio: AVAudioEngine, token: Int) {
-      let notifications: [(Notification.Name, AnyObject?)] = [
-        (AVAudioSession.interruptionNotification, nil),
-        (AVAudioSession.mediaServicesWereResetNotification, nil),
-        (.AVAudioEngineConfigurationChange, audio),
-      ]
-      audioNotifications = notifications.map { name, object in
-        Task { [weak self] in
-          for await _ in NotificationCenter.default.notifications(named: name, object: object) {
-            guard let self, self.generation == token, !Task.isCancelled else { return }
-            self.handleAudioDisruption()
-            return
-          }
+      let interruptionTask = Task { [weak self] in
+        for await _ in NotificationCenter.default.notifications(
+          named: AVAudioSession.interruptionNotification)
+        {
+          guard let self, self.generation == token, !Task.isCancelled else { return }
+          self.handleAudioDisruption()
+          return
         }
       }
+      let resetTask = Task { [weak self] in
+        for await _ in NotificationCenter.default.notifications(
+          named: AVAudioSession.mediaServicesWereResetNotification)
+        {
+          guard let self, self.generation == token, !Task.isCancelled else { return }
+          self.handleAudioDisruption()
+          return
+        }
+      }
+      let configTask = Task { [weak self] in
+        for await _ in NotificationCenter.default.notifications(
+          named: .AVAudioEngineConfigurationChange, object: audio)
+        {
+          guard let self, self.generation == token, !Task.isCancelled else { return }
+          self.handleAudioDisruption()
+          return
+        }
+      }
+      audioNotifications = [interruptionTask, resetTask, configTask]
     }
 
     private func handleAudioDisruption() {
       guard !finishing else { return }
+      disrupted = true
       if !lastLiveText.isEmpty {
         finishImmediate()
       } else {
@@ -1024,6 +1041,7 @@
       let cancellingID = generation
       generation += 1
       finishing = false
+      disrupted = false
       lastLiveText = ""
       maxDurationTask?.cancel()
       maxDurationTask = nil

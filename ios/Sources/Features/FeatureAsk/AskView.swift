@@ -209,7 +209,11 @@
             if isPresented,
               phase == .background || (phase == .inactive && voice.state == .listening)
             {
-              voice.stop()
+              if voice.hasLiveTranscript {
+                voice.finish(andSend: false)
+              } else {
+                voice.stop()
+              }
             }
           }
           .onChange(of: isPresented) { _, presented in
@@ -637,7 +641,7 @@
       }
       let todayStart = runtime.calendar.startOfDay(for: now())
       var eventFetch = FetchDescriptor<OneEvent>(
-        predicate: #Predicate { $0.end >= todayStart },
+        predicate: #Predicate { $0.start >= todayStart },
         sortBy: [SortDescriptor(\.start)]
       )
       eventFetch.fetchLimit = 24

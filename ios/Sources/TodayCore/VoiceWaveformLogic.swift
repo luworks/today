@@ -59,7 +59,9 @@ public struct VoiceSpeechGate: Equatable, Sendable {
   public private(set) var elapsedMs: Double = 0
   public private(set) var floorDb: Double = .infinity
   public private(set) var peakDb: Double = -.infinity
-  public private(set) var speechMs: Double = 0
+  public private(set) var consecutiveSpeechMs: Double = 0
+  public private(set) var heardSpeech = false
+  public private(set) var isCurrentlySpeaking = false
 
   public init() {}
 
@@ -67,14 +69,25 @@ public struct VoiceSpeechGate: Equatable, Sendable {
     let safeDuration = durationMs.isFinite ? max(0, durationMs) : 0
     let inWindow = elapsedMs < Self.noiseFloorWindowMs
     elapsedMs += safeDuration
-    guard decibels.isFinite else { return }
+    guard decibels.isFinite else {
+      consecutiveSpeechMs = 0
+      isCurrentlySpeaking = false
+      return
+    }
 
     if inWindow {
       floorDb = min(floorDb, decibels)
     }
     peakDb = max(peakDb, decibels)
     if decibels >= thresholdDb {
-      speechMs += safeDuration
+      consecutiveSpeechMs += safeDuration
+      isCurrentlySpeaking = true
+      if consecutiveSpeechMs >= Self.minSpeechDurationMs {
+        heardSpeech = true
+      }
+    } else {
+      consecutiveSpeechMs = 0
+      isCurrentlySpeaking = false
     }
   }
 
@@ -85,61 +98,39 @@ public struct VoiceSpeechGate: Equatable, Sendable {
     return min(max(floorDb + Self.speechMarginDb, Self.minThresholdDb), Self.maxThresholdDb)
   }
 
-  public var heardSpeech: Bool {
-    speechMs >= Self.minSpeechDurationMs
-  }
-
   public func shouldShowQuietNotice(hasTranscript: Bool) -> Bool {
     !hasTranscript && !heardSpeech && (elapsedMs / 1_000) >= Self.quietNoticeSeconds
   }
 }
 
-/// Pure decision logic for streaming language detection: trims leading silence to a short pre-roll,
-/// triggers detection once enough speech has accumulated, and throttles `.noSpeech` retries.
+/// Pure cadence logic for tinylid + Silero VAD streaming language detection.
+/// Keeps a rolling 0.8 s window while tinylid reports `.noSpeech` so soft speech is never dropped
+/// and prolonged leading silence never locks the fallback language.
 public struct VoiceLanguageDetectionGate: Equatable, Sendable {
-  public static let preRollSamples = 6_400
-  public static let minSpeechSamples = 12_800
+  public static let windowSamples = 12_800
   public static let retryStrideSamples = 3_200
-  public static let maxSpeechBeforeFallbackSamples = 32_000
 
-  public enum Action: Equatable, Sendable {
-    case wait
-    case detect
-    case fallback
-  }
-
-  public private(set) var speechStarted = false
-  public private(set) var speechSamples = 0
-  public private(set) var lastAttemptSpeechSamples = 0
+  public private(set) var hasAttempted = false
+  public private(set) var samplesSinceAttempt = 0
 
   public init() {}
 
-  public mutating func ingest(
-    sampleCount: Int,
-    heardSpeech: Bool,
-    bufferCount: Int
-  ) -> (trimToPreRoll: Bool, action: Action) {
-    guard sampleCount > 0 else { return (false, .wait) }
-    if heardSpeech {
-      speechStarted = true
+  public mutating func shouldDetect(newSamples: Int, bufferCount: Int) -> Bool {
+    guard newSamples > 0 else { return false }
+    if hasAttempted {
+      samplesSinceAttempt += newSamples
     }
-    if !speechStarted {
-      return (bufferCount > Self.preRollSamples, .wait)
+    guard bufferCount >= Self.windowSamples else { return false }
+    if !hasAttempted || samplesSinceAttempt >= Self.retryStrideSamples {
+      hasAttempted = true
+      samplesSinceAttempt = 0
+      return true
     }
-    speechSamples += sampleCount
-    if speechSamples >= Self.maxSpeechBeforeFallbackSamples {
-      return (false, .fallback)
-    }
-    guard speechSamples >= Self.minSpeechSamples else {
-      return (false, .wait)
-    }
-    if lastAttemptSpeechSamples == 0
-      || speechSamples - lastAttemptSpeechSamples >= Self.retryStrideSamples
-    {
-      lastAttemptSpeechSamples = speechSamples
-      return (false, .detect)
-    }
-    return (false, .wait)
+    return false
+  }
+
+  public func trimCountAfterNoSpeech(bufferCount: Int) -> Int {
+    max(0, bufferCount - Self.windowSamples)
   }
 }
 

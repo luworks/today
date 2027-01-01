@@ -8,7 +8,7 @@
   @MainActor
   package protocol SpeechInputDriving: AnyObject {
     func start(
-      onTranscript: @escaping @MainActor (String) -> Void,
+      onTranscript: @escaping @MainActor (_ text: String, _ allowAutoSend: Bool) -> Void,
       onState: @escaping @MainActor (VoiceInput.State) -> Void) async
     func startStreaming(
       contextPhrases: [String],
@@ -18,7 +18,7 @@
       onLevel:
         @escaping @MainActor (_ level: Double, _ elapsed: TimeInterval, _ quiet: Bool) ->
         Void,
-      onTranscript: @escaping @MainActor (String) -> Void,
+      onTranscript: @escaping @MainActor (_ text: String, _ allowAutoSend: Bool) -> Void,
       onState: @escaping @MainActor (VoiceInput.State) -> Void) async
     func prewarm()
     func finish()
@@ -34,10 +34,10 @@
       onLevel:
         @escaping @MainActor (_ level: Double, _ elapsed: TimeInterval, _ quiet: Bool) ->
         Void,
-      onTranscript: @escaping @MainActor (String) -> Void,
+      onTranscript: @escaping @MainActor (_ text: String, _ allowAutoSend: Bool) -> Void,
       onState: @escaping @MainActor (VoiceInput.State) -> Void
     ) async {
-      await start(onTranscript: onTranscript, onState: onState)
+      await start(onTranscript: { text in onTranscript(text, true) }, onState: onState)
     }
 
     package func prewarm() {}
@@ -182,9 +182,9 @@
           next.append(level)
           self.waveform = next
         },
-        onTranscript: { [weak self] text in
+        onTranscript: { [weak self] text, allowAutoSend in
           guard let self, self.generation == token else { return }
-          let sendNow = self.sendAfterFinish
+          let sendNow = self.sendAfterFinish && allowAutoSend
           self.sendAfterFinish = false
           self.transcript = text
           self.deliveryCounter += 1
