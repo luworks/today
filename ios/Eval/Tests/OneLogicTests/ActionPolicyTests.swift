@@ -36,13 +36,8 @@ final class ActionPolicyTests: XCTestCase {
         let tier = ActionPolicy.tier(
           R(
             tool: tool, source: .agent, kind: kind, fields: [.start], askedForAction: true,
-            userAskedToMoveEvent: true, onDeviceModel: true, clearlyAdds: true))
-        XCTAssertEqual(tier, tool == .proposeCreate ? .direct : .preview, "\(tool) \(kind)")
-        let misread = ActionPolicy.tier(
-          R(
-            tool: tool, source: .agent, kind: kind, fields: [.start], askedForAction: true,
             userAskedToMoveEvent: true, onDeviceModel: true))
-        XCTAssertEqual(misread, .preview, "\(tool) \(kind)")
+        XCTAssertEqual(tier, .preview, "\(tool) \(kind)")
       }
     }
   }

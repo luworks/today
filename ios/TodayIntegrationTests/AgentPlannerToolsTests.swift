@@ -279,20 +279,16 @@
     }
 
     @Test
-    func theOnDeviceModelAddsByItselfOnlyWhenAskedToAdd() async throws {
+    func theOnDeviceModelNeverAddsWithoutATap() async throws {
       let a = try AgentFixture()
       defer { a.dispose() }
-      for (index, step) in [("Delete Gym", false), ("Remind me about Gym at 5pm", true)]
-        .enumerated()
-      {
-        a.tools.turn = AgentTurn(
-          text: step.0, chinese: false, runID: "local\(index)", onDeviceModel: true)
-        let shown = await a.call(
-          "propose_create",
-          ["items": [["kind": "reminder", "title": "Gym", "when_text": "today 5pm"]]])
-        let result = try #require(shown["results"]?.array?.first)
-        #expect(result["applied_after_reply"]?.bool == step.1)
-      }
+      a.tools.turn = AgentTurn(
+        text: "Remind me about Gym at 5pm", chinese: false, runID: "local", onDeviceModel: true)
+      let shown = await a.call(
+        "propose_create",
+        ["items": [["kind": "reminder", "title": "Gym", "when_text": "today 5pm"]]])
+      let result = try #require(shown["results"]?.array?.first)
+      #expect(result["applied_after_reply"]?.bool == false)
     }
 
     @Test

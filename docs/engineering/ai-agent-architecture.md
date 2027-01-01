@@ -50,12 +50,12 @@ This section describes the current code. The P0–P4 design below records the mi
   `LocalPlannerClient` is a `ModelClient` for the same `PiAgent` loop and
   `AgentPlannerTools`. Code reads the planner first, decides whether the message may act,
   and grounds every proposed title, date and item ID in what the user wrote or the planner
-  holds; anything ungrounded is dropped. New items are added at once with Undo when the
-  message clearly asks for something new (`LocalPlanner.clearlyAdds`), and an order that
-  produced no card is answered by code, never by the model. But
-  `ActionPolicy` (`onDeviceModel`) keeps every change to an existing item, including
-  completing, deleting and Tidy, on a preview card until the user taps Apply: the small
-  model can pick the wrong item. Consequence cards and Undo are unchanged. `scripts/ai/local_planner_eval.py` scores it. Invalid
+  holds; anything ungrounded is dropped. An order that
+  produced no card is answered by code, never by the model. `ActionPolicy`
+  (`onDeviceModel`) keeps everything this model proposes, new items included, on a card
+  until the user taps Add or Apply: only messages the rules could not settle reach it, and
+  it can read a change as something new or pick the wrong item. Items the rules are sure of
+  (`FastLane.localPreview`) are still added at once. Consequence cards and Undo are unchanged. `scripts/ai/local_planner_eval.py` scores it. Invalid
   verdicts cannot trigger an offline write. Transcription remains a separate step
   producing an editable draft. Production adoption requires both the new Worker and app.
 

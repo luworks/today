@@ -168,7 +168,9 @@ public enum LocalPlanner {
           maxTokens: 512))
     }
     let reply = clean(generations[index])
-    if acting, claimsAction(reply) {
+    let ordered =
+      !ChatRouting.isQuestion(turn.text) && has(turn.text, "\(changeCue)|\(addLead)|加|设")
+    if acting || ordered, claimsAction(reply) {
       return .items([
         AgentItem.assistantMessage(AgentReply.nothingChanged(chinese: turn.chinese))
       ])
@@ -183,29 +185,14 @@ public enum LocalPlanner {
   private static let changeCue =
     "\(LocalActions.deleteCue)|\(LocalActions.doneCue)|\(LocalActions.reopenCue)|\(LocalActions.onCue)|\(LocalActions.offCue)"
     + #"|[完好掉]了|已经?|\b(?:finished|completed)\b|改|推迟|延后|延期|提前|挪|移|调|换|重命名|放到|把|\b(?:move|change|reschedule|push|postpone|delay|shift|make|rename|snooze|put|bring|instead|edit|update|turn|switch)\b"#
-  private static let addLead =
+  static let addLead =
     #"提醒我|叫我|叫醒我|添加|新建|新增|加(?:一?个|一?条)|(?:设置?|定)一?个|记(?:一?下|得|住)|\b(?:remind|wake) me\b|(?:^|[,.;]\s*|\b(?:please|you|and|then)\s+)(?:add|create|schedule(?! change)|(?:book|set|new|put) (?:an?|another|up|new|reminder|event|alarm))\b"#
-  private static let existingCue =
-    #"改(?:到|成|为|叫|名)|(?:推迟|延后|延期|提前|推|挪|移动?|调整?|换)(?:到|成)|[那这](?:个|条)|\binstead\b|\badd (?:another |an? )?(?:\d+ )?(?:more )?(?:min|hour|day|week)"#
-  private static let refusal =
-    #"不(?!要忘)|别(?!忘)|没|停|撤|\b(?:stop|skip|never|no|not|don['’]?t(?! forget)|undo|forget(?!\s+to)|mute)\b"#
-  private static let joint =
-    #"(?:[,，;；.。、]|\b(?:and|then|also|but)\b|并|再|然后|同时|顺便|还有)\s*(?:also |then |please |并|再|然后|请|帮我|把)*"#
+  static let namedChange =
+    #"(?:提醒我|叫我|叫醒我).{1,20}的(?:那个|那条|这个|这条)?(?:任务|提醒|待办|事项|闹钟|日程|事件|会议|项目|时间).{0,12}(?:删|取消|去掉|关|停|完成|做完|改|推|延|提前|挪|移|换|不)"#
 
   static let closing =
-    #"的(?:那个|那条|这个|这条)?(?:任务|提醒|待办|事项|闹钟|日程|事件|会议|项目).{0,12}(?:删|取消|去掉|关|停|完成|做完|改|推|延|提前|挪|移|换|不)|(?:删(?:除|掉|了|去)?|取消|去掉|关掉|停掉|撤掉|撤销|不要|不用|推迟|延后|完成|做完|改)(?:掉|了|吧|一下)*[。.！!？?\s]*$|\b(?:can|should|is|are|was|has|have) (?:now )?(?:be |been )?(?:deleted|removed|cancell?ed|done|finished|completed|moved|changed)\b"#
-
-  public static func clearlyAdds(_ text: String) -> Bool {
-    let plain = RegexCache.replacingMatches(
-      #"提前.{0,8}(?=提醒|叫)|\b(?:minutes?|mins?|hours?)\s+(?:before|early|ahead|in advance)\b"#,
-      in: text, with: "", caseInsensitive: true)
-    guard !has(plain, existingCue),
-      let add = RegexCache.firstRange(addLead, in: plain, caseInsensitive: true)
-    else { return false }
-    let before = String(plain[..<add.lowerBound])
-    return !has(before, "\(changeCue)|\(refusal)")
-      && !has(String(plain[add.upperBound...]), "\(joint)(?:\(changeCue)|\(refusal))|\(closing)")
-  }
+    namedChange
+    + #"|(?:删(?:除|掉|了|去)?|取消|去掉|关掉|停掉|撤掉|撤销|不要|不用|推迟|延后|完成|做完|改)(?:掉|了|吧|一下)*[。.！!？?\s]*$|\b(?:can|should|is|are|was|has|have) (?:now )?(?:be |been )?(?:deleted|removed|cancell?ed|done|finished|completed|moved|changed)\b"#
 
   static func asksForHelp(_ text: String) -> Bool {
     has(
@@ -218,7 +205,7 @@ public enum LocalPlanner {
     AgentReply.claimsDone(text)
       || has(
         text,
-        #"\b(?:deleted|removed|cancell?ed|moved|rescheduled|postponed|added|created|updated|changed|renamed|marked|completed|scheduled|saved|sent|invited|set (?:to|for)|turned (?:on|off))\b|(?:删除?|取消|改|移|挪|推迟|加|设|标记|完成|关闭?|打开|发送?|邀请|安排|创建|保存)(?:好|掉|完|上)?了|已经?.{0,6}(?:删|取消|改|移|推迟|加|设|标|完成|关|开|发|邀请|创建|保存)"#
+        #"\b(?:deleted|removed|cancell?ed|moved|rescheduled|postponed|added|created|updated|changed|renamed|marked|completed|scheduled|saved|sent|invited|set (?:to|for)|turned (?:on|off))\b|(?:删除?|取消|改|移|挪|推迟|延长|加|设|标记|完成|关闭?|打开|发送?|邀请|安排|创建|保存)(?:好|掉|完|上)?了|已经?.{0,6}(?:删|取消|改|移|推迟|延长|加|设|标|完成|关|开|发|邀请|创建|保存)"#
       )
   }
 
@@ -384,7 +371,7 @@ struct LocalTurn {
     guard !FastLane.isReportedSpeech(text), !ChatRouting.hasMaterialCorrection(text),
       !OneOffReminderRequest.isQuestion(text), !ChatRouting.isQuestion(text)
     else { return false }
-    return declines || has(#"提醒我|叫我|叫醒我|\b(?:remind|wake) me\b"#)
+    return declines || has(LocalPlanner.addLead)
       || Editing.hasEditCue(text)
         && (attachedID != nil || !cards.isEmpty || Editing.usesPronoun(text))
   }

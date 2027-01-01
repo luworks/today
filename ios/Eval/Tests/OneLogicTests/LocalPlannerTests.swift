@@ -120,19 +120,25 @@ import Testing
   }
 
   @Test(arguments: [
-    "Delete Gym", "Move Gym to tomorrow at 5pm", "把浇水的那个改到下午五点吧", "把买牛奶加到明天",
-    "Set Gym to 5pm", "Remind me about Gym at 6 instead of 5", "Turn the gym alarm off",
-    "取消看牙医", "买牛奶做完了", "报告写完了", "I bought milk", "Cancel my 3pm meeting tomorrow",
-    "删掉明天3点的会", "Delete the 7am alarm", "关掉7点的闹钟",
-    "Bump Gym to tomorrow at 5pm", "明天3点的会不开了", "7点的闹钟不用了", "停掉7点的闹钟", "撤销明天3点的会",
-    "Skip yoga tomorrow", "Call off the 3pm meeting tomorrow", "Book club is cancelled tomorrow",
-    "Add milk and delete eggs", "Add 30 minutes to Gym", "明天不用叫我起床", "Mark Gym as incomplete",
-    "提醒我交房租的那个推迟到5点", "提醒我吃药的任务删掉", "提醒我吃药的闹钟关掉",
-    "提醒我吃药删掉吧", "叫我起床的闹钟不要了", "提醒我交房租的提醒往后推一天",
-    "Remind me to call mom can be deleted",
+    "提醒我吃药的任务删掉", "提醒我吃药的闹钟关掉", "7点叫我起床的闹钟取消", "每天7点叫我起床的闹钟关掉",
+    "早上7点叫我起床的闹钟不用了", "7点叫我起床的闹钟不用响了", "明天3点提醒我交房租的提醒删掉", "提醒我吃药的时间推迟半小时",
   ])
-  func aChangeIsNeverTakenForSomethingNew(_ text: String) {
-    #expect(!LocalPlanner.clearlyAdds(text))
+  func rulesNeverAddAnItemTheUserAsksToChange(_ text: String) {
+    #expect(FastLane.localPreview(text, items: [], now: now, calendar: calendar) == nil)
+  }
+
+  @Test(arguments: [
+    "明天下午3点提醒我交房租", "每天早上8点提醒我吃药", "Remind me to cancel the gym tomorrow at 9am", "明天3点提醒我把报告完成",
+  ])
+  func rulesStillAddAPlainRequest(_ text: String) {
+    #expect(FastLane.localPreview(text, items: [], now: now, calendar: calendar) != nil)
+  }
+
+  @Test func aReminderWhoseTimeMovesIsNotANewOne() {
+    let result = run(
+      "提醒我吃药的时间推迟半小时", agenda: [reminder("t1", "吃药", "Wed 2026-12-16 18:00")],
+      #"{"actions":[{"do":"edit","id":"t1","when":"推迟半小时"}]}"#)
+    #expect(result.calls.allSatisfy { $0["name"]?.string != "propose_create" })
   }
 
   @Test(arguments: ["提醒我吃药的任务删掉", "提醒我吃药删掉"])
@@ -144,16 +150,6 @@ import Testing
   }
 
   @Test(arguments: [
-    "明天下午3点提醒我交房租", "每天早上8点提醒我吃药", "提醒我取消健身房会员", "Remind me to cancel the gym tomorrow",
-    "帮我记一下，明天下午三点要给阳台的花浇水，别忘了", "明天3点开会，提前10分钟提醒我",
-    "Add a dentist appointment Friday at 3pm, remind me 30 minutes before",
-    "Set an alarm for 6:15 tomorrow", "提醒我把花搬进来",
-  ])
-  func somethingNewIsAddedAtOnce(_ text: String) {
-    #expect(LocalPlanner.clearlyAdds(text))
-  }
-
-  @Test(arguments: [
     "Delete Gym", "取消健身", "Move Gym to 5pm", "提醒我那个事", "Bump Gym to 5pm", "I bought eggs",
   ])
   func anOrderThatCameToNothingIsNeverReportedAsDone(_ text: String) {
@@ -161,6 +157,17 @@ import Testing
     #expect(result.calls.isEmpty)
     #expect(result.reply?.contains("deleted") == false)
     #expect(result.prompts.count == 1)
+  }
+
+  @Test(arguments: [
+    ("给健身加一个闹钟", "已为健身添加闹钟。"), ("给明天3点的会加一个提醒", "好的，已经给明天3点的会加了一个提醒。"),
+    ("给明天3点的会加一个小时", "会议已延长一小时。"),
+  ])
+  func anAddThatCameToNothingIsNeverReportedAsDone(_ text: String, claim: String) {
+    let result = run(text, #"{"actions":[]}"#, claim)
+    #expect(result.calls.isEmpty)
+    #expect(result.reply != nil && result.reply != claim)
+    #expect(run(text, claim, claim).reply != claim)
   }
 
   @Test(arguments: ["给小王发消息说我晚到", "Send Leo a message"])

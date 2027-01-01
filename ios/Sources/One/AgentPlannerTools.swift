@@ -1110,8 +1110,7 @@
               tool: .proposeCreate, source: .agent, words: turn.words, kind: kind, fields: fields,
               askedForAction: turn.askedForAction, reportedSpeech: turn.reportedSpeech,
               previewFirst: turn.previewFirst || c.timeWindow != nil,
-              onDeviceModel: turn.onDeviceModel,
-              clearlyAdds: LocalPlanner.clearlyAdds(turn.text)))
+              onDeviceModel: turn.onDeviceModel))
           if case .refuse(let reason) = tier {
             allDirect = false
             var refused: [String: JSONValue] = [

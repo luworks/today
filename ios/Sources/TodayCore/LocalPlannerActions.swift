@@ -324,7 +324,9 @@ struct LocalActions {
     guard let range = Range(match.range, in: rest) else { return false }
     let before = String(rest[..<range.lowerBound])
     let after = String(rest[range.upperBound...])
-    guard after.contains("把") || !LocalPlanner.has(after, LocalPlanner.closing) else {
+    guard !LocalPlanner.has(rest, LocalPlanner.namedChange),
+      after.contains("把") || !LocalPlanner.has(after, LocalPlanner.closing)
+    else {
       return false
     }
     return Self.hasLead(segment)
