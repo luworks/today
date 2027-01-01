@@ -123,6 +123,10 @@ import Testing
     "提醒我吃药的任务删掉", "提醒我吃药的闹钟关掉", "7点叫我起床的闹钟取消", "每天7点叫我起床的闹钟关掉",
     "早上7点叫我起床的闹钟不用了", "7点叫我起床的闹钟不用响了", "明天3点提醒我交房租的提醒删掉", "提醒我吃药的时间推迟半小时",
     "提醒我吃药的任务标记为完成", "提醒我吃药的提醒关掉",
+    "提醒我吃药的任务重新打开", "7点叫我起床的闹钟重新打开", "提醒我吃药的提醒恢复", "提醒我吃药的闹钟打开", "提醒我吃药的那个删掉",
+    "把提醒我吃药的任务删掉", "把7点叫我起床的闹钟重新打开", "重新打开提醒我吃药的任务", "删掉提醒我吃药的任务", "恢复提醒我吃药的提醒",
+    "关掉7点叫我起床的闹钟", "取消每天7点叫我起床的闹钟", "提醒我吃药的任务改名为吃维生素", "提醒我吃药的闹钟先暂停", "提醒我吃药的任务挪到明天下午3点",
+    "提醒我吃药的任务已经做了", "提醒我吃药的任务还没做完", "7点叫醒我的闹钟关掉",
   ])
   func rulesNeverAddAnItemTheUserAsksToChange(_ text: String) {
     #expect(FastLane.localPreview(text, items: [], now: now, calendar: calendar) == nil)
@@ -141,6 +145,7 @@ import Testing
 
   @Test(arguments: [
     "明天下午3点提醒我交房租", "每天早上8点提醒我吃药", "Remind me to cancel the gym tomorrow at 9am", "明天3点提醒我把报告完成",
+    "明天3点提醒我准备项目的会议", "明天3点提醒我打开空调", "明天早上7点叫我起床", "明天3点提醒我买给妈妈的药", "明天3点提醒我把老板的任务做完",
   ])
   func rulesStillAddAPlainRequest(_ text: String) {
     #expect(FastLane.localPreview(text, items: [], now: now, calendar: calendar) != nil)
@@ -173,13 +178,22 @@ import Testing
 
   @Test(arguments: [
     ("给健身加一个闹钟", "已为健身添加闹钟。"), ("给明天3点的会加一个提醒", "好的，已经给明天3点的会加了一个提醒。"),
-    ("给明天3点的会加一个小时", "会议已延长一小时。"),
+    ("给明天3点的会加一个小时", "会议已延长一小时。"), ("能给健身加一个闹钟吗", "好的，已为健身添加闹钟。"),
+    ("帮我给健身加个闹钟好吗", "好的，已为健身添加闹钟。"), ("可以把健身删掉吗", "好的，健身已删除。"),
+    ("Can you delete Gym?", "Sure, I deleted Gym."),
   ])
   func anAddThatCameToNothingIsNeverReportedAsDone(_ text: String, claim: String) {
     let result = run(text, #"{"actions":[]}"#, claim)
     #expect(result.calls.isEmpty)
     #expect(result.reply != nil && result.reply != claim)
     #expect(run(text, claim, claim).reply != claim)
+  }
+
+  @Test(arguments: [
+    ("我今天加了什么？", "你已经加了牛奶。"), ("What did I add today?", "You added milk."),
+  ])
+  func aQuestionAboutPastChangesKeepsItsAnswer(_ text: String, answer: String) {
+    #expect(run(text, answer, answer).reply == answer)
   }
 
   @Test(arguments: ["给小王发消息说我晚到", "Send Leo a message"])

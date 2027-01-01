@@ -169,7 +169,8 @@ public enum LocalPlanner {
     }
     let reply = clean(generations[index])
     let ordered =
-      !ChatRouting.isQuestion(turn.text) && has(turn.text, "\(changeCue)|\(addLead)|加|设")
+      !(ChatRouting.isQuestion(turn.text) && has(turn.text, asksForFacts))
+      && has(turn.text, "\(changeCue)|\(addLead)|加|设")
     if acting || ordered, claimsAction(reply) {
       return .items([
         AgentItem.assistantMessage(AgentReply.nothingChanged(chinese: turn.chinese))
@@ -182,13 +183,16 @@ public enum LocalPlanner {
     ])
   }
 
+  private static let asksForFacts =
+    #"什么|啥|哪|谁|几|多少|怎么|为什么|有没有|是不是|是否|了吗|了没|过吗|\b(?:what|which|when|where|who|why|how|did|have i|has|is|are|was|were)\b"#
   private static let changeCue =
     "\(LocalActions.deleteCue)|\(LocalActions.doneCue)|\(LocalActions.reopenCue)|\(LocalActions.onCue)|\(LocalActions.offCue)"
     + #"|[完好掉]了|已经?|\b(?:finished|completed)\b|改|推迟|延后|延期|提前|挪|移|调|换|重命名|放到|把|\b(?:move|change|reschedule|push|postpone|delay|shift|make|rename|snooze|put|bring|instead|edit|update|turn|switch)\b"#
   static let addLead =
     #"提醒我|叫我|叫醒我|添加|新建|新增|加(?:一?个|一?条)|(?:设置?|定)一?个|记(?:一?下|得|住)|\b(?:remind|wake) me\b|(?:^|[,.;]\s*|\b(?:please|you|and|then)\s+)(?:add|create|schedule(?! change)|(?:book|set|new|put) (?:an?|another|up|new|reminder|event|alarm))\b"#
   static let namedChange =
-    #"(?:提醒我|叫我|叫醒我).{1,20}的(?:那个|那条|这个|这条)?(?:任务|提醒|待办|事项|闹钟|日程|事件|会议|项目|时间).{0,12}(?:删|取消|去掉|关|停|完成|做完|改|推|延|提前|挪|移|换|不)"#
+    #"(?:提醒我|叫我|叫醒我)(?:(?!把).){0,20}的(?:(?:那个|那条|这个|这条)?(?:任务|提醒|待办|事项|闹钟|日程|事件|会议|项目|时间)|那个|那条|这个|这条).{0,12}(?:"#
+    + changeCue + "|删|关|停|延|推|撤|不|恢复|重新|暂停|归档|置顶|静音)"
 
   static let closing =
     namedChange
