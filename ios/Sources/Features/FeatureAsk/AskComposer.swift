@@ -6,12 +6,19 @@
   import TodayPlatform
   import UIKit
 
-  /// Isolated composer state so typing keystrokes never re-evaluate `AskView.conversation`.
   @MainActor @Observable
   final class AskComposerState {
+    struct VoiceUndo: Equatable {
+      let before: String
+      let after: String
+      let beforeQuick: AskQuickDraft?
+      let afterQuick: AskQuickDraft?
+    }
+
     var draft = ""
     var quick: AskQuickDraft?
     var focused = false
+    var voiceUndo: VoiceUndo?
 
     init(quick: AskQuickDraft? = nil) {
       self.quick = quick
@@ -21,6 +28,41 @@
       guard !text.isEmpty else { return }
       if !draft.isEmpty, draft.last?.isWhitespace == false { draft += " " }
       draft += text
+      focused = true
+    }
+
+    func insertVoiceTranscript(_ text: String, now: Date, calendar: Calendar) {
+      guard !text.isEmpty else { return }
+      let before = draft
+      let beforeQuick = quick
+      insertTranscript(text)
+      if var nextQuick = quick {
+        _ = nextQuick.read(draft, now: now, calendar: calendar)
+        quick = nextQuick
+      }
+      voiceUndo = VoiceUndo(
+        before: before, after: draft, beforeQuick: beforeQuick, afterQuick: quick)
+    }
+
+    func prepareVoiceSend(_ text: String, now: Date, calendar: Calendar) {
+      guard !text.isEmpty else { return }
+      insertTranscript(text)
+      if var nextQuick = quick {
+        _ = nextQuick.read(draft, now: now, calendar: calendar)
+        quick = nextQuick
+      }
+      focused = false
+      voiceUndo = nil
+    }
+
+    func undoVoiceTranscript() {
+      guard let undo = voiceUndo, draft == undo.after, quick == undo.afterQuick else {
+        voiceUndo = nil
+        return
+      }
+      draft = undo.before
+      quick = undo.beforeQuick
+      voiceUndo = nil
       focused = true
     }
 
@@ -47,6 +89,10 @@
     let onSend: (String) -> Void
     let onOpenTask: (OneTask) -> Void
     let onOpenEvent: (OneEvent) -> Void
+    var voiceContextPhrases: () -> [String] = { [] }
+
+    @State private var voiceStartHaptic = 0
+    @State private var voiceSelectionHaptic = 0
 
     private var revealAnimation: Animation {
       reduceMotion ? .easeOut(duration: 0.3) : .spring(duration: 0.4, bounce: 0.15)
@@ -79,76 +125,153 @@
           )
           .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
         }
+        if isPresented, voice.state.busy, voice.hasLiveTranscript || voice.isQuiet {
+          VoiceLiveTranscriptPanel(
+            committed: voice.liveCommitted,
+            tail: voice.liveTail,
+            tailJoinsPrevious: voice.liveTailJoins,
+            isQuiet: voice.isQuiet,
+            isHeld: voice.isHeld,
+            canEditTap: voice.state == .listening && !voice.isHeld,
+            onTapToEdit: {
+              voiceSelectionHaptic += 1
+              voice.finish(andSend: false)
+            }
+          )
+          .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+        }
+        if isPresented, !voice.state.busy, let undo = composer.voiceUndo,
+          undo.after == composer.draft, undo.afterQuick == composer.quick
+        {
+          HStack(spacing: 8) {
+            Button {
+              voiceSelectionHaptic += 1
+              composer.undoVoiceTranscript()
+            } label: {
+              Label("Undo dictation", systemImage: "arrow.uturn.backward")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color(.secondarySystemBackground), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("ask-voice-undo")
+            Spacer(minLength: 0)
+          }
+          .padding(.horizontal, 4)
+        }
         if isPresented, let error = voiceError {
           Text(error)
             .font(.footnote)
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        HStack(alignment: .bottom, spacing: 8) {
-          if isPresented, voice.state.busy {
-            voiceControls
-          } else {
-            // Keep draft/conversation state mounted, but remove the hidden UIKit editor from AX.
-            if isPresented {
-              AskComposer(
-                text: $composer.draft,
-                focused: Binding(
-                  get: { composer.focused && isPresented },
-                  set: { composer.focused = $0 }),
-                isPresented: isPresented,
-                onSubmit: { onSend(composer.draft) }
+        let showMic = !(composer.quick?.canSend(composer.draft) ?? !isEmpty)
+        ZStack(alignment: .trailing) {
+          HStack(alignment: .bottom, spacing: 8) {
+            if isPresented, voice.state.busy {
+              VoiceRecordingBar(
+                voice: voice,
+                onCancel: {
+                  voiceSelectionHaptic += 1
+                  voice.stop()
+                },
+                onFinishEdit: {
+                  voiceSelectionHaptic += 1
+                  voice.finish(andSend: false)
+                },
+                onFinishSend: {
+                  voiceSelectionHaptic += 1
+                  voice.finish(andSend: true)
+                }
               )
-              .frame(maxWidth: .infinity)
-              .overlay(alignment: .topLeading) {
-                if composer.draft.isEmpty {
-                  Text(composer.quick?.kind.placeholder ?? offered ?? "Ask AI or add anything")
-                    .font(offered == nil ? .body : .callout)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.9)
-                    .foregroundStyle(.secondary)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+            } else {
+              // Keep draft/conversation state mounted, but remove the hidden UIKit editor from AX.
+              if isPresented {
+                AskComposer(
+                  text: $composer.draft,
+                  focused: Binding(
+                    get: { composer.focused && isPresented },
+                    set: { composer.focused = $0 }),
+                  isPresented: isPresented,
+                  onSubmit: { onSend(composer.draft) }
+                )
+                .frame(maxWidth: .infinity)
+                .overlay(alignment: .topLeading) {
+                  if composer.draft.isEmpty {
+                    Text(composer.quick?.kind.placeholder ?? offered ?? "Ask AI or add anything")
+                      .font(offered == nil ? .body : .callout)
+                      .lineLimit(1)
+                      .minimumScaleFactor(0.9)
+                      .foregroundStyle(.secondary)
+                      .allowsHitTesting(false)
+                      .accessibilityHidden(true)
+                  }
+                }
+                .padding(.vertical, 8)
+              }
+              if let offered {
+                Button {
+                  guard voice.state == .idle else { return }
+                  composer.insertQuestion(offered)
+                } label: {
+                  Image(systemName: "arrow.up.left")
+                    .font(.body.weight(.medium))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Draft question. " + offered)
+                .accessibilityHint("Adds it to the editor for you to review before sending.")
+                .accessibilityIdentifier("ask.draftQuestion")
+              }
+              if showMic {
+                // Reserve trailing slot; the mounted VoiceMicButton overlay handles tap and hold gestures.
+                Color.clear.frame(width: 44, height: 44)
+              } else {
+                Button {
+                  onSend(composer.draft)
+                } label: {
+                  Image(systemName: "arrow.up.circle.fill")
+                    .font(.system(size: 28, weight: .medium))
+                    .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Send")
+                .accessibilityIdentifier("ask-send")
+              }
+            }
+          }
+
+          if isPresented, (showMic && !voice.state.busy) || voice.isHeld {
+            VoiceMicButton(
+              voice: voice,
+              onTapStart: {
+                composer.focused = false
+                voiceStartHaptic += 1
+                voice.startFromTap(contextPhrases: voiceContextPhrases(), held: false)
+              },
+              onHoldStart: {
+                composer.focused = false
+                voiceStartHaptic += 1
+                voice.startFromTap(contextPhrases: voiceContextPhrases(), held: true)
+              },
+              onHoldIntentChange: { intent in
+                voiceSelectionHaptic += 1
+                voice.updateHoldIntent(intent)
+              },
+              onHoldRelease: { intent in
+                voiceSelectionHaptic += 1
+                switch intent {
+                case .cancel:
+                  voice.stop()
+                case .lock:
+                  voice.unlockHold()
+                case .keep:
+                  voice.finish(andSend: false)
                 }
               }
-              .padding(.vertical, 8)
-            }
-            if let offered {
-              Button {
-                guard voice.state == .idle else { return }
-                composer.insertQuestion(offered)
-              } label: {
-                Image(systemName: "arrow.up.left")
-                  .font(.body.weight(.medium))
-                  .frame(width: 44, height: 44)
-                  .contentShape(Rectangle())
-              }
-              .accessibilityLabel("Draft question. " + offered)
-              .accessibilityHint("Adds it to the editor for you to review before sending.")
-              .accessibilityIdentifier("ask.draftQuestion")
-            }
-            if !(composer.quick?.canSend(composer.draft) ?? !isEmpty) {
-              Button {
-                composer.focused = false
-                voice.startFromTap()
-              } label: {
-                Image(systemName: "mic.fill")
-                  .foregroundStyle(.secondary)
-                  .frame(width: 44, height: 44)
-              }
-              .accessibilityLabel("Dictate")
-              .accessibilityHint("Transcribes speech on this iPhone using TinyASR.")
-            } else {
-              Button {
-                onSend(composer.draft)
-              } label: {
-                Image(systemName: "arrow.up.circle.fill")
-                  .font(.system(size: 28, weight: .medium))
-                  .frame(width: 44, height: 44)
-              }
-              .accessibilityLabel("Send")
-              .accessibilityIdentifier("ask-send")
-            }
+            )
+            .opacity(voice.isHeld ? 0.01 : 1)
           }
         }
         .padding(.leading, 16)
@@ -161,7 +284,12 @@
             .allowsHitTesting(false)
         }
       }
+      .sensoryFeedback(InteractionFeedback.lift, trigger: voiceStartHaptic)
+      .sensoryFeedback(InteractionFeedback.selection, trigger: voiceSelectionHaptic)
       .onChange(of: composer.draft) { _, text in
+        if let undo = composer.voiceUndo, text != undo.after {
+          composer.voiceUndo = nil
+        }
         if !voice.state.busy, voice.state != .idle { voice.stop() }
         guard let current = composer.quick else { return }
         var next = current
@@ -172,8 +300,20 @@
           composer.quick = next
         }
       }
-      .onChange(of: voice.transcript) { _, text in
-        if isPresented { composer.insertTranscript(text) }
+      .onChange(of: composer.quick) { _, nextQuick in
+        if let undo = composer.voiceUndo, nextQuick != undo.afterQuick {
+          composer.voiceUndo = nil
+        }
+      }
+      .onChange(of: voice.delivery) { _, delivery in
+        guard isPresented, let delivery else { return }
+        voice.consumeDelivery()
+        if delivery.sendImmediately {
+          composer.prepareVoiceSend(delivery.text, now: now(), calendar: runtime.calendar)
+          onSend(composer.draft)
+        } else {
+          composer.insertVoiceTranscript(delivery.text, now: now(), calendar: runtime.calendar)
+        }
       }
     }
 
@@ -185,48 +325,6 @@
       case .serviceError(let message): message
       case .failed: "Couldn’t transcribe the recording. Try again or type your message."
       default: nil
-      }
-    }
-
-    private var voiceControls: some View {
-      HStack(spacing: 8) {
-        Button("Cancel") { voice.stop() }
-          .frame(minHeight: 44)
-        Spacer(minLength: 0)
-        if voice.state == .listening {
-          Text("Recording · Transcribes on device on stop or at 90s")
-            .font(.footnote)
-            .foregroundStyle(.secondary)
-          Button {
-            voice.finish()
-          } label: {
-            Image(systemName: "stop.circle.fill")
-              .font(.system(size: 28))
-              .foregroundStyle(.red)
-              .symbolEffect(.pulse, isActive: !reduceMotion)
-              .frame(width: 44, height: 44)
-          }
-          .accessibilityLabel("Stop and transcribe")
-        } else {
-          Text(voiceStatusText)
-            .font(.footnote)
-          ProgressView().frame(width: 44, height: 44)
-        }
-      }
-    }
-
-    private var voiceStatusText: String {
-      switch voice.state {
-      case .downloading(let progress):
-        if let progress {
-          "Downloading voice model… \(Int((progress * 100).rounded()))%"
-        } else {
-          "Downloading voice model…"
-        }
-      case .transcribing:
-        "Transcribing on device…"
-      default:
-        "Preparing microphone…"
       }
     }
 

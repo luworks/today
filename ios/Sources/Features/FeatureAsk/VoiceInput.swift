@@ -1,6 +1,7 @@
 #if os(iOS)
   import AVFoundation
   import SwiftUI
+  import TodayCore
   import TodayPlatform
 
   /// Finish requests a transcript. Stop always discards the recording or cancels the request.
@@ -9,8 +10,37 @@
     func start(
       onTranscript: @escaping @MainActor (String) -> Void,
       onState: @escaping @MainActor (VoiceInput.State) -> Void) async
+    func startStreaming(
+      contextPhrases: [String],
+      onPartial:
+        @escaping @MainActor (_ committed: String, _ tail: String, _ tailJoins: Bool?) ->
+        Void,
+      onLevel:
+        @escaping @MainActor (_ level: Double, _ elapsed: TimeInterval, _ quiet: Bool) ->
+        Void,
+      onTranscript: @escaping @MainActor (_ text: String, _ allowAutoSend: Bool) -> Void,
+      onState: @escaping @MainActor (VoiceInput.State) -> Void) async
+    func prewarm()
     func finish()
     func stop()
+  }
+
+  extension SpeechInputDriving {
+    package func startStreaming(
+      contextPhrases: [String],
+      onPartial:
+        @escaping @MainActor (_ committed: String, _ tail: String, _ tailJoins: Bool?) ->
+        Void,
+      onLevel:
+        @escaping @MainActor (_ level: Double, _ elapsed: TimeInterval, _ quiet: Bool) ->
+        Void,
+      onTranscript: @escaping @MainActor (_ text: String, _ allowAutoSend: Bool) -> Void,
+      onState: @escaping @MainActor (VoiceInput.State) -> Void
+    ) async {
+      await start(onTranscript: { text in onTranscript(text, true) }, onState: onState)
+    }
+
+    package func prewarm() {}
   }
 
   @MainActor
@@ -27,48 +57,170 @@
         }
       }
     }
+
+    package struct Delivery: Equatable {
+      package let id: Int
+      package let text: String
+      package let sendImmediately: Bool
+    }
+
+    private static let waveformCapacity = 32
+
     package private(set) var state: State = .idle
     package private(set) var transcript = ""
+    package private(set) var delivery: Delivery?
+    package private(set) var liveCommitted = ""
+    package private(set) var liveTail = ""
+    package private(set) var liveTailJoins: Bool?
+    package private(set) var level: Double = 0
+    package private(set) var waveform: [Double] = Array(repeating: 0, count: waveformCapacity)
+    package private(set) var elapsed: TimeInterval = 0
+    package private(set) var isQuiet = false
+    package private(set) var isHeld = false
+    package private(set) var holdIntent: VoiceHoldIntent = .keep
+    package private(set) var sendAfterFinish = false
+
     @ObservationIgnored private let driver: any SpeechInputDriving
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var deliveryCounter = 0
 
     package init(driver: any SpeechInputDriving) { self.driver = driver }
-    package func finish() {
-      guard state == .listening else { return }
-      driver.finish()
+
+    package var hasLiveTranscript: Bool {
+      !liveCommitted.isEmpty || !liveTail.isEmpty
     }
-    func startFromTap() {
-      let token = generation
-      Task { [weak self] in
-        guard let self, self.generation == token else { return }
-        await start()
+
+    package func prewarm() {
+      driver.prewarm()
+    }
+
+    package func finish(andSend: Bool = false) {
+      let wasHeld = isHeld
+      isHeld = false
+      holdIntent = .keep
+      switch state {
+      case .requesting:
+        stop()
+      case .downloading:
+        if wasHeld { stop() }
+      case .listening:
+        sendAfterFinish = andSend
+        driver.finish()
+      default:
+        break
       }
     }
-    package func start() async {
+
+    package func unlockHold() {
+      isHeld = false
+      holdIntent = .keep
+    }
+
+    package func updateHoldIntent(_ intent: VoiceHoldIntent) {
+      holdIntent = intent
+    }
+
+    package func consumeDelivery() {
+      delivery = nil
+    }
+
+    func startFromTap(contextPhrases: [String] = [], held: Bool = false) {
       guard !state.busy else { return }
+      let token = beginSession(held: held)
+      Task { [weak self] in
+        guard let self, self.generation == token else { return }
+        await runDriver(token: token, contextPhrases: contextPhrases)
+      }
+    }
+
+    package func start(contextPhrases: [String] = [], held: Bool = false) async {
+      guard !state.busy else { return }
+      let token = beginSession(held: held)
+      await runDriver(token: token, contextPhrases: contextPhrases)
+    }
+
+    private func beginSession(held: Bool) -> Int {
       generation += 1
       let token = generation
       state = .requesting
       transcript = ""
-      await driver.start(
-        onTranscript: { [weak self] text in
+      delivery = nil
+      liveCommitted = ""
+      liveTail = ""
+      liveTailJoins = nil
+      level = 0
+      waveform = Array(repeating: 0, count: Self.waveformCapacity)
+      elapsed = 0
+      isQuiet = false
+      isHeld = held
+      holdIntent = .keep
+      sendAfterFinish = false
+      return token
+    }
+
+    private func runDriver(token: Int, contextPhrases: [String]) async {
+      await driver.startStreaming(
+        contextPhrases: contextPhrases,
+        onPartial: { [weak self] committed, tail, tailJoins in
           guard let self, self.generation == token else { return }
+          self.liveCommitted = committed
+          self.liveTail = tail
+          self.liveTailJoins = tailJoins
+          if !committed.isEmpty || !tail.isEmpty {
+            self.isQuiet = false
+          }
+        },
+        onLevel: { [weak self] level, elapsed, quiet in
+          guard let self, self.generation == token else { return }
+          self.level = level
+          self.elapsed = elapsed
+          self.isQuiet = quiet && !self.hasLiveTranscript
+          var next = self.waveform
+          if next.count >= Self.waveformCapacity {
+            next.removeFirst(next.count - Self.waveformCapacity + 1)
+          }
+          next.append(level)
+          self.waveform = next
+        },
+        onTranscript: { [weak self] text, allowAutoSend in
+          guard let self, self.generation == token else { return }
+          let sendNow = self.sendAfterFinish && allowAutoSend
+          self.sendAfterFinish = false
           self.transcript = text
+          self.deliveryCounter += 1
+          self.delivery = Delivery(id: self.deliveryCounter, text: text, sendImmediately: sendNow)
         },
         onState: { [weak self] state in
           guard let self, self.generation == token else { return }
           self.state = state
+          if !state.busy {
+            self.isHeld = false
+            self.holdIntent = .keep
+            self.sendAfterFinish = false
+          }
         })
     }
+
     package func stop() {
       generation += 1
       driver.stop()
       state = .idle
       transcript = ""
+      delivery = nil
+      liveCommitted = ""
+      liveTail = ""
+      liveTailJoins = nil
+      level = 0
+      waveform = Array(repeating: 0, count: Self.waveformCapacity)
+      elapsed = 0
+      isQuiet = false
+      isHeld = false
+      holdIntent = .keep
+      sendAfterFinish = false
     }
   }
 
-  /// Only a deliberate microphone tap starts capture. No speech recognition runs on the device.
+  /// Cloud fallback recorder driver used when remote transcription is explicitly wired.
   @MainActor
   package final class LiveSpeechInputDriver: NSObject, SpeechInputDriving, AVAudioRecorderDelegate {
     private var recorder: AVAudioRecorder?
@@ -89,7 +241,6 @@
     ) async {
       stop()
       #if targetEnvironment(simulator)
-        // CoreAudio input can deadlock in the simulator.
         onState(.unavailable)
       #else
         guard let bearer = AIService.bearer else {
@@ -125,7 +276,6 @@
           try FileManager.default.setAttributes(
             [.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)
           guard audio.record(forDuration: 90) else { return end(.unavailable) }
-          // An interrupted recorder does not receive the normal completion delegate callback.
           interruption = Task { [weak self] in
             for await _ in NotificationCenter.default.notifications(
               named: AVAudioSession.interruptionNotification)
