@@ -137,7 +137,7 @@
                   .frame(width: 44, height: 44)
               }
               .accessibilityLabel("Dictate")
-              .accessibilityHint("Sends audio to OpenAI for transcription when recording stops.")
+              .accessibilityHint("Transcribes speech on this iPhone using TinyASR.")
             } else {
               Button {
                 onSend(composer.draft)
@@ -194,7 +194,7 @@
           .frame(minHeight: 44)
         Spacer(minLength: 0)
         if voice.state == .listening {
-          Text("Recording · OpenAI transcribes on stop or at 90s")
+          Text("Recording · Transcribes on device on stop or at 90s")
             .font(.footnote)
             .foregroundStyle(.secondary)
           Button {
@@ -208,10 +208,25 @@
           }
           .accessibilityLabel("Stop and transcribe")
         } else {
-          Text(voice.state == .transcribing ? "Transcribing with OpenAI…" : "Preparing microphone…")
+          Text(voiceStatusText)
             .font(.footnote)
           ProgressView().frame(width: 44, height: 44)
         }
+      }
+    }
+
+    private var voiceStatusText: String {
+      switch voice.state {
+      case .downloading(let progress):
+        if let progress {
+          "Downloading voice model… \(Int((progress * 100).rounded()))%"
+        } else {
+          "Downloading voice model…"
+        }
+      case .transcribing:
+        "Transcribing on device…"
+      default:
+        "Preparing microphone…"
       }
     }
 
