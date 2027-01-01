@@ -120,7 +120,8 @@
         finishUnavailable(text: text, typed: text, error: offline, chinese: chinese)
         return
       }
-      session.tools.history.items += result.items
+      session.tools.history.items +=
+        offline == nil ? result.items : LocalPlanner.replayable(result.items)
       // The AI couldn't be reached before any card: the rules take over (§4.7 #3).
       if allowLocalFallback, let error = result.failed, result.canFallBack {
         saveAgentHistory(save: false)

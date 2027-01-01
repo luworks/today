@@ -37,7 +37,7 @@
               // existing offline capture path, then try conversation once.
               if handleLocalTurn(text, sentAt: sentAt, offline: true) { return }
               if answerOffline(text, sentAt: sentAt) { return }
-              if !agentModel.isAvailable() || agentModel.local?.isReady() == true
+              if !agentModel.isAvailable()
                 || FastLane.localPreview(
                   text, items: { editItems() }, now: sentAt, calendar: runtime.calendar) != nil
               {
@@ -46,7 +46,7 @@
               }
               await runAgent(
                 text, anchor: anchor, startedAt: startedAt,
-                allowLocalFallback: false, previewOnly: true)
+                allowLocalFallback: agentModel.local?.isReady() == true, previewOnly: true)
             case .unavailable, .quota:
               if !handleLocalTurn(text, sentAt: sentAt, offline: true) {
                 runLocally(text, typed: text, error: error as? ModelClientError ?? .network)

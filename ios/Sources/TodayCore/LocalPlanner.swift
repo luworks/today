@@ -164,6 +164,10 @@ public enum LocalPlanner {
     ])
   }
 
+  public static func replayable(_ items: [JSONValue]) -> [JSONValue] {
+    items.filter { $0["call_id"] == nil }
+  }
+
   static func clean(_ raw: String) -> String {
     var text = RegexCache.replacingMatches(#"(?s)<think>.*?</think>"#, in: raw, with: "")
     text = RegexCache.replacingMatches(#"\*\*|^#+\s*"#, in: text, with: "")
@@ -327,9 +331,15 @@ struct LocalTurn {
     return result
   }
 
+  var asksToTidy: Bool {
+    has(
+      #"^\s*(?:please |can you |could you |请|帮我|麻烦|你)*(?:把)?\s*(?:(?:tidy|clean)(?: up)?|整理|清理)(?:一?下)?\s*(?:my |the |all |所有的?|全部的?|我的?)*(?:\d+\s*[条个项]?\s*)?(?:overdue|过期|逾期)(?:了?的)?\s*(?:提醒|事项|待办|任务|reminders?|tasks?|items?|things|stuff|ones)?(?:吧|一下)?\s*(?:please)?[。.!！]?\s*$|^\s*(?:请|帮我|麻烦)*把?(?:所有|全部)?(?:过期|逾期)的?(?:提醒|事项|待办|任务)?(?:都|全部)?(?:整理|清理)(?:一?下|好|掉)?吧?[。!！]?\s*$|^\s*tidy(?: up)?[.!]?\s*$"#
+    )
+  }
+
   var gate: JSONValue? {
     guard calls.isEmpty else { return nil }
-    if OverdueTidy.isRequest(text) || has(#"整理.*(?:过期|逾期)|tidy"#) && !ChatRouting.isQuestion(text) {
+    if asksToTidy {
       return LocalPlanner.call("propose_tidy", ["ids": .null])
     }
     if has(#"倒计时|计时器|\btimer\b|\bcountdown\b"#), !has(#"提醒|remind"#),
@@ -376,13 +386,15 @@ struct LocalTurn {
     return parsed.hasDay ? calendar.startOfDay(for: parsed.day) : nil
   }
 
+  var readDay: Date { focus.flatMap { $0 >= shifted(0) ? $0 : nil } ?? shifted(0) }
+
   var reads: [JSONValue] {
     var end = shifted(7)
     if has(#"下周|下个?星期|下个?礼拜|next week"#) { end = shifted(14) }
     if has(#"这个?月|本月|下个?月|this month|next month"#) { end = shifted(45) }
     if let focus, focus > end, focus < shifted(300) { end = focus }
     let pastEvents = has(#"昨天|前天|上周|上个?星期|上个?月|yesterday|last (?:week|month)"#)
-    let free = focus.flatMap { $0 >= shifted(0) ? $0 : nil } ?? shifted(0)
+    let free = readDay
     return [
       LocalPlanner.call(
         "find_items",
@@ -398,6 +410,8 @@ struct LocalTurn {
           "kinds": pastEvents ? ["event", "reminder"] : ["reminder"],
         ]),
       LocalPlanner.call("list_lists", [:]),
+      LocalPlanner.call(
+        "get_agenda", ["start": day(free), "end": day(free), "kinds": ["event", "reminder"]]),
       LocalPlanner.call("free_time", ["day": day(free), "min_minutes": 30]),
     ]
   }
@@ -497,6 +511,8 @@ struct LocalContext {
   private(set) var items: [LocalItem] = []
   private(set) var lists: [String] = []
   private(set) var text = ""
+  private(set) var isComplete = true
+  private(set) var overdueIDs = Set<String>()
 
   static func key(_ date: Date, _ calendar: Calendar) -> String {
     let c = calendar.dateComponents([.year, .month, .day], from: date)
@@ -504,8 +520,8 @@ struct LocalContext {
   }
 
   init?(turn: LocalTurn) {
-    let reads = turn.calls.prefix(6).map { turn.outputs[$0.id] }
-    guard reads.count == 6, reads.allSatisfy({ $0 != nil }) else { return nil }
+    let reads = turn.calls.prefix(7).map { turn.outputs[$0.id] }
+    guard reads.count == 7, reads.allSatisfy({ $0 != nil }) else { return nil }
     func rows(_ index: Int) -> [LocalItem] {
       (reads[index]?["items"]?.array ?? []).compactMap(LocalItem.init)
     }
@@ -523,7 +539,15 @@ struct LocalContext {
       if item.kind == "reminder", !item.done { overdue.append(item) } else { past.append(item) }
     }
     var agenda: [LocalItem] = []
-    for item in rows(2) where !item.done && item.kind != "alarm" {
+    func isCut(_ index: Int) -> Bool {
+      (reads[index]?["total"]?.int ?? 0) > (reads[index]?["items"]?.array?.count ?? 0)
+    }
+    let dayKey = Self.key(turn.readDay, calendar)
+    let cut = isCut(2)
+    let dayCut = isCut(5)
+    isComplete = !cut && !dayCut && !isCut(3)
+    let week = rows(2).filter { $0.day != dayKey } + rows(5)
+    for item in week where !item.done && item.kind != "alarm" {
       if item.kind == "reminder", item.day == todayKey, !item.time.isEmpty, item.time < nowTime {
         overdue.append(item)
       } else {
@@ -581,15 +605,18 @@ struct LocalContext {
       let rows = (days[day] ?? []).sorted { $0.time < $1.time }
       let limit =
         agenda.count <= Self.busyRows || always.contains(day) ? Self.rowLimit : Self.busyRowLimit
+      let partial = day == dayKey ? dayCut : cut
       lines +=
-        rows.isEmpty ? [label(day) + ":", "nothing"] : section(label(day), rows, limit: limit)
+        rows.isEmpty
+        ? [label(day) + ":", partial ? "not loaded" : "nothing"]
+        : section(label(day), rows, limit: limit) + (partial ? ["(there may be more)"] : [])
     }
     lines += section("Alarms, \(alarms.count(where: \.on)) on", alarms)
     let listed = Set((overdue + agenda + alarms).map(\.id))
     lines += section("Other", found.filter { !listed.contains($0.id) }, dated: true)
     lists = (reads[4]?["lists"]?.array ?? []).compactMap { $0["name"]?.string }
     lines.append("Lists: " + lists.prefix(30).joined(separator: ", "))
-    if let free = reads[5]?["free"]?.array, let day = reads[5]?["day"]?.string {
+    if let free = reads[6]?["free"]?.array, let day = reads[6]?["day"]?.string {
       let key = String(day.split(separator: " ").last ?? "")
       let gaps = free.compactMap { gap -> String? in
         guard let start = gap["start"]?.string, let end = gap["end"]?.string else { return nil }
@@ -598,11 +625,14 @@ struct LocalContext {
       lines.append(
         "Free \(label(key)): " + (gaps.isEmpty ? "none" : gaps.joined(separator: ", ")))
     }
-    if let asked = Self.asked(turn: turn, agenda: agenda, label: label, row: { row($0) }) {
+    if !dayCut, let asked = Self.asked(turn: turn, agenda: agenda, label: label, row: { row($0) }) {
       lines += asked
     }
-    if let check = Self.conflict(turn: turn, agenda: agenda, label: label) { lines.append(check) }
+    if !dayCut, let check = Self.conflict(turn: turn, agenda: agenda, label: label) {
+      lines.append(check)
+    }
     text = lines.joined(separator: "\n")
+    overdueIDs = Set(overdue.map(\.id))
 
     var seen = Set<String>()
     for item in found + alarms + agenda + overdue + past where seen.insert(item.id).inserted {

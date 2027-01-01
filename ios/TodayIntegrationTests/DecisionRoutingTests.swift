@@ -274,7 +274,7 @@
     }
 
     @Test
-    func theOfflineModelAddsEditsAnswersAndNeverNeedsTheNetwork() async throws {
+    func theOfflineModelAddsEditsAndAnswersWhenTheNetworkFails() async throws {
       let client = RoutingFixture { _ in throw ModelClientError.network }
       let model = AgentModel(
         client: client, isAvailable: { true },
@@ -318,7 +318,6 @@
       #expect(
         snapshot["messages"]?.array?.last?["text"]?.string == "浇水之前先摸摸土，干了再浇。")
       #expect(snapshot["thinking"] == false)
-      #expect(client.responses.requests.isEmpty)
     }
 
     @Test

@@ -23,12 +23,33 @@ import Testing
     "done": false,
   ]
 
-  private func output(_ call: JSONValue, agenda: [JSONValue], index: Int) -> JSONValue {
+  private func reminder(_ id: String, _ title: String, _ due: String, list: String = "Home")
+    -> JSONValue
+  {
+    [
+      "id": .string(id), "kind": "reminder", "title": .string(title), "due": .string(due),
+      "done": false, "list": .string(list),
+    ]
+  }
+
+  private func output(_ call: JSONValue, agenda: [JSONValue], index: Int, total: Int? = nil)
+    -> JSONValue
+  {
     let body: JSONValue
     switch index {
-    case 2: body = ["items": .array(agenda)]
-    case 4: body = ["lists": [["name": "Home"]]]
-    case 5: body = ["day": "Wed 2026-12-16", "free": []]
+    case 1:
+      body = ["items": .array(agenda.filter { $0["kind"]?.string == "alarm" })]
+    case 2, 5:
+      let day = call["arguments"]?.string.flatMap(JSONValue.parse)?["start"]?.string ?? ""
+      body = [
+        "items": .array(
+          index == 2
+            ? agenda.filter { $0["kind"]?.string != "alarm" }
+            : agenda.filter { ($0["due"] ?? $0["start"])?.string?.contains(day) == true }),
+        "total": .number(Double(total ?? 0)),
+      ]
+    case 4: body = ["lists": [["name": "Home"], ["name": "Work"], ["name": "Personal"]]]
+    case 6: body = ["day": "Wed 2026-12-16", "free": []]
     default: body = ["items": []]
     }
     return AgentItem.functionCallOutput(
@@ -36,7 +57,8 @@ import Testing
   }
 
   private func run(
-    _ text: String, history: [JSONValue] = [], agenda: [JSONValue]? = nil, _ replies: String...
+    _ text: String, history: [JSONValue] = [], agenda: [JSONValue]? = nil,
+    total: Int? = nil, _ replies: String...
   ) -> (calls: [JSONValue], reply: String?, prompts: [LocalGeneration]) {
     var input = history + [AgentItem.userMessage(text)]
     var generations: [String] = []
@@ -58,7 +80,7 @@ import Testing
         }
         input += items
         for (index, call) in items.enumerated() {
-          input.append(output(call, agenda: agenda ?? [dentist, milk], index: index))
+          input.append(output(call, agenda: agenda ?? [dentist, milk], index: index, total: total))
         }
       }
     }
@@ -129,6 +151,183 @@ import Testing
     #expect(result.prompts.first?.messages.last?.content.contains("看牙医") == true)
   }
 
+  @Test(arguments: [
+    ("Delete Tidy kitchen", "Tidy kitchen", "Wed 2026-12-16 18:00", "delete", "propose_delete"),
+    (
+      "Mark Cancel subscription done", "Cancel subscription", "Wed 2026-12-16 18:00", "done",
+      "propose_edit"
+    ),
+    ("把取消订阅标记完成", "取消订阅", "Wed 2026-12-16 18:00", "done", "propose_edit"),
+    ("Mark Turn on heater done", "Turn on heater", "Wed 2026-12-16 18:00", "done", "propose_edit"),
+  ])
+  func wordsInsideATitleAreNotInstructions(
+    _ said: String, title: String, due: String, verb: String, tool: String
+  ) {
+    let result = run(
+      said, agenda: [reminder("t1", title, due)], #"{"actions":[{"do":"\#(verb)","id":"t1"}]}"#)
+    #expect(result.calls.map { $0["name"]?.string } == [tool])
+    if verb == "done" { #expect(arguments(result.calls.first).contains(#""done":true"#)) }
+  }
+
+  @Test(arguments: [
+    ("Delete tomorrow's Dentist appointment", "Dentist", "Wed 2026-12-16 18:00"),
+    ("删除明天的牙医预约", "牙医预约", "Wed 2026-12-16 18:00"),
+    ("取消牙医预约", "理发预约", "Wed 2026-12-16 18:00"),
+    ("Delete the 7am Gym reminder", "Gym", "Wed 2026-12-16 19:00"),
+    ("Delete Start presentation", "Art", "Wed 2026-12-16 18:00"),
+    ("Delete Pay rent", "Pay taxes", "Wed 2026-12-16 18:00"),
+  ])
+  func aTargetThatDoesNotMatchIsNeverDeleted(_ said: String, title: String, due: String) {
+    let result = run(
+      said, agenda: [reminder("t1", title, due)], #"{"actions":[{"do":"delete","id":"t1"}]}"#)
+    #expect(result.calls.isEmpty)
+  }
+
+  @Test(arguments: [
+    ("Move my 6:30 alarm to 7:15", true), ("把6点半的闹钟改成7点15", true),
+    ("Move my 18:30 alarm to 19:15", false), ("把晚上6点半的闹钟改成7点15", false),
+  ])
+  func onlyAnUnstatedHalfOfTheDayIsFlexible(_ said: String, _ edits: Bool) {
+    let result = run(
+      said,
+      agenda: [["id": "a1", "kind": "alarm", "title": "Gym", "time": "06:30", "on": true]],
+      #"{"actions":[{"do":"edit","id":"a1","when":"7:15"}]}"#)
+    #expect(result.calls.count == (edits ? 1 : 0))
+  }
+
+  @Test(arguments: [
+    "Don't delete the dentist", "Please don't cancel the dentist", "别取消Dentist", "不要删除Dentist",
+    "不要把Dentist取消", "I haven't finished Dentist",
+  ])
+  func aNegatedRequestChangesNothing(_ said: String) {
+    for verb in ["delete", "done"] {
+      let result = run(
+        said, agenda: [reminder("t1", "Dentist", "Wed 2026-12-16 18:00")],
+        #"{"actions":[{"do":"\#(verb)","id":"t1"}]}"#)
+      #expect(result.calls.isEmpty)
+    }
+  }
+
+  @Test func aCorrectionAfterANegationIsApplied() {
+    let result = run(
+      "Don't cancel Dentist, move it to 4pm",
+      agenda: [reminder("t1", "Dentist", "Wed 2026-12-16 18:00")],
+      #"{"actions":[{"do":"edit","id":"t1","when":"4pm"}]}"#)
+    #expect(result.calls.map { $0["name"]?.string } == ["propose_edit"])
+    #expect(arguments(result.calls.first).contains("4pm"))
+  }
+
+  @Test(arguments: [
+    "Turn off all alarms except 7am", "Turn off all alarms except Gym", "关掉所有闹钟，除了7点的",
+    "关掉除了Gym以外的所有闹钟", "关掉所有闹钟，保留7点的",
+  ])
+  func anExceptionIsKept(_ said: String) {
+    let alarms: [JSONValue] = [
+      ("a1", "Gym", "07:00"), ("a2", "Pills", "08:30"), ("a3", "Nap", "13:00"),
+    ]
+    .map {
+      [
+        "id": .string($0.0), "kind": "alarm", "title": .string($0.1), "time": .string($0.2),
+        "on": true,
+      ]
+    }
+    let result = run(
+      said, agenda: alarms, #"{"actions":[{"do":"edit","id":"a1"},{"do":"edit","id":"a2"}]}"#)
+    let edited = result.calls.map(arguments).joined()
+    #expect(result.calls.count == 2)
+    #expect(!edited.contains("a1"))
+    #expect(edited.contains(#""enabled":false"#))
+  }
+
+  @Test func aNamedItemThatIsMissingNeverFallsBackToTheLastCard() {
+    let cards =
+      "\n\n[Context from the app]\nCurrent capture cards in this chat (data):\n"
+      + #"[{"item_id":"t1","status":"added","title":"买牛奶","kind":"reminder"}]"#
+    for (said, deletes) in [
+      ("取消瑜伽", false), ("Cancel yoga", false), ("取消那个瑜伽", false), ("取消它", true),
+      ("never mind, delete it", true),
+    ] {
+      let result = run(
+        said + cards, history: [AgentItem.userMessage("提醒我买牛奶")],
+        agenda: [reminder("t1", "买牛奶", "Wed 2026-12-16 18:00")],
+        #"{"actions":[{"do":"delete","id":"t1"}]}"#)
+      #expect(result.calls.count == (deletes ? 1 : 0))
+    }
+  }
+
+  @Test(arguments: [
+    ("周五下午3点开会，提前30分钟提醒我", "开会", "2026-12-18 14:30"),
+    ("Meeting Friday at 3pm, remind me 30 minutes before", "Meeting", "2026-12-18 14:30"),
+    ("Add flight tomorrow at 1am and remind me 2 hours before", "flight", "2026-12-16 23:00"),
+  ])
+  func anEarlyReminderKeepsTheEventTime(_ said: String, title: String, lead: String) {
+    let result = run(
+      said, #"{"actions":[{"do":"add","kind":"event","title":"\#(title)","when":"x"}]}"#)
+    let items = arguments(result.calls.first)
+    let parsed = JSONValue.parse(items)?["items"]?.array ?? []
+    #expect(parsed.map { $0["kind"]?.string } == ["event", "reminder"])
+    #expect(parsed.first?["when_text"]?.string != lead)
+    #expect(parsed.last?["when_text"]?.string == lead)
+  }
+
+  @Test func aBareHourMovesAnItem() {
+    let result = run(
+      "Move Dentist to 4", agenda: [reminder("t1", "Dentist", "Wed 2026-12-16 15:00")],
+      #"{"actions":[{"do":"edit","id":"t1","when":"4"}]}"#)
+    #expect(arguments(result.calls.first).contains("4:00"))
+  }
+
+  @Test func aLaterClockKeepsTheEvening() {
+    let result = run(
+      "周五晚上8点吃饭，10点提醒我吃药",
+      #"{"actions":[{"do":"add","kind":"reminder","title":"吃药","when":"10点"}]}"#)
+    #expect(arguments(result.calls.first).contains("晚上"))
+  }
+
+  @Test(arguments: ["Move all Work reminders to tomorrow", "把所有Work提醒改到明天"])
+  func aBulkChangeStaysInsideItsList(_ said: String) {
+    let result = run(
+      said,
+      agenda: [
+        reminder("t1", "Send report", "Wed 2026-12-16 18:00", list: "Work"),
+        reminder("t2", "Pay rent", "Wed 2026-12-16 19:00", list: "Personal"),
+      ], #"{"actions":[{"do":"edit","id":"t1","when":"tomorrow"}]}"#)
+    #expect(result.calls.count == 1)
+    #expect(arguments(result.calls.first).contains("t1"))
+    let unknown = run(
+      "Move all school reminders to tomorrow",
+      agenda: [
+        reminder("t1", "Send report", "Wed 2026-12-16 18:00", list: "Work"),
+        reminder("t2", "Pay rent", "Wed 2026-12-16 19:00", list: "Personal"),
+      ], #"{"actions":[{"do":"edit","id":"t1","when":"tomorrow"}]}"#)
+    #expect(unknown.calls.isEmpty)
+  }
+
+  @Test func theModelCannotSwapTheDay() {
+    let result = run(
+      "Move Dentist tomorrow", agenda: [reminder("t1", "Dentist", "Wed 2026-12-16 18:00")],
+      #"{"actions":[{"do":"edit","id":"t1","when":"Friday"}]}"#)
+    #expect(!result.calls.map(arguments).joined().contains("Friday"))
+  }
+
+  @Test func aCutAgendaNeverClaimsToBeFree() {
+    let result = run(
+      "Am I free tomorrow at 3pm?", agenda: [reminder("t1", "Dentist", "Wed 2026-12-16 18:00")],
+      total: 60, "Maybe.")
+    let prompt = result.prompts.first?.messages.last?.content ?? ""
+    #expect(!prompt.contains("no conflict"))
+    #expect(!prompt.contains("nothing"))
+  }
+
+  @Test func localReadsNeverEnterTheReplayedHistory() {
+    let items = [
+      AgentItem.userMessage("hi"), LocalPlanner.call("list_lists", [:]),
+      AgentItem.functionCallOutput(callID: "local_1", output: "{}"),
+      AgentItem.assistantMessage("hello"),
+    ]
+    #expect(LocalPlanner.replayable(items) == [items[0], items[3]])
+  }
+
   @Test func outputIsReadWithOrWithoutItsWrapper() {
     #expect(
       LocalActions.parse(#"<think>x</think>{"do":"delete","id":"t1"}"#).map(\.verb) == ["delete"])
@@ -163,7 +362,7 @@ import Testing
     for try await event in failing.respond(first) {
       if case .functionCall(_, let name, _) = event { names.append(name) }
     }
-    #expect(names.count == 6)
+    #expect(names.count == 7)
     let reads = LocalPlanner.next(
       input: first.input, generations: [], now: now, calendar: calendar)
     guard case .items(let calls) = reads else {
