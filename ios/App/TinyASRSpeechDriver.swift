@@ -5,6 +5,7 @@
   import Foundation
   import TinyASR
   import TodayCore
+  import UIKit
 
   actor TinyASRModelStore {
     struct LocalModelPaths: Sendable {
@@ -234,66 +235,104 @@
     deinit { tinylid_free(pointer) }
   }
 
-  private struct AudioChunk: Sendable {
+  private struct RawAudioPacket: Sendable {
     let samples: [Float]
-    let decibels: Double
-    let durationMs: Double
+    let sampleRate: Double
   }
 
-  /// Runs on CoreAudio's tap thread to resample input buffers into 16 kHz mono Float32 chunks.
-  private final class AudioTapBridge: @unchecked Sendable {
-    private let converter: AVAudioConverter
-    private let targetFormat: AVAudioFormat
-    private let continuation: AsyncStream<AudioChunk>.Continuation
-
-    init?(
-      inputFormat: AVAudioFormat,
-      continuation: AsyncStream<AudioChunk>.Continuation
+  /// Installs the CoreAudio tap from a nonisolated context so Swift 6 never emits a MainActor check on the audio thread.
+  private enum AudioTapInstaller {
+    nonisolated static func install(
+      on node: AVAudioInputNode,
+      format: AVAudioFormat,
+      continuation: AsyncStream<RawAudioPacket>.Continuation
     ) {
+      let sampleRate = format.sampleRate
+      node.installTap(onBus: 0, bufferSize: 1_024, format: format) { buffer, _ in
+        let count = Int(buffer.frameLength)
+        guard count > 0, let channel = buffer.floatChannelData?[0] else { return }
+        let samples = Array(UnsafeBufferPointer(start: channel, count: count))
+        _ = continuation.yield(RawAudioPacket(samples: samples, sampleRate: sampleRate))
+      }
+    }
+  }
+
+  /// Stateful 16 kHz mono Float32 resampler run on the background consumer task, with end-of-stream draining.
+  private final class PCMResampler {
+    private let sourceFormat: AVAudioFormat
+    private let targetFormat: AVAudioFormat
+    private let converter: AVAudioConverter
+
+    init?(sourceSampleRate: Double) {
       guard
+        sourceSampleRate > 0,
+        let source = AVAudioFormat(
+          commonFormat: .pcmFormatFloat32, sampleRate: sourceSampleRate,
+          channels: 1, interleaved: false),
         let target = AVAudioFormat(
           commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false),
-        let converter = AVAudioConverter(from: inputFormat, to: target)
+        let converter = AVAudioConverter(from: source, to: target)
       else {
         return nil
       }
-      self.converter = converter
+      self.sourceFormat = source
       self.targetFormat = target
-      self.continuation = continuation
+      self.converter = converter
     }
 
-    func handle(_ buffer: AVAudioPCMBuffer) {
-      guard buffer.frameLength > 0 else { return }
-      let ratio = 16_000.0 / buffer.format.sampleRate
-      let outCapacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio + 256)
-      guard
-        let output = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: outCapacity)
-      else { return }
+    func process(_ samples: [Float]) -> [Float] {
+      guard !samples.isEmpty else { return [] }
+      if sourceFormat.sampleRate == 16_000 {
+        return VoiceMeterMath.sanitizePCM(samples)
+      }
+      let frameCount = AVAudioFrameCount(samples.count)
+      guard let input = AVAudioPCMBuffer(pcmFormat: sourceFormat, frameCapacity: frameCount),
+        let inPtr = input.floatChannelData?[0]
+      else { return [] }
+      input.frameLength = frameCount
+      samples.withUnsafeBufferPointer { src in
+        if let base = src.baseAddress {
+          inPtr.update(from: base, count: samples.count)
+        }
+      }
+      let ratio = 16_000.0 / sourceFormat.sampleRate
+      let outCapacity = AVAudioFrameCount(Double(samples.count) * ratio + 256)
+      guard let output = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: outCapacity)
+      else { return [] }
 
       var conversionError: NSError?
       var consumed = false
-      converter.convert(to: output, error: &conversionError) { _, outStatus in
+      let status = converter.convert(to: output, error: &conversionError) { _, outStatus in
         if consumed {
           outStatus.pointee = .noDataNow
           return nil
         }
         consumed = true
         outStatus.pointee = .haveData
-        return buffer
+        return input
       }
-      guard conversionError == nil, output.frameLength > 0,
-        let channel = output.floatChannelData?[0]
-      else { return }
-
-      let raw = Array(UnsafeBufferPointer(start: channel, count: Int(output.frameLength)))
-      let sanitized = VoiceMeterMath.sanitizePCM(raw)
-      let decibels = VoiceMeterMath.pcmDecibels(sanitized)
-      let durationMs = Double(sanitized.count) / 16.0
-      continuation.yield(AudioChunk(samples: sanitized, decibels: decibels, durationMs: durationMs))
+      guard conversionError == nil, status != .error, output.frameLength > 0,
+        let outPtr = output.floatChannelData?[0]
+      else { return [] }
+      let raw = Array(UnsafeBufferPointer(start: outPtr, count: Int(output.frameLength)))
+      return VoiceMeterMath.sanitizePCM(raw)
     }
 
-    func finish() {
-      continuation.finish()
+    func drain() -> [Float] {
+      if sourceFormat.sampleRate == 16_000 { return [] }
+      guard let output = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: 1_024) else {
+        return []
+      }
+      var conversionError: NSError?
+      let status = converter.convert(to: output, error: &conversionError) { _, outStatus in
+        outStatus.pointee = .endOfStream
+        return nil
+      }
+      guard conversionError == nil, status != .error, output.frameLength > 0,
+        let outPtr = output.floatChannelData?[0]
+      else { return [] }
+      let raw = Array(UnsafeBufferPointer(start: outPtr, count: Int(output.frameLength)))
+      return VoiceMeterMath.sanitizePCM(raw)
     }
   }
 
@@ -301,6 +340,7 @@
     struct StreamSnapshot: Sendable {
       let committed: String
       let tail: String
+      let tailJoinsPrevious: Bool?
     }
 
     private enum StreamPhase {
@@ -308,6 +348,7 @@
         paths: TinyASRModelStore.LocalModelPaths,
         fallbackLocales: [String],
         contextPhrases: [String],
+        gate: VoiceLanguageDetectionGate,
         bufferedPCM: [Float]
       )
       case streaming(
@@ -319,15 +360,12 @@
       )
     }
 
-    /// 0.8 s of speech before running tinylid; 1.5 s upper bound if speech starts quietly.
-    private static let lidMinSpeechSamples = 12_800
-    private static let lidMaxWaitSamples = 24_000
-    /// 200 ms chunks balance responsive live partials against low CPU usage.
     private static let streamPushChunkSamples = 3_200
     private static let initialReplayChunkSamples = 16_000
 
     private var lidModel: TinylidHandle?
     private var cachedASR: (packID: String, model: TinyASR.Model)?
+    private var activeSessionID: Int?
     private var activeStream: StreamPhase?
 
     func prewarm(
@@ -340,52 +378,70 @@
       _ = try? loadModel(forLanguage: primary, paths: paths)
     }
 
+    func releaseCachedModelsIfIdle() {
+      guard activeStream == nil else { return }
+      cachedASR = nil
+      lidModel = nil
+    }
+
     func beginStreaming(
+      sessionID: Int,
       paths: TinyASRModelStore.LocalModelPaths,
       fallbackLocales: [String],
       contextPhrases: [String]
     ) {
+      activeSessionID = sessionID
       activeStream = .detecting(
         paths: paths,
         fallbackLocales: fallbackLocales,
         contextPhrases: contextPhrases,
+        gate: VoiceLanguageDetectionGate(),
         bufferedPCM: []
       )
     }
 
-    func ingest(_ samples: [Float], heardSpeech: Bool) throws -> StreamSnapshot? {
-      guard !samples.isEmpty, let phase = activeStream else { return nil }
+    func ingest(
+      sessionID: Int,
+      samples: [Float],
+      heardSpeech: Bool
+    ) throws -> StreamSnapshot? {
+      guard activeSessionID == sessionID, !samples.isEmpty, let phase = activeStream else {
+        return nil
+      }
       switch phase {
-      case .detecting(let paths, let fallbackLocales, let contextPhrases, var bufferedPCM):
+      case .detecting(
+        let paths, let fallbackLocales, let contextPhrases, var gate, var bufferedPCM):
         bufferedPCM.append(contentsOf: samples)
-        let readyForLID =
-          (heardSpeech && bufferedPCM.count >= Self.lidMinSpeechSamples)
-          || bufferedPCM.count >= Self.lidMaxWaitSamples
-        guard readyForLID else {
-          activeStream = .detecting(
-            paths: paths, fallbackLocales: fallbackLocales,
-            contextPhrases: contextPhrases, bufferedPCM: bufferedPCM)
-          return nil
+        let decision = gate.ingest(
+          sampleCount: samples.count, heardSpeech: heardSpeech, bufferCount: bufferedPCM.count)
+        if decision.trimToPreRoll, bufferedPCM.count > VoiceLanguageDetectionGate.preRollSamples {
+          bufferedPCM.removeFirst(bufferedPCM.count - VoiceLanguageDetectionGate.preRollSamples)
         }
 
-        let detected = try detectLanguage(pcm: bufferedPCM, paths: paths)
-        if case .noSpeech = detected, bufferedPCM.count < Self.lidMaxWaitSamples {
+        let resolvedLanguage: String?
+        switch decision.action {
+        case .wait:
           activeStream = .detecting(
             paths: paths, fallbackLocales: fallbackLocales,
-            contextPhrases: contextPhrases, bufferedPCM: bufferedPCM)
+            contextPhrases: contextPhrases, gate: gate, bufferedPCM: bufferedPCM)
           return nil
-        }
-
-        let language: String
-        switch detected {
-        case .language(let code):
-          language = TinyASRModelCatalog.normalizedLanguage(
-            detected: code, fallbackLocales: fallbackLocales)
-        case .fallback, .noSpeech:
-          language = TinyASRModelCatalog.normalizedLanguage(
+        case .detect:
+          switch try detectLanguage(pcm: bufferedPCM, paths: paths) {
+          case .language(let code):
+            resolvedLanguage = TinyASRModelCatalog.normalizedLanguage(
+              detected: code, fallbackLocales: fallbackLocales)
+          case .noSpeech, .fallback:
+            activeStream = .detecting(
+              paths: paths, fallbackLocales: fallbackLocales,
+              contextPhrases: contextPhrases, gate: gate, bufferedPCM: bufferedPCM)
+            return nil
+          }
+        case .fallback:
+          resolvedLanguage = TinyASRModelCatalog.normalizedLanguage(
             detected: nil, fallbackLocales: fallbackLocales)
         }
 
+        guard let language = resolvedLanguage else { return nil }
         let recognizer = try makeRecognizer(
           language: language, paths: paths, contextPhrases: contextPhrases)
         var committed: [Word] = []
@@ -432,15 +488,15 @@
       }
     }
 
-    func finishStreaming() throws -> String {
-      guard let phase = activeStream else { return "" }
+    func finishStreaming(sessionID: Int, heardSpeech: Bool) throws -> String {
+      guard activeSessionID == sessionID, let phase = activeStream else { return "" }
       activeStream = nil
+      activeSessionID = nil
 
       switch phase {
-      case .detecting(let paths, let fallbackLocales, let contextPhrases, let bufferedPCM):
+      case .detecting(let paths, let fallbackLocales, let contextPhrases, _, let bufferedPCM):
         guard !bufferedPCM.isEmpty else { return "" }
         let detected = try detectLanguage(pcm: bufferedPCM, paths: paths)
-        if case .noSpeech = detected { return "" }
         let language: String
         switch detected {
         case .language(let code):
@@ -450,7 +506,10 @@
           language = TinyASRModelCatalog.normalizedLanguage(
             detected: nil, fallbackLocales: fallbackLocales)
         case .noSpeech:
-          return ""
+          // Allow very short utterances that crossed the speech gate to still attempt recognition.
+          guard heardSpeech else { return "" }
+          language = TinyASRModelCatalog.normalizedLanguage(
+            detected: nil, fallbackLocales: fallbackLocales)
         }
         let recognizer = try makeRecognizer(
           language: language, paths: paths, contextPhrases: contextPhrases)
@@ -490,8 +549,10 @@
       }
     }
 
-    func cancelStreaming() {
+    func cancelStreaming(sessionID: Int) {
+      guard activeSessionID == sessionID else { return }
       activeStream = nil
+      activeSessionID = nil
     }
 
     private func makeRecognizer(
@@ -503,8 +564,8 @@
       let recognizer = try model.makeStreamingRecognizer(
         language: language, beamWidth: 4, lowCPU: false)
       if !contextPhrases.isEmpty {
-        try? recognizer.setContextPhrases(
-          Array(contextPhrases.prefix(VoiceContextPhrases.maxPhrases)))
+        let bounded = Array(contextPhrases.prefix(VoiceContextPhrases.maxPhrases))
+        try? recognizer.setContextPhrases(bounded)
       }
       return recognizer
     }
@@ -544,9 +605,13 @@
       partialTail: [Word]
     ) -> StreamSnapshot {
       let committedText = Word.render(committed).trimmingCharacters(in: .whitespacesAndNewlines)
-      let tailText = Word.render(partialOpen + partialTail)
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-      return StreamSnapshot(committed: committedText, tail: tailText)
+      let activeWords = partialOpen + partialTail
+      let tailText = Word.render(activeWords).trimmingCharacters(in: .whitespacesAndNewlines)
+      return StreamSnapshot(
+        committed: committedText,
+        tail: tailText,
+        tailJoinsPrevious: activeWords.first?.join
+      )
     }
 
     private enum LIDOutcome {
@@ -611,7 +676,6 @@
       if let cachedASR, cachedASR.packID == pack.id {
         return cachedASR.model
       }
-      // Drop the previous language pack first to keep peak RAM around ~50 MB.
       cachedASR = nil
       let model = try TinyASR.Model(
         asrURL: paths.asrURL(forLanguage: language),
@@ -633,13 +697,16 @@
     private let modelStore = TinyASRModelStore()
     private let engine = TinyASREngine()
     private var audioEngine: AVAudioEngine?
-    private var tapBridge: AudioTapBridge?
-    private var interruption: Task<Void, Never>?
+    private var packetContinuation: AsyncStream<RawAudioPacket>.Continuation?
+    private var audioNotifications: [Task<Void, Never>] = []
+    private var memoryWarningTask: Task<Void, Never>?
+    private var maxDurationTask: Task<Void, Never>?
     private var downloadTask: Task<TinyASRModelStore.LocalModelPaths, any Error>?
     private var streamTask: Task<Void, Never>?
     private var tailPadTask: Task<Void, Never>?
     private var prewarmTask: Task<Void, Never>?
-    private var onPartial: (@MainActor (_ committed: String, _ tail: String) -> Void)?
+    private var onPartial:
+      (@MainActor (_ committed: String, _ tail: String, _ tailJoins: Bool?) -> Void)?
     private var onLevel:
       (@MainActor (_ level: Double, _ elapsed: TimeInterval, _ quiet: Bool) -> Void)?
     private var onTranscript: (@MainActor (String) -> Void)?
@@ -647,8 +714,22 @@
     private var sessionActive = false
     private var finishing = false
     private var generation = 0
+    private var lastLiveText = ""
 
-    init() {}
+    init() {
+      memoryWarningTask = Task { [weak self] in
+        for await _ in NotificationCenter.default.notifications(
+          named: UIApplication.didReceiveMemoryWarningNotification)
+        {
+          guard let self else { return }
+          await self.engine.releaseCachedModelsIfIdle()
+        }
+      }
+    }
+
+    deinit {
+      memoryWarningTask?.cancel()
+    }
 
     func prewarm() {
       guard prewarmTask == nil else { return }
@@ -665,7 +746,7 @@
     ) async {
       await startStreaming(
         contextPhrases: [],
-        onPartial: { _, _ in },
+        onPartial: { _, _, _ in },
         onLevel: { _, _, _ in },
         onTranscript: onTranscript,
         onState: onState
@@ -674,15 +755,17 @@
 
     func startStreaming(
       contextPhrases: [String],
-      onPartial: @escaping @MainActor (_ committed: String, _ tail: String) -> Void,
+      onPartial:
+        @escaping @MainActor (_ committed: String, _ tail: String, _ tailJoins: Bool?) ->
+        Void,
       onLevel:
-        @escaping @MainActor (_ level: Double, _ elapsed: TimeInterval, _ quiet: Bool) -> Void,
+        @escaping @MainActor (_ level: Double, _ elapsed: TimeInterval, _ quiet: Bool) ->
+        Void,
       onTranscript: @escaping @MainActor (String) -> Void,
       onState: @escaping @MainActor (VoiceInput.State) -> Void
     ) async {
       stop()
       #if targetEnvironment(simulator)
-        // CoreAudio input can deadlock in the simulator.
         onState(.unavailable)
       #else
         let token = generation
@@ -727,6 +810,7 @@
 
         let locales = Locale.preferredLanguages
         await engine.beginStreaming(
+          sessionID: token,
           paths: paths,
           fallbackLocales: locales,
           contextPhrases: contextPhrases
@@ -736,6 +820,7 @@
         do {
           let session = AVAudioSession.sharedInstance()
           try session.setCategory(.record, mode: .measurement)
+          try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
           try session.setActive(true)
           sessionActive = true
 
@@ -747,33 +832,23 @@
             return
           }
 
-          let (chunkStream, continuation) = AsyncStream<AudioChunk>.makeStream(
-            bufferingPolicy: .bufferingNewest(256))
-          guard let bridge = AudioTapBridge(inputFormat: inputFormat, continuation: continuation)
-          else {
-            continuation.finish()
-            end(.unavailable)
-            return
-          }
+          let (packetStream, continuation) = AsyncStream<RawAudioPacket>.makeStream(
+            bufferingPolicy: .unbounded)
+          AudioTapInstaller.install(on: inputNode, format: inputFormat, continuation: continuation)
 
-          inputNode.installTap(onBus: 0, bufferSize: 1_024, format: inputFormat) { buffer, _ in
-            bridge.handle(buffer)
-          }
           audio.prepare()
           try audio.start()
           audioEngine = audio
-          tapBridge = bridge
+          packetContinuation = continuation
+          lastLiveText = ""
 
-          interruption = Task { [weak self] in
-            for await _ in NotificationCenter.default.notifications(
-              named: AVAudioSession.interruptionNotification)
-            {
-              guard let self, self.generation == token, !Task.isCancelled else { return }
-              if !self.finishing {
-                self.finish()
-              }
+          installAudioObservers(audio: audio, token: token)
+          maxDurationTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.maxRecordingSeconds))
+            guard let self, self.generation == token, !Task.isCancelled, !self.finishing else {
               return
             }
+            self.finish()
           }
 
           onState(.listening)
@@ -784,12 +859,24 @@
             var hasTranscript = false
             var lastMeterAt = Date.distantPast
             var peakLevelSinceMeter = 0.0
+            var resampler: PCMResampler?
+            var currentRate = 0.0
 
             do {
-              for await chunk in chunkStream {
+              for await packet in packetStream {
                 if Task.isCancelled { return }
-                gate.ingest(decibels: chunk.decibels, durationMs: chunk.durationMs)
-                let level = VoiceMeterMath.decibelLevel(chunk.decibels)
+                if resampler == nil || currentRate != packet.sampleRate {
+                  resampler = PCMResampler(sourceSampleRate: packet.sampleRate)
+                  currentRate = packet.sampleRate
+                }
+                guard let resampler else { continue }
+                let samples = resampler.process(packet.samples)
+                guard !samples.isEmpty else { continue }
+
+                let decibels = VoiceMeterMath.pcmDecibels(samples)
+                let durationMs = Double(samples.count) / 16.0
+                gate.ingest(decibels: decibels, durationMs: durationMs)
+                let level = VoiceMeterMath.decibelLevel(decibels)
                 peakLevelSinceMeter = max(peakLevelSinceMeter, level)
 
                 let now = Date.now
@@ -802,27 +889,35 @@
                   await MainActor.run { [weak self] in
                     guard let self, self.generation == token, !self.finishing else { return }
                     self.onLevel?(emitLevel, elapsed, quiet)
-                    if elapsed >= Self.maxRecordingSeconds {
-                      self.finish()
-                    }
                   }
                 }
 
                 if let snapshot = try await engine.ingest(
-                  chunk.samples, heardSpeech: gate.heardSpeech)
+                  sessionID: token, samples: samples, heardSpeech: gate.heardSpeech)
                 {
                   if !snapshot.committed.isEmpty || !snapshot.tail.isEmpty {
                     hasTranscript = true
                   }
                   await MainActor.run { [weak self] in
                     guard let self, self.generation == token else { return }
-                    self.onPartial?(snapshot.committed, snapshot.tail)
+                    let joined = VoiceContextPhrases.joinSegments(
+                      committed: snapshot.committed,
+                      tail: snapshot.tail,
+                      tailJoinsPrevious: snapshot.tailJoinsPrevious
+                    )
+                    self.lastLiveText = joined.committed + joined.tail
+                    self.onPartial?(snapshot.committed, snapshot.tail, snapshot.tailJoinsPrevious)
                   }
                 }
               }
 
               if Task.isCancelled { return }
-              let finalText = try await engine.finishStreaming()
+              if let tail = resampler?.drain(), !tail.isEmpty {
+                _ = try? await engine.ingest(
+                  sessionID: token, samples: tail, heardSpeech: gate.heardSpeech)
+              }
+              let finalText = try await engine.finishStreaming(
+                sessionID: token, heardSpeech: gate.heardSpeech)
               await MainActor.run { [weak self] in
                 guard let self, self.generation == token else { return }
                 if finalText.isEmpty {
@@ -835,7 +930,12 @@
             } catch {
               await MainActor.run { [weak self] in
                 guard let self, self.generation == token else { return }
-                self.end(.failed)
+                if !self.lastLiveText.isEmpty {
+                  self.onTranscript?(self.lastLiveText)
+                  self.end(.idle)
+                } else {
+                  self.end(.failed)
+                }
               }
             }
           }
@@ -845,12 +945,39 @@
       #endif
     }
 
+    private func installAudioObservers(audio: AVAudioEngine, token: Int) {
+      let notifications: [(Notification.Name, AnyObject?)] = [
+        (AVAudioSession.interruptionNotification, nil),
+        (AVAudioSession.mediaServicesWereResetNotification, nil),
+        (.AVAudioEngineConfigurationChange, audio),
+      ]
+      audioNotifications = notifications.map { name, object in
+        Task { [weak self] in
+          for await _ in NotificationCenter.default.notifications(named: name, object: object) {
+            guard let self, self.generation == token, !Task.isCancelled else { return }
+            self.handleAudioDisruption()
+            return
+          }
+        }
+      }
+    }
+
+    private func handleAudioDisruption() {
+      guard !finishing else { return }
+      if !lastLiveText.isEmpty {
+        finishImmediate()
+      } else {
+        end(.unavailable)
+      }
+    }
+
     func finish() {
       guard audioEngine != nil, !finishing else { return }
       finishing = true
+      maxDurationTask?.cancel()
+      maxDurationTask = nil
       onState?(.transcribing)
       let token = generation
-      // Capture ~120 ms of trailing audio so the last syllable is not clipped on tap/release.
       tailPadTask?.cancel()
       tailPadTask = Task { [weak self] in
         try? await Task.sleep(for: Self.stopTailPadDuration)
@@ -859,18 +986,27 @@
       }
     }
 
+    private func finishImmediate() {
+      guard audioEngine != nil, !finishing else { return }
+      finishing = true
+      maxDurationTask?.cancel()
+      maxDurationTask = nil
+      onState?(.transcribing)
+      releaseMicrophone(finishStream: true)
+    }
+
     private func releaseMicrophone(finishStream: Bool) {
-      interruption?.cancel()
-      interruption = nil
+      for task in audioNotifications { task.cancel() }
+      audioNotifications = []
       if let audioEngine {
         audioEngine.inputNode.removeTap(onBus: 0)
         audioEngine.stop()
       }
       audioEngine = nil
       if finishStream {
-        tapBridge?.finish()
+        packetContinuation?.finish()
       }
-      tapBridge = nil
+      packetContinuation = nil
       if sessionActive {
         try? AVAudioSession.sharedInstance().setActive(
           false, options: .notifyOthersOnDeactivation)
@@ -885,8 +1021,12 @@
     }
 
     func stop() {
+      let cancellingID = generation
       generation += 1
       finishing = false
+      lastLiveText = ""
+      maxDurationTask?.cancel()
+      maxDurationTask = nil
       tailPadTask?.cancel()
       tailPadTask = nil
       downloadTask?.cancel()
@@ -895,7 +1035,7 @@
       streamTask = nil
       releaseMicrophone(finishStream: true)
       Task { [engine] in
-        await engine.cancelStreaming()
+        await engine.cancelStreaming(sessionID: cancellingID)
       }
       onPartial = nil
       onLevel = nil

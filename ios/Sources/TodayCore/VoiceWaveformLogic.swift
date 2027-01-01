@@ -1,11 +1,9 @@
 import Foundation
 
-/// Pure audio metering and waveform math shared by real-time voice input.
 public enum VoiceMeterMath {
   public static let waveformDotHeight: Double = 3
   public static let waveformBarHeight: Double = 26
 
-  /// Computes RMS loudness in decibels for mono Float32 PCM in `[-1, 1]`.
   public static func pcmDecibels(_ samples: [Float]) -> Double {
     guard !samples.isEmpty else { return -.infinity }
     var sum = 0.0
@@ -23,13 +21,11 @@ public enum VoiceMeterMath {
     return 20 * log10(rms)
   }
 
-  /// Maps dB loudness (`[-48, -14]`) into a normalized `[0, 1]` meter level.
   public static func decibelLevel(_ decibels: Double) -> Double {
-    guard !decibels.isNaN else { return 0 }
+    guard decibels.isFinite else { return 0 }
     return min(max((decibels + 48) / 34, 0), 1)
   }
 
-  /// Computes the visual height of a scrolling waveform bar at `age` columns from the newest sample.
   public static func waveformHeight(
     level: Double,
     age: Int,
@@ -43,7 +39,6 @@ public enum VoiceMeterMath {
     return dotHeight + sqrt(strength) * fade * (barHeight - dotHeight)
   }
 
-  /// Clamps and sanitizes raw Float32 PCM samples for TinyASR (`[-1, 1]`, finite).
   public static func sanitizePCM(_ samples: [Float]) -> [Float] {
     samples.map { sample in
       guard sample.isFinite else { return 0 }
@@ -52,7 +47,6 @@ public enum VoiceMeterMath {
   }
 }
 
-/// Adaptive noise-floor gate that distinguishes speech from ambient room noise.
 public struct VoiceSpeechGate: Equatable, Sendable {
   public static let noiseFloorWindowMs: Double = 500
   public static let speechMarginDb: Double = 12
@@ -60,31 +54,39 @@ public struct VoiceSpeechGate: Equatable, Sendable {
   public static let maxThresholdDb: Double = -28
   public static let fallbackThresholdDb: Double = -43
   public static let quietNoticeSeconds: Double = 4
+  public static let minSpeechDurationMs: Double = 150
 
   public private(set) var elapsedMs: Double = 0
   public private(set) var floorDb: Double = .infinity
   public private(set) var peakDb: Double = -.infinity
+  public private(set) var speechMs: Double = 0
 
   public init() {}
 
   public mutating func ingest(decibels: Double, durationMs: Double) {
-    let level = decibels.isNaN ? -.infinity : decibels
-    let inWindow = elapsedMs < Self.noiseFloorWindowMs
     let safeDuration = durationMs.isFinite ? max(0, durationMs) : 0
+    let inWindow = elapsedMs < Self.noiseFloorWindowMs
     elapsedMs += safeDuration
+    guard decibels.isFinite else { return }
+
     if inWindow {
-      floorDb = min(floorDb, level)
+      floorDb = min(floorDb, decibels)
     }
-    peakDb = max(peakDb, level)
+    peakDb = max(peakDb, decibels)
+    if decibels >= thresholdDb {
+      speechMs += safeDuration
+    }
   }
 
   public var thresholdDb: Double {
-    guard elapsedMs >= Self.noiseFloorWindowMs else { return Self.fallbackThresholdDb }
+    guard elapsedMs >= Self.noiseFloorWindowMs, floorDb.isFinite else {
+      return Self.fallbackThresholdDb
+    }
     return min(max(floorDb + Self.speechMarginDb, Self.minThresholdDb), Self.maxThresholdDb)
   }
 
   public var heardSpeech: Bool {
-    peakDb >= thresholdDb
+    speechMs >= Self.minSpeechDurationMs
   }
 
   public func shouldShowQuietNotice(hasTranscript: Bool) -> Bool {
@@ -92,14 +94,61 @@ public struct VoiceSpeechGate: Equatable, Sendable {
   }
 }
 
-/// Gesture intent while holding the microphone button.
+/// Pure decision logic for streaming language detection: trims leading silence to a short pre-roll,
+/// triggers detection once enough speech has accumulated, and throttles `.noSpeech` retries.
+public struct VoiceLanguageDetectionGate: Equatable, Sendable {
+  public static let preRollSamples = 6_400
+  public static let minSpeechSamples = 12_800
+  public static let retryStrideSamples = 3_200
+  public static let maxSpeechBeforeFallbackSamples = 32_000
+
+  public enum Action: Equatable, Sendable {
+    case wait
+    case detect
+    case fallback
+  }
+
+  public private(set) var speechStarted = false
+  public private(set) var speechSamples = 0
+  public private(set) var lastAttemptSpeechSamples = 0
+
+  public init() {}
+
+  public mutating func ingest(
+    sampleCount: Int,
+    heardSpeech: Bool,
+    bufferCount: Int
+  ) -> (trimToPreRoll: Bool, action: Action) {
+    guard sampleCount > 0 else { return (false, .wait) }
+    if heardSpeech {
+      speechStarted = true
+    }
+    if !speechStarted {
+      return (bufferCount > Self.preRollSamples, .wait)
+    }
+    speechSamples += sampleCount
+    if speechSamples >= Self.maxSpeechBeforeFallbackSamples {
+      return (false, .fallback)
+    }
+    guard speechSamples >= Self.minSpeechSamples else {
+      return (false, .wait)
+    }
+    if lastAttemptSpeechSamples == 0
+      || speechSamples - lastAttemptSpeechSamples >= Self.retryStrideSamples
+    {
+      lastAttemptSpeechSamples = speechSamples
+      return (false, .detect)
+    }
+    return (false, .wait)
+  }
+}
+
 public enum VoiceHoldIntent: Equatable, Sendable {
   case keep
   case cancel
   case lock
 }
 
-/// Pure hysteresis math for hold-to-talk slide-left-to-cancel and slide-up-to-lock.
 public enum VoiceHoldGestureMath {
   public static let cancelEnterPt: Double = 60
   public static let cancelExitPt: Double = 38
@@ -126,7 +175,6 @@ public enum VoiceHoldGestureMath {
   }
 }
 
-/// Formats recording duration and near-limit countdown.
 public enum VoiceClockFormat {
   public static let maxDurationSeconds: Double = 90
   public static let warningRemainingSeconds: Int = 15
@@ -151,7 +199,6 @@ public enum VoiceClockFormat {
   }
 }
 
-/// Extracts bounded, deduplicated hotword phrases from planner items for TinyASR context biasing.
 public enum VoiceContextPhrases {
   public static let maxPhrases = 64
   public static let minLength = 2
@@ -186,14 +233,18 @@ public enum VoiceContextPhrases {
     return result
   }
 
-  /// Joins committed and active-tail segments with natural spacing for live display.
-  public static func joinSegments(committed: String, tail: String) -> (
-    committed: String, tail: String
-  ) {
+  public static func joinSegments(
+    committed: String,
+    tail: String,
+    tailJoinsPrevious: Bool? = nil
+  ) -> (committed: String, tail: String) {
     let trimmedCommitted = committed.trimmingCharacters(in: .whitespacesAndNewlines)
     let trimmedTail = tail.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmedCommitted.isEmpty, !trimmedTail.isEmpty else {
       return (trimmedCommitted, trimmedTail)
+    }
+    if let tailJoinsPrevious {
+      return (trimmedCommitted, tailJoinsPrevious ? trimmedTail : " " + trimmedTail)
     }
     let needsSpace =
       trimmedCommitted.last?.isASCII == true && trimmedTail.first?.isASCII == true

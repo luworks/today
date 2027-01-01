@@ -18,7 +18,10 @@
     private final class Dictation: SpeechInputDriving {
       var transcript: (@MainActor (String) -> Void)?
       var status: (@MainActor (VoiceInput.State) -> Void)?
+      var partial: (@MainActor (String, String, Bool?) -> Void)?
+      var level: (@MainActor (Double, TimeInterval, Bool) -> Void)?
       var finishes = 0
+      var stops = 0
 
       func start(
         onTranscript: @escaping @MainActor (String) -> Void,
@@ -28,11 +31,71 @@
         status = onState
         onState(.listening)
       }
+
+      func startStreaming(
+        contextPhrases: [String],
+        onPartial:
+          @escaping @MainActor (_ committed: String, _ tail: String, _ tailJoins: Bool?) ->
+          Void,
+        onLevel:
+          @escaping @MainActor (_ level: Double, _ elapsed: TimeInterval, _ quiet: Bool) ->
+          Void,
+        onTranscript: @escaping @MainActor (String) -> Void,
+        onState: @escaping @MainActor (VoiceInput.State) -> Void
+      ) async {
+        partial = onPartial
+        level = onLevel
+        transcript = onTranscript
+        status = onState
+        onState(.listening)
+      }
+
       func finish() {
         finishes += 1
         status?(.transcribing)
       }
-      func stop() {}
+
+      func stop() {
+        stops += 1
+      }
+    }
+
+    @Test
+    func holdReleaseDuringDownloadCancelsAndQuickVoiceSendParsesTime() async {
+      let driver = Dictation()
+      let voice = VoiceInput(driver: driver)
+      await voice.start(held: true)
+      driver.status?(.downloading(0.4))
+      #expect(voice.isHeld)
+      voice.finish()
+      #expect(voice.state == .idle)
+      #expect(!voice.isHeld)
+      #expect(driver.stops == 1)
+
+      await voice.start(held: true)
+      voice.unlockHold()
+      #expect(!voice.isHeld)
+      driver.partial?("Pay rent", "tomorrow at 3pm", false)
+      #expect(voice.liveCommitted == "Pay rent")
+      #expect(voice.liveTail == "tomorrow at 3pm")
+      voice.finish(andSend: true)
+      driver.transcript?("Pay rent tomorrow at 3pm")
+      driver.status?(.idle)
+      #expect(voice.delivery?.sendImmediately == true)
+
+      let calendar = Calendar(identifier: .gregorian)
+      let now = Date(timeIntervalSince1970: 1_792_314_000)
+      let initialQuick = AskQuickDraft(kind: .reminder, now: now, calendar: calendar)
+      let composer = AskComposerState(quick: initialQuick)
+      composer.insertVoiceTranscript("Pay rent tomorrow at 3pm", now: now, calendar: calendar)
+      #expect(composer.quick != initialQuick)
+      composer.undoVoiceTranscript()
+      #expect(composer.draft.isEmpty)
+      #expect(composer.quick == initialQuick)
+
+      composer.prepareVoiceSend("Pay rent tomorrow at 3pm", now: now, calendar: calendar)
+      #expect(composer.quick != initialQuick)
+      #expect(!composer.focused)
     }
 
     @Test

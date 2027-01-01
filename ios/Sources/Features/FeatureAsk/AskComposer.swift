@@ -6,12 +6,13 @@
   import TodayPlatform
   import UIKit
 
-  /// Isolated composer state so typing keystrokes never re-evaluate `AskView.conversation`.
   @MainActor @Observable
   final class AskComposerState {
     struct VoiceUndo: Equatable {
       let before: String
       let after: String
+      let beforeQuick: AskQuickDraft?
+      let afterQuick: AskQuickDraft?
     }
 
     var draft = ""
@@ -30,19 +31,37 @@
       focused = true
     }
 
-    func insertVoiceTranscript(_ text: String) {
+    func insertVoiceTranscript(_ text: String, now: Date, calendar: Calendar) {
       guard !text.isEmpty else { return }
       let before = draft
+      let beforeQuick = quick
       insertTranscript(text)
-      voiceUndo = VoiceUndo(before: before, after: draft)
+      if var nextQuick = quick {
+        _ = nextQuick.read(draft, now: now, calendar: calendar)
+        quick = nextQuick
+      }
+      voiceUndo = VoiceUndo(
+        before: before, after: draft, beforeQuick: beforeQuick, afterQuick: quick)
+    }
+
+    func prepareVoiceSend(_ text: String, now: Date, calendar: Calendar) {
+      guard !text.isEmpty else { return }
+      insertTranscript(text)
+      if var nextQuick = quick {
+        _ = nextQuick.read(draft, now: now, calendar: calendar)
+        quick = nextQuick
+      }
+      focused = false
+      voiceUndo = nil
     }
 
     func undoVoiceTranscript() {
-      guard let undo = voiceUndo, draft == undo.after else {
+      guard let undo = voiceUndo, draft == undo.after, quick == undo.afterQuick else {
         voiceUndo = nil
         return
       }
       draft = undo.before
+      quick = undo.beforeQuick
       voiceUndo = nil
       focused = true
     }
@@ -110,6 +129,7 @@
           VoiceLiveTranscriptPanel(
             committed: voice.liveCommitted,
             tail: voice.liveTail,
+            tailJoinsPrevious: voice.liveTailJoins,
             isQuiet: voice.isQuiet,
             isHeld: voice.isHeld,
             canEditTap: voice.state == .listening && !voice.isHeld,
@@ -121,7 +141,7 @@
           .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
         }
         if isPresented, !voice.state.busy, let undo = composer.voiceUndo,
-          undo.after == composer.draft
+          undo.after == composer.draft, undo.afterQuick == composer.quick
         {
           HStack(spacing: 8) {
             Button {
@@ -280,15 +300,19 @@
           composer.quick = next
         }
       }
+      .onChange(of: composer.quick) { _, nextQuick in
+        if let undo = composer.voiceUndo, nextQuick != undo.afterQuick {
+          composer.voiceUndo = nil
+        }
+      }
       .onChange(of: voice.delivery) { _, delivery in
         guard isPresented, let delivery else { return }
         voice.consumeDelivery()
         if delivery.sendImmediately {
-          composer.insertTranscript(delivery.text)
-          composer.focused = false
+          composer.prepareVoiceSend(delivery.text, now: now(), calendar: runtime.calendar)
           onSend(composer.draft)
         } else {
-          composer.insertVoiceTranscript(delivery.text)
+          composer.insertVoiceTranscript(delivery.text, now: now(), calendar: runtime.calendar)
         }
       }
     }

@@ -8,6 +8,7 @@
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let committed: String
     let tail: String
+    let tailJoinsPrevious: Bool?
     let isQuiet: Bool
     let isHeld: Bool
     let canEditTap: Bool
@@ -18,11 +19,12 @@
     private static let bottomAnchorID = "voice-live-bottom"
 
     var body: some View {
-      let joined = VoiceContextPhrases.joinSegments(committed: committed, tail: tail)
+      let joined = VoiceContextPhrases.joinSegments(
+        committed: committed, tail: tail, tailJoinsPrevious: tailJoinsPrevious)
       let hasText = !joined.committed.isEmpty || !joined.tail.isEmpty
       let totalChars = joined.committed.count + joined.tail.count
 
-      HStack(alignment: .top, spacing: 6) {
+      HStack(alignment: .top, spacing: 4) {
         ScrollViewReader { proxy in
           ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 0) {
@@ -36,6 +38,8 @@
                   .onTapGesture {
                     if canEditTap { onTapToEdit() }
                   }
+                  .accessibilityAddTraits(canEditTap ? .isButton : [])
+                  .accessibilityHint(canEditTap ? "Stops recording and edits this text." : "")
               } else if isQuiet {
                 Text("Listening… speak now")
                   .font(.subheadline)
@@ -71,7 +75,7 @@
             )
             .font(.caption.weight(.semibold))
             .foregroundStyle(.secondary)
-            .frame(width: 36, height: 36)
+            .frame(width: 44, height: 44)
             .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
@@ -86,7 +90,6 @@
           .strokeBorder(Color(.separator).opacity(0.35), lineWidth: 0.5)
           .allowsHitTesting(false)
       }
-      .accessibilityElement(children: .combine)
       .accessibilityIdentifier("ask-voice-live-transcript")
     }
   }
@@ -343,8 +346,10 @@
     let onHoldIntentChange: (VoiceHoldIntent) -> Void
     let onHoldRelease: (VoiceHoldIntent) -> Void
 
+    @GestureState private var isTouching = false
     @State private var isPressed = false
     @State private var didStartHold = false
+    @State private var latestTranslation: CGSize = .zero
     @State private var holdTask: Task<Void, Never>?
 
     private static let holdActivationDelay: Duration = .milliseconds(220)
@@ -358,7 +363,11 @@
         .contentShape(Rectangle())
         .gesture(
           DragGesture(minimumDistance: 0)
+            .updating($isTouching) { _, state, _ in
+              state = true
+            }
             .onChanged { value in
+              latestTranslation = value.translation
               if !isPressed {
                 isPressed = true
                 didStartHold = false
@@ -368,26 +377,27 @@
                   guard !Task.isCancelled, isPressed, !voice.state.busy else { return }
                   didStartHold = true
                   onHoldStart()
+                  updateIntent(from: latestTranslation)
                 }
               }
               guard didStartHold else { return }
-              let left = max(0, Double(-value.translation.width))
-              let up = max(0, Double(-value.translation.height))
-              let next = VoiceHoldGestureMath.nextIntent(
-                left: left, up: up, current: voice.holdIntent, lockEnabled: true)
-              if next != voice.holdIntent {
-                onHoldIntentChange(next)
-              }
+              updateIntent(from: value.translation)
             }
             .onEnded { value in
               holdTask?.cancel()
               holdTask = nil
               let wasHold = didStartHold
-              let finalIntent = voice.holdIntent
               isPressed = false
               didStartHold = false
+              latestTranslation = .zero
 
               if wasHold {
+                let finalIntent = VoiceHoldGestureMath.nextIntent(
+                  left: max(0, Double(-value.translation.width)),
+                  up: max(0, Double(-value.translation.height)),
+                  current: voice.holdIntent,
+                  lockEnabled: true
+                )
                 onHoldRelease(finalIntent)
               } else if !voice.state.busy {
                 let drift = hypot(value.translation.width, value.translation.height)
@@ -397,6 +407,18 @@
               }
             }
         )
+        .onChange(of: isTouching) { _, touching in
+          guard !touching, isPressed else { return }
+          holdTask?.cancel()
+          holdTask = nil
+          let wasHold = didStartHold
+          isPressed = false
+          didStartHold = false
+          latestTranslation = .zero
+          if wasHold, voice.isHeld {
+            onHoldRelease(.cancel)
+          }
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel("Dictate")
@@ -407,6 +429,18 @@
           if !voice.state.busy { onTapStart() }
         }
         .accessibilityIdentifier("ask-mic")
+    }
+
+    private func updateIntent(from translation: CGSize) {
+      let next = VoiceHoldGestureMath.nextIntent(
+        left: max(0, Double(-translation.width)),
+        up: max(0, Double(-translation.height)),
+        current: voice.holdIntent,
+        lockEnabled: true
+      )
+      if next != voice.holdIntent {
+        onHoldIntentChange(next)
+      }
     }
   }
 #endif

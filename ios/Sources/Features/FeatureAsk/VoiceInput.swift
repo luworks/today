@@ -12,9 +12,12 @@
       onState: @escaping @MainActor (VoiceInput.State) -> Void) async
     func startStreaming(
       contextPhrases: [String],
-      onPartial: @escaping @MainActor (_ committed: String, _ tail: String) -> Void,
+      onPartial:
+        @escaping @MainActor (_ committed: String, _ tail: String, _ tailJoins: Bool?) ->
+        Void,
       onLevel:
-        @escaping @MainActor (_ level: Double, _ elapsed: TimeInterval, _ quiet: Bool) -> Void,
+        @escaping @MainActor (_ level: Double, _ elapsed: TimeInterval, _ quiet: Bool) ->
+        Void,
       onTranscript: @escaping @MainActor (String) -> Void,
       onState: @escaping @MainActor (VoiceInput.State) -> Void) async
     func prewarm()
@@ -25,9 +28,12 @@
   extension SpeechInputDriving {
     package func startStreaming(
       contextPhrases: [String],
-      onPartial: @escaping @MainActor (_ committed: String, _ tail: String) -> Void,
+      onPartial:
+        @escaping @MainActor (_ committed: String, _ tail: String, _ tailJoins: Bool?) ->
+        Void,
       onLevel:
-        @escaping @MainActor (_ level: Double, _ elapsed: TimeInterval, _ quiet: Bool) -> Void,
+        @escaping @MainActor (_ level: Double, _ elapsed: TimeInterval, _ quiet: Bool) ->
+        Void,
       onTranscript: @escaping @MainActor (String) -> Void,
       onState: @escaping @MainActor (VoiceInput.State) -> Void
     ) async {
@@ -65,6 +71,7 @@
     package private(set) var delivery: Delivery?
     package private(set) var liveCommitted = ""
     package private(set) var liveTail = ""
+    package private(set) var liveTailJoins: Bool?
     package private(set) var level: Double = 0
     package private(set) var waveform: [Double] = Array(repeating: 0, count: waveformCapacity)
     package private(set) var elapsed: TimeInterval = 0
@@ -88,15 +95,20 @@
     }
 
     package func finish(andSend: Bool = false) {
+      let wasHeld = isHeld
       isHeld = false
       holdIntent = .keep
-      if state == .requesting {
+      switch state {
+      case .requesting:
         stop()
-        return
+      case .downloading:
+        if wasHeld { stop() }
+      case .listening:
+        sendAfterFinish = andSend
+        driver.finish()
+      default:
+        break
       }
-      guard state == .listening else { return }
-      sendAfterFinish = andSend
-      driver.finish()
     }
 
     package func unlockHold() {
@@ -113,15 +125,21 @@
     }
 
     func startFromTap(contextPhrases: [String] = [], held: Bool = false) {
-      let token = generation
+      guard !state.busy else { return }
+      let token = beginSession(held: held)
       Task { [weak self] in
         guard let self, self.generation == token else { return }
-        await start(contextPhrases: contextPhrases, held: held)
+        await runDriver(token: token, contextPhrases: contextPhrases)
       }
     }
 
     package func start(contextPhrases: [String] = [], held: Bool = false) async {
       guard !state.busy else { return }
+      let token = beginSession(held: held)
+      await runDriver(token: token, contextPhrases: contextPhrases)
+    }
+
+    private func beginSession(held: Bool) -> Int {
       generation += 1
       let token = generation
       state = .requesting
@@ -129,6 +147,7 @@
       delivery = nil
       liveCommitted = ""
       liveTail = ""
+      liveTailJoins = nil
       level = 0
       waveform = Array(repeating: 0, count: Self.waveformCapacity)
       elapsed = 0
@@ -136,13 +155,17 @@
       isHeld = held
       holdIntent = .keep
       sendAfterFinish = false
+      return token
+    }
 
+    private func runDriver(token: Int, contextPhrases: [String]) async {
       await driver.startStreaming(
         contextPhrases: contextPhrases,
-        onPartial: { [weak self] committed, tail in
+        onPartial: { [weak self] committed, tail, tailJoins in
           guard let self, self.generation == token else { return }
           self.liveCommitted = committed
           self.liveTail = tail
+          self.liveTailJoins = tailJoins
           if !committed.isEmpty || !tail.isEmpty {
             self.isQuiet = false
           }
@@ -186,6 +209,7 @@
       delivery = nil
       liveCommitted = ""
       liveTail = ""
+      liveTailJoins = nil
       level = 0
       waveform = Array(repeating: 0, count: Self.waveformCapacity)
       elapsed = 0
@@ -196,7 +220,7 @@
     }
   }
 
-  /// Only a deliberate microphone tap starts capture. No speech recognition runs on the device.
+  /// Cloud fallback recorder driver used when remote transcription is explicitly wired.
   @MainActor
   package final class LiveSpeechInputDriver: NSObject, SpeechInputDriving, AVAudioRecorderDelegate {
     private var recorder: AVAudioRecorder?
@@ -217,7 +241,6 @@
     ) async {
       stop()
       #if targetEnvironment(simulator)
-        // CoreAudio input can deadlock in the simulator.
         onState(.unavailable)
       #else
         guard let bearer = AIService.bearer else {
@@ -253,7 +276,6 @@
           try FileManager.default.setAttributes(
             [.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)
           guard audio.record(forDuration: 90) else { return end(.unavailable) }
-          // An interrupted recorder does not receive the normal completion delegate callback.
           interruption = Task { [weak self] in
             for await _ in NotificationCenter.default.notifications(
               named: AVAudioSession.interruptionNotification)

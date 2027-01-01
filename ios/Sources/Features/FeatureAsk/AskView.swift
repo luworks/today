@@ -635,14 +635,16 @@
       if let tasks = try? context.fetch(taskFetch) {
         titles.append(contentsOf: tasks.map(\.title))
       }
+      let todayStart = runtime.calendar.startOfDay(for: now())
       var eventFetch = FetchDescriptor<OneEvent>(
-        sortBy: [SortDescriptor(\.start, order: .reverse)]
+        predicate: #Predicate { $0.end >= todayStart },
+        sortBy: [SortDescriptor(\.start)]
       )
       eventFetch.fetchLimit = 24
       if let events = try? context.fetch(eventFetch) {
         titles.append(contentsOf: events.map(\.title))
       }
-      var alarmFetch = FetchDescriptor<OneAlarm>()
+      var alarmFetch = FetchDescriptor<OneAlarm>(predicate: #Predicate { $0.isOn })
       alarmFetch.fetchLimit = 12
       if let alarms = try? context.fetch(alarmFetch) {
         titles.append(contentsOf: alarms.map(\.label))
