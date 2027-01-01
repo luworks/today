@@ -435,6 +435,9 @@
         while let previous = activeGeneration {
           previous.task.cancel()
           _ = try? await previous.task.value
+          if activeGeneration?.id == previous.id {
+            activeGeneration = nil
+          }
           try Task.checkCancellation()
           guard generationSequence == genID else { throw CancellationError() }
           guard loadGeneration == loadGen else { throw EngineError.unloaded }
