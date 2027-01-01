@@ -181,7 +181,7 @@ public enum LocalPlanner {
 
   private static let changeCue =
     "\(LocalActions.deleteCue)|\(LocalActions.doneCue)|\(LocalActions.reopenCue)|\(LocalActions.onCue)|\(LocalActions.offCue)"
-    + #"|改|推迟|延后|延期|提前|挪|移|调|换|重命名|放到|把|\b(?:move|change|reschedule|push|postpone|delay|shift|make|rename|snooze|put|bring|instead|edit|update|turn|switch)\b"#
+    + #"|[完好掉]了|已经?|\b(?:finished|completed)\b|改|推迟|延后|延期|提前|挪|移|调|换|重命名|放到|把|\b(?:move|change|reschedule|push|postpone|delay|shift|make|rename|snooze|put|bring|instead|edit|update|turn|switch)\b"#
   private static let addLead =
     #"提醒我|叫我|叫醒我|添加|新建|新增|加(?:一?个|一?条)|(?:设|定)(?:一?个|置)|记(?:一?下|得|住)|\b(?:remind|wake) me\b|\b(?:add|create|schedule|book|new)\b|\bset (?:an?|another|up)\b|\bput .+ on (?:my|the) calendar\b"#
   private static let existingCue =

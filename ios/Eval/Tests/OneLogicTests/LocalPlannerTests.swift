@@ -122,7 +122,8 @@ import Testing
   @Test(arguments: [
     "Delete Gym", "Move Gym to tomorrow at 5pm", "把浇水的那个改到下午五点吧", "把买牛奶加到明天",
     "Set Gym to 5pm", "Remind me about Gym at 6 instead of 5", "Turn the gym alarm off",
-    "取消看牙医", "买牛奶做完了", "提醒我交房租的那个推迟到5点",
+    "取消看牙医", "买牛奶做完了", "报告写完了", "I bought milk", "Cancel my 3pm meeting tomorrow",
+    "删掉明天3点的会", "Delete the 7am alarm", "关掉7点的闹钟", "Mark Gym as incomplete", "提醒我交房租的那个推迟到5点",
   ])
   func aChangeIsNeverTakenForSomethingNew(_ text: String) {
     #expect(!LocalPlanner.clearlyAdds(text))

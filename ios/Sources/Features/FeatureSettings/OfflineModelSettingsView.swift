@@ -14,7 +14,7 @@
           LabeledContent("Status", value: controller.state.statusLabel)
         } footer: {
           Text(
-            "Runs locally on your iPhone with Apple MLX when you are offline or not signed in to Luna AI. Adds, changes, and deletes what you clearly ask for, with Undo, answers questions about your plans, and chats. It has no internet, and it can be wrong more often than Luna AI."
+            "Runs locally on your iPhone with Apple MLX when you are offline or not signed in to Luna AI. Adds what you clearly ask for, with Undo; changes and deletes wait for you to tap Apply. Answers questions about your plans, and chats. It has no internet, and it can be wrong more often than Luna AI."
           )
         }
 
