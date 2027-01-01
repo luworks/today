@@ -73,7 +73,9 @@ struct VoiceWaveformLogicTests {
     #expect(VoiceHoldGestureMath.nextIntent(left: 0, up: 82, current: .keep) == .lock)
     #expect(VoiceHoldGestureMath.nextIntent(left: 0, up: 60, current: .lock) == .lock)
     #expect(VoiceHoldGestureMath.nextIntent(left: 0, up: 54, current: .lock) == .keep)
-    #expect(VoiceHoldGestureMath.nextIntent(left: 0, up: 100, current: .keep, lockEnabled: false) == .keep)
+    #expect(
+      VoiceHoldGestureMath.nextIntent(left: 0, up: 100, current: .keep, lockEnabled: false) == .keep
+    )
   }
 
   @Test

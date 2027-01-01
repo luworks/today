@@ -473,7 +473,8 @@
         let finalWords = committed.isEmpty ? (partialOpen + partialTail) : committed
         return Word.render(finalWords).trimmingCharacters(in: .whitespacesAndNewlines)
 
-      case .streaming(let recognizer, let pendingPCM, var committed, var partialOpen, var partialTail):
+      case .streaming(
+        let recognizer, let pendingPCM, var committed, var partialOpen, var partialTail):
         if !pendingPCM.isEmpty {
           let events = try recognizer.push(pendingPCM)
           apply(
@@ -502,7 +503,8 @@
       let recognizer = try model.makeStreamingRecognizer(
         language: language, beamWidth: 4, lowCPU: false)
       if !contextPhrases.isEmpty {
-        try? recognizer.setContextPhrases(Array(contextPhrases.prefix(VoiceContextPhrases.maxPhrases)))
+        try? recognizer.setContextPhrases(
+          Array(contextPhrases.prefix(VoiceContextPhrases.maxPhrases)))
       }
       return recognizer
     }
@@ -673,7 +675,8 @@
     func startStreaming(
       contextPhrases: [String],
       onPartial: @escaping @MainActor (_ committed: String, _ tail: String) -> Void,
-      onLevel: @escaping @MainActor (_ level: Double, _ elapsed: TimeInterval, _ quiet: Bool) -> Void,
+      onLevel:
+        @escaping @MainActor (_ level: Double, _ elapsed: TimeInterval, _ quiet: Bool) -> Void,
       onTranscript: @escaping @MainActor (String) -> Void,
       onState: @escaping @MainActor (VoiceInput.State) -> Void
     ) async {

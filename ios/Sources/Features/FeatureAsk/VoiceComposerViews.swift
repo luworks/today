@@ -400,7 +400,9 @@
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel("Dictate")
-        .accessibilityHint("Tap for hands-free dictation, or press and hold to speak on this iPhone.")
+        .accessibilityHint(
+          "Tap for hands-free dictation, or press and hold to speak on this iPhone."
+        )
         .accessibilityAction {
           if !voice.state.busy { onTapStart() }
         }

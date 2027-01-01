@@ -120,7 +120,9 @@
           )
           .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
         }
-        if isPresented, !voice.state.busy, let undo = composer.voiceUndo, undo.after == composer.draft {
+        if isPresented, !voice.state.busy, let undo = composer.voiceUndo,
+          undo.after == composer.draft
+        {
           HStack(spacing: 8) {
             Button {
               voiceSelectionHaptic += 1

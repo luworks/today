@@ -187,7 +187,9 @@ public enum VoiceContextPhrases {
   }
 
   /// Joins committed and active-tail segments with natural spacing for live display.
-  public static func joinSegments(committed: String, tail: String) -> (committed: String, tail: String) {
+  public static func joinSegments(committed: String, tail: String) -> (
+    committed: String, tail: String
+  ) {
     let trimmedCommitted = committed.trimmingCharacters(in: .whitespacesAndNewlines)
     let trimmedTail = tail.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmedCommitted.isEmpty, !trimmedTail.isEmpty else {

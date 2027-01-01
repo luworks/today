@@ -13,7 +13,8 @@
     func startStreaming(
       contextPhrases: [String],
       onPartial: @escaping @MainActor (_ committed: String, _ tail: String) -> Void,
-      onLevel: @escaping @MainActor (_ level: Double, _ elapsed: TimeInterval, _ quiet: Bool) -> Void,
+      onLevel:
+        @escaping @MainActor (_ level: Double, _ elapsed: TimeInterval, _ quiet: Bool) -> Void,
       onTranscript: @escaping @MainActor (String) -> Void,
       onState: @escaping @MainActor (VoiceInput.State) -> Void) async
     func prewarm()
@@ -25,7 +26,8 @@
     package func startStreaming(
       contextPhrases: [String],
       onPartial: @escaping @MainActor (_ committed: String, _ tail: String) -> Void,
-      onLevel: @escaping @MainActor (_ level: Double, _ elapsed: TimeInterval, _ quiet: Bool) -> Void,
+      onLevel:
+        @escaping @MainActor (_ level: Double, _ elapsed: TimeInterval, _ quiet: Bool) -> Void,
       onTranscript: @escaping @MainActor (String) -> Void,
       onState: @escaping @MainActor (VoiceInput.State) -> Void
     ) async {
