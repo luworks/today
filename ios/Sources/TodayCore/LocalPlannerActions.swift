@@ -34,8 +34,9 @@ struct LocalActions {
   static let deleteCue =
     #"删(?:除|掉|了)?|取消|去掉|不要了|不用提醒|别(?:再)?提醒|不要(?:再)?提醒|\b(?:delete|remove|cancel|drop|get rid)\b|(?:don['’]?t|do not|no need to) remind"#
   static let doneCue =
-    #"完成|做完|搞定|办好|办完|买好了|买了|交了|做了|弄完|标记?|勾|\bdone\b|finish(?:ed)?|completed?|check(?:ed)? off|\bmark\b|\bi (?:already )?(?:bought|did|paid|called|sent)\b"#
-  static let reopenCue = #"重新打开|没(?:有)?(?:做|完成)|未完成|取消完成|reopen|not done|undone|uncheck|unmark"#
+    #"完成|做完|搞定|办好|办完|买好了|买了|交了|做了|弄完|标记?|勾|\bdone\b|\bfinish(?:ed)?\b|\bcompleted?\b|check(?:ed)? off|\bmark\b|\bi (?:already )?(?:bought|did|paid|called|sent)\b"#
+  static let reopenCue =
+    #"重新打开|没(?:有)?(?:做|完成)|未完成|取消完成|reopen|not done|undone|incomplete|uncheck|unmark"#
   static let onCue = #"打开|开启|启用|开一?下|turn (?:\S+ ){0,6}?on\b|enable|switch (?:\S+ ){0,6}?on\b"#
   static let offCue = #"关掉|关闭|关上|关了|停用|turn (?:\S+ ){0,6}?off\b|disable|switch (?:\S+ ){0,6}?off\b"#
   static let renameCue =
@@ -781,9 +782,15 @@ struct LocalActions {
           ask("是要取消，还是改时间？", "Do you want to cancel it or move it?"))
       }
     } else {
+      let completes =
+        draft.verb == "done" && marks && !LocalPlanner.has(order, Self.unfinishedCue)
+      if completes { moved = nil }
       if let moved { scope = moved.scope }
-      let listed = moved.flatMap { list(in: "放到 " + $0.target) } ?? list(in: order)
-      if let moved, parsed(moved.target).repeatRule != nil {
+      let listed =
+        completes ? nil : moved.flatMap { list(in: "放到 " + $0.target) } ?? list(in: order)
+      if completes {
+        fields = ["done": true]
+      } else if let moved, parsed(moved.target).repeatRule != nil {
         fields = ["repeat": .string(moved.target)]
       } else if let moved, movesTime {
         fields = ["when_text": .string(moved.target)]
@@ -1195,7 +1202,7 @@ struct LocalActions {
     var rest = text
     for pattern in [
       deleteCue, doneCue, reopenCue, onCue, offCue, editCue,
-      #"算了|其实|还是|对了|不对|闹[钟铃]|\b(?:never ?mind|actually|oh|sorry|wait|no|just|instead|ok(?:ay)?)\b|提醒|会议|日程|\b(?:alarm|reminder|task|event|meeting|appointment)s?\b"#,
+      #"算了|其实|还是|对了|不对|闹[钟铃]|\b(?:never ?mind|actually|oh|sorry|wait|no|just|instead|as|ok(?:ay)?)\b|提醒|会议|日程|\b(?:alarm|reminder|task|event|meeting|appointment)s?\b"#,
       pronoun,
     ] {
       rest = RegexCache.replacingMatches(pattern, in: rest, with: " ", caseInsensitive: true)

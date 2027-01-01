@@ -362,6 +362,43 @@ import Testing
     }
   }
 
+  @Test(arguments: [
+    ("Mark Gym as incomplete", "undone", 0), ("Mark all reminders in Work done", "done", 1),
+    ("Mark all my reminders for tomorrow as done", "done", 1),
+  ])
+  func completingIsNeverReadAsAMove(_ said: String, verb: String, count: Int) {
+    var gym = reminder("t1", "Gym", "Thu 2026-12-17 15:00")
+    if case .object(var fields) = gym {
+      fields["list"] = "Work"
+      gym = .object(fields)
+    }
+    let result = run(
+      said, agenda: [gym, reminder("t2", "Pay rent", "Wed 2026-12-16 15:00")],
+      #"{"actions":[{"do":"\#(verb)","id":"t1"}]}"#)
+    #expect(result.calls.count == count)
+    for call in result.calls {
+      #expect(arguments(call).contains("t1") && arguments(call).contains(#""done":true"#))
+    }
+  }
+
+  @Test func aCardThatWaitsSaysSo() {
+    let call = LocalPlanner.call("propose_delete", ["id": "t1", "scope": "this"])
+    let step = LocalPlanner.next(
+      input: [
+        AgentItem.userMessage("删除买牛奶"), call,
+        AgentItem.functionCallOutput(
+          callID: call["call_id"]?.string ?? "",
+          output: JSONValue.object([
+            "proposal_id": "p1", "status": "shown_to_user", "applied_after_reply": false,
+          ]).text),
+      ], generations: [], now: now, calendar: calendar)
+    guard case .items(let items) = step else {
+      Issue.record("expected a closing message")
+      return
+    }
+    #expect(items.compactMap(text(of:)).first == AgentReply.cardsReady(1, chinese: true))
+  }
+
   @Test func deletingOneAndMovingAnotherStillWorks() {
     let result = run(
       "取消看牙医，把买牛奶改到明天下午4点",

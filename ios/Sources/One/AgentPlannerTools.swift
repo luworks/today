@@ -19,10 +19,11 @@
     package var askedForAction: Bool
     /// Settings > AI Changes is Preview First.
     package var previewFirst: Bool
+    package var onDeviceModel: Bool
 
     package init(
       text: String, chinese: Bool, runID: String, words: ActionPolicy.Words = .user,
-      previewFirst: Bool = false
+      previewFirst: Bool = false, onDeviceModel: Bool = false
     ) {
       self.text = text
       self.chinese = chinese
@@ -31,6 +32,7 @@
       self.reportedSpeech = FastLane.isReportedSpeech(text)
       self.askedForAction = ActionPolicy.asksForAction(text)
       self.previewFirst = previewFirst
+      self.onDeviceModel = onDeviceModel
     }
   }
 
@@ -73,6 +75,7 @@
     /// Set from the turn when the card is shown (`AgentTurn.askedForAction`).
     package var askedForAction = false
     package var previewFirst = false
+    package var onDeviceModel = false
     package var isBulkDelete = false
 
     package var kind: ActionPolicy.Kind {
@@ -102,7 +105,7 @@
         tool: isDelete ? .proposeDelete : .proposeEdit, source: .agent, kind: kind,
         fields: fields, askedForAction: askedForAction, userAskedToMoveEvent: userAskedToMove,
         attendees: live ?? attendees, changedSincePreview: changed, previewFirst: previewFirst,
-        isBulkDelete: isBulkDelete)
+        isBulkDelete: isBulkDelete, onDeviceModel: onDeviceModel)
     }
   }
 
@@ -1415,6 +1418,7 @@
       var change = change
       change.askedForAction = turn.askedForAction
       change.previewFirst = turn.previewFirst
+      change.onDeviceModel = turn.onDeviceModel
       let tier = ActionPolicy.tier(change.request())
       if case .refuse(let reason) = tier {
         let hint: String
@@ -1560,7 +1564,8 @@
       let priorDeleteInRun = book.entries.contains {
         $0.run == turn.runID && $0.tool == .proposeDelete
       }
-      let isBulkDelete = Editing.mentionsEverything(turn.text) || priorDeleteInRun
+      let isBulkDelete =
+        !turn.onDeviceModel && Editing.mentionsEverything(turn.text) || priorDeleteInRun
       if isBulkDelete {
         return AgentToolOutcome([
           "error": "refused", "reason": .string(ActionPolicy.Refusal.bulkDelete.rawValue),
@@ -1673,7 +1678,8 @@
       let tier = ActionPolicy.tier(
         .init(
           tool: .proposeTidy, source: .agent, words: turn.words, kind: .reminder, fields: [.due],
-          askedForAction: turn.askedForAction, previewFirst: turn.previewFirst))
+          askedForAction: turn.askedForAction, previewFirst: turn.previewFirst,
+          onDeviceModel: turn.onDeviceModel))
       let opened = book.open(tool: .proposeTidy, kind: "reminder", tier: tier, run: turn.runID)
       let card = AgentCard(
         id: opened.id, body: .tidy(rows), tier: tier, why: why(a), chinese: turn.chinese)

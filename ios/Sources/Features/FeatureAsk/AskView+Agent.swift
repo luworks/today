@@ -65,7 +65,8 @@
       session.filingLists = nil
       session.tools.turn = AgentTurn(
         text: text, chinese: chinese, runID: runID,
-        previewFirst: previewOnly || previewsFirst || FastLane.hasMaterialCorrection(text))
+        previewFirst: previewOnly || previewsFirst || FastLane.hasMaterialCorrection(text),
+        onDeviceModel: offline != nil)
       if session.tools.history.needsCompaction || session.tools.history.items.isEmpty {
         compactAgentHistory(session, save: false)
       }

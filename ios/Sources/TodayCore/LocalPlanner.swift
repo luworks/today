@@ -419,6 +419,7 @@ struct LocalTurn {
     guard !proposals.isEmpty else { return nil }
     var errors: [String] = []
     var shown = 0
+    var waiting = 0
     for call in proposals {
       guard let output = outputs[call.id] else { continue }
       for result in output["results"]?.array ?? [output] {
@@ -428,10 +429,16 @@ struct LocalTurn {
           errors.append(error)
         } else {
           shown += 1
+          if output["applied_after_reply"]?.bool == false
+            || result["applied_after_reply"]?.bool == false
+          {
+            waiting += 1
+          }
         }
       }
     }
     guard let error = errors.first else {
+      if waiting > 0 { return AgentReply.cardsReady(waiting, chinese: chinese) }
       return say("好的，请看上面的卡片。", "Very well. Please see the card above.")
     }
     let message: String

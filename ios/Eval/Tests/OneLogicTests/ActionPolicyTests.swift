@@ -30,6 +30,18 @@ final class ActionPolicyTests: XCTestCase {
       .refuse(.readOnlyTool))
   }
 
+  func testTheOnDeviceModelNeverChangesAnExistingItemByItself() {
+    for kind in [ActionPolicy.Kind.reminder, .event, .alarm] {
+      for tool in AgentTool.allCases where tool.isWrite {
+        let tier = ActionPolicy.tier(
+          R(
+            tool: tool, source: .agent, kind: kind, fields: [.start], askedForAction: true,
+            userAskedToMoveEvent: true, onDeviceModel: true))
+        XCTAssertEqual(tier, tool == .proposeCreate ? .direct : .preview, "\(tool) \(kind)")
+      }
+    }
+  }
+
   // MARK: Principle 1: clear requests are applied with Undo (owner decision 2026-11-02)
 
   func testAClearRequestInTheUsersOwnWordsIsAppliedWithUndo() {

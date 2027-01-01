@@ -103,6 +103,7 @@ public enum ActionPolicy {
     public var previewFirst: Bool
     /// Deleting multiple items or acting on an "all / everything" delete request is forbidden (§1.3).
     public var isBulkDelete: Bool
+    public var onDeviceModel: Bool
 
     public init(
       tool: AgentTool, source: Source, words: Words = .user, kind: Kind,
@@ -110,7 +111,7 @@ public enum ActionPolicy {
       userAskedToMoveEvent: Bool = false, attendees: Int = 0, affectsSeries: Bool = false,
       fromNote: Bool = false, viaMakeTask: Bool = false, fromAlarmStop: Bool = false,
       changedSincePreview: Bool = false, reportedSpeech: Bool = false, previewFirst: Bool = false,
-      isBulkDelete: Bool = false
+      isBulkDelete: Bool = false, onDeviceModel: Bool = false
     ) {
       self.tool = tool
       self.source = source
@@ -128,6 +129,7 @@ public enum ActionPolicy {
       self.reportedSpeech = reportedSpeech
       self.previewFirst = previewFirst
       self.isBulkDelete = isBulkDelete
+      self.onDeviceModel = onDeviceModel
     }
   }
 
@@ -213,7 +215,7 @@ public enum ActionPolicy {
     // Owner decision 2026-11-02: a clear request in the user's own words is applied right after the
     // reply, with Undo. Questions, chit-chat and words written by others only get a preview.
     if r.words == .user, r.askedForAction, r.source == .fastLane || r.source == .agent {
-      return r.previewFirst ? .preview : .direct
+      return r.previewFirst || (r.onDeviceModel && effect != .create) ? .preview : .direct
     }
     // Principle 6 needs no rule of its own: nothing here moves an overdue item without being asked.
     return .preview

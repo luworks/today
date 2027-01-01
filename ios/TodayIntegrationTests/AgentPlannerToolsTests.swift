@@ -257,6 +257,28 @@
     }
 
     @Test
+    func theOnDeviceModelOnlyPreparesChangesToExistingItems() async throws {
+      let a = try AgentFixture()
+      defer { a.dispose() }
+      let task = a.task("Dentist", due: a.now.addingTimeInterval(3600))
+      try a.context.save()
+      for (index, step) in [
+        ("move the dentist to 4pm", "propose_edit", ["when_text": "4pm"]),
+        ("取消今天的会", "propose_delete", ["scope": "this"]),
+      ].enumerated() {
+        a.tools.turn = AgentTurn(
+          text: step.0, chinese: false, runID: "local\(index)", onDeviceModel: true)
+        var arguments: [String: JSONValue] = step.2.mapValues { .string($0) }
+        arguments["id"] = .string(a.tools.id(for: task))
+        let shown = await a.call(step.1, .object(arguments))
+        #expect(shown["status"]?.string == "shown_to_user")
+        #expect(shown["applied_after_reply"]?.bool == false)
+      }
+      #expect(task.title == "Dentist")
+      #expect(try a.rows().isEmpty)
+    }
+
+    @Test
     func aCurrentReminderCardAppliesRecordsAndUndoes() async throws {
       let a = try AgentFixture()
       defer { a.dispose() }
