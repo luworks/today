@@ -415,7 +415,8 @@
       }
 
       func generateJSON(
-        for text: String, directory: URL, isAppActive: @Sendable () async -> Bool
+        for text: String, instructions: String, directory: URL,
+        isAppActive: @Sendable () async -> Bool
       ) async throws -> String {
         idleUnloadTask?.cancel()
         idleUnloadTask = nil
@@ -450,7 +451,7 @@
         let task = Task<String, any Error> {
           let session = ChatSession(
             loaded,
-            instructions: OfflineCapturePrompt.system,
+            instructions: instructions,
             generateParameters: GenerateParameters(maxTokens: 256, temperature: 0.0),
             additionalContext: ["enable_thinking": false]
           )
@@ -482,6 +483,7 @@
     #endif
     private var downloadTask: Task<Void, Never>?
     private var downloadGeneration = 0
+    private var memoryFailed = false
     private var lifecycleTasks: [Task<Void, Never>] = []
     private(set) var state: OfflineModelState = .unsupported {
       didSet {
@@ -616,19 +618,50 @@
       #if targetEnvironment(simulator)
         return []
       #else
-        guard UIApplication.shared.applicationState == .active else { return [] }
-        guard let dir = await store.readyDirectoryIfDownloaded() else { return [] }
-        do {
-          let raw = try await engine.generateJSON(for: text, directory: dir) {
-            await MainActor.run { UIApplication.shared.applicationState == .active }
-          }
-          guard !Task.isCancelled else { return [] }
-          let items = OfflineCaptureParser.extractItems(from: raw)
-          return OfflineCaptureParser.resolve(items, sourceText: text, now: now, calendar: calendar)
-        } catch {
+        guard let raw = await generate(text, instructions: OfflineCapturePrompt.system) else {
           return []
         }
+        let items = OfflineCaptureParser.extractItems(from: raw)
+        return OfflineCaptureParser.resolve(items, sourceText: text, now: now, calendar: calendar)
       #endif
     }
+
+    func extractQuery(for text: String, now: Date, calendar: Calendar) async -> OfflineQuery? {
+      #if targetEnvironment(simulator)
+        return nil
+      #else
+        guard let raw = await generate(text, instructions: OfflineQueryPrompt.system) else {
+          return nil
+        }
+        return OfflineQueryParser.resolve(raw, sourceText: text, now: now, calendar: calendar)
+      #endif
+    }
+
+    func takeMemoryFailure() -> Bool {
+      defer { memoryFailed = false }
+      return memoryFailed
+    }
+
+    #if !targetEnvironment(simulator)
+      private func generate(_ text: String, instructions: String) async -> String? {
+        memoryFailed = false
+        guard UIApplication.shared.applicationState == .active,
+          let dir = await store.readyDirectoryIfDownloaded()
+        else { return nil }
+        do {
+          let raw = try await engine.generateJSON(
+            for: text, instructions: instructions, directory: dir
+          ) {
+            await MainActor.run { UIApplication.shared.applicationState == .active }
+          }
+          return Task.isCancelled ? nil : raw
+        } catch MLXOfflineEngine.EngineError.insufficientMemory {
+          memoryFailed = true
+          return nil
+        } catch {
+          return nil
+        }
+      }
+    #endif
   }
 #endif

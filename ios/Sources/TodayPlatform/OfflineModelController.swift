@@ -28,6 +28,8 @@ public protocol OfflineCaptureDriving: AnyObject {
   func cancelDownload()
   func deleteModel()
   func extractCaptures(for text: String, now: Date, calendar: Calendar) async -> [Capture]
+  func extractQuery(for text: String, now: Date, calendar: Calendar) async -> OfflineQuery?
+  func takeMemoryFailure() -> Bool
 }
 
 @MainActor
@@ -71,6 +73,13 @@ public final class OfflineModelController {
     driver?.deleteModel()
     state = driver?.state ?? .unsupported
   }
+
+  public func extractQuery(for text: String, now: Date, calendar: Calendar) async -> OfflineQuery? {
+    guard let driver, state == .ready else { return nil }
+    return await driver.extractQuery(for: text, now: now, calendar: calendar)
+  }
+
+  public func takeMemoryFailure() -> Bool { driver?.takeMemoryFailure() ?? false }
 
   public func extractCaptures(for text: String, now: Date, calendar: Calendar) async -> [Capture] {
     guard let driver, state == .ready else { return [] }

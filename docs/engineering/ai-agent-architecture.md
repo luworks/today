@@ -43,7 +43,11 @@ This section describes the current code. The P0–P4 design below records the mi
   `/v1/decisions` alongside `/v1/responses`. Both share rate limits and reserve spend
   before contacting OpenAI. Only Responses uses the six-step allowance. A previous
   Worker returning 404 keeps the prior local-first path. Signed-out, unavailable and
-  quota-limited sessions keep offline actions and restore unresolved drafts. Invalid
+  quota-limited sessions keep offline actions and restore unresolved drafts. Read-only
+  planner questions are answered on the phone: `OfflineQuery` must understand the whole
+  message, otherwise the optional on-device model may choose a day, kind and a search
+  term copied from the message. It never sees or writes planner facts; code builds the
+  answer from `OfflineAgenda`, and an incomplete calendar gives no answer. Invalid
   verdicts cannot trigger an offline write. Transcription remains a separate step
   producing an editable draft. Production adoption requires both the new Worker and app.
 

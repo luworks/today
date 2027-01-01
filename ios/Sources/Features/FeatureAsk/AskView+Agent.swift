@@ -235,6 +235,25 @@
         recordFastLaneReceipt(typed: typed, save: true)
         return
       }
+      if answerOffline(text, sentAt: currentNow) { return }
+      if OfflineModelController.shared.isReady, subject == nil,
+        OfflineQueryParser.shouldAttempt(text)
+      {
+        let anchor = messages.last?.id
+        offlineThinking = true
+        captureTask = Task { @MainActor in
+          defer {
+            if !Task.isCancelled { offlineThinking = false }
+          }
+          let query = await OfflineModelController.shared.extractQuery(
+            for: text, now: currentNow, calendar: runtime.calendar)
+          guard !Task.isCancelled, messages.last?.id == anchor else { return }
+          offlineThinking = false
+          if let query, answerOffline(text, sentAt: currentNow, query: query) { return }
+          finishUnavailable(text: text, typed: typed, error: error, chinese: chinese)
+        }
+        return
+      }
       if OfflineModelController.shared.isReady,
         OfflineCapturePolicy.shouldAttempt(
           text, editItems: { editItems() }, now: currentNow, calendar: runtime.calendar)
@@ -271,8 +290,11 @@
       text: String, typed: String, error: ModelClientError, chinese: Bool
     ) {
       recordTurn("unavailable", text, route: "offline")
-      messages.append(
-        reply(AgentReply.unavailable(error, previewFirst: previewsFirst, chinese: chinese)))
+      var answer = AgentReply.unavailable(error, previewFirst: previewsFirst, chinese: chinese)
+      if OfflineModelController.shared.takeMemoryFailure() {
+        answer += "\n" + AgentReply.offlineModelNeedsMemory(chinese: chinese)
+      }
+      messages.append(reply(answer))
       if composer.draft.isEmpty { composer.draft = typed }
       persist(save: true)
     }

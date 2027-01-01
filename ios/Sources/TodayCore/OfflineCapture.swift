@@ -153,12 +153,7 @@ public enum OfflineCaptureParser {
   /// Extracts candidate create items from raw local-model output.
   /// Tolerates `<think>...</think>`, `<tool_call>...</tool_call>`, or fenced JSON blocks.
   public static func extractItems(from rawOutput: String) -> [OfflineCaptureItem] {
-    var cleaned = stripTag("think", from: rawOutput)
-    if let inner = extractTag("tool_call", from: cleaned) {
-      cleaned = inner
-    }
-    cleaned = stripCodeFences(cleaned).trimmingCharacters(in: .whitespacesAndNewlines)
-    guard let jsonText = firstJSONObject(in: cleaned),
+    guard let jsonText = jsonObject(in: rawOutput),
       let data = jsonText.data(using: .utf8)
     else { return [] }
 
@@ -173,6 +168,15 @@ public enum OfflineCaptureParser {
       return items
     }
     return []
+  }
+
+  static func jsonObject(in rawOutput: String) -> String? {
+    var cleaned = stripTag("think", from: rawOutput)
+    if let inner = extractTag("tool_call", from: cleaned) {
+      cleaned = inner
+    }
+    cleaned = stripCodeFences(cleaned).trimmingCharacters(in: .whitespacesAndNewlines)
+    return firstJSONObject(in: cleaned)
   }
 
   /// Validates and resolves model-proposed items into Today `Capture` values.

@@ -550,6 +550,7 @@
         agentModel: model,
         voice: VoiceInput(driver: LiveSpeechInputDriver()),
         presentation: presentation, greetingDay: { day },
+        offlineAgenda: { OfflineAgenda(isComplete: false) },
         onBack: { _ in }, onAdded: { _ in }, onOpenDay: { _ in },
         onOpenTask: { _, _ in }, onOpenAlarm: { _, _ in }
       )

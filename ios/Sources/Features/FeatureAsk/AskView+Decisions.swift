@@ -36,6 +36,7 @@
               // Decisions can time out while Responses is reachable. Keep the
               // existing offline capture path, then try conversation once.
               if handleLocalTurn(text, sentAt: sentAt, offline: true) { return }
+              if answerOffline(text, sentAt: sentAt) { return }
               if !agentModel.isAvailable()
                 || FastLane.localPreview(
                   text, items: { editItems() }, now: sentAt, calendar: runtime.calendar) != nil
@@ -84,6 +85,34 @@
       captureTask = Task { @MainActor in
         await runAgent(text, anchor: anchor, startedAt: startedAt, allowLocalFallback: true)
       }
+    }
+
+    func answerOffline(_ text: String, sentAt: Date, query: OfflineQuery? = nil) -> Bool {
+      guard subject == nil else { return false }
+      let calendar = runtime.calendar
+      let locale = runtime.locale
+      let chinese = AgentReply.isChinese(text)
+      var answer: String?
+      if let query {
+        answer = query.answer(
+          agenda: offlineAgenda(), now: sentAt, calendar: calendar, locale: locale,
+          chinese: chinese)
+      } else {
+        answer = DecisionQuery.answer(
+          text, day: greetingDay(), now: sentAt, calendar: calendar, locale: locale)
+        if answer == nil,
+          let parsed = OfflineQuery.parse(text, now: sentAt, calendar: calendar)
+        {
+          answer = parsed.answer(
+            agenda: offlineAgenda(), now: sentAt, calendar: calendar, locale: locale,
+            chinese: chinese)
+        }
+      }
+      guard let answer else { return false }
+      recordTurn("answer", text, route: query == nil ? "offline" : "offline-model")
+      messages.append(reply(answer))
+      persist(save: true)
+      return true
     }
 
     /// A classification chooses a parser. It supplies neither an item ID nor permission to write.

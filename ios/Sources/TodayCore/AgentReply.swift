@@ -151,14 +151,25 @@ public enum AgentReply {
         ? "你的草稿还在输入框里；说清楚的提醒、事件和闹钟仍会按规则直接添加，整理逾期也能用。"
         : "Your draft is still in the box; clear reminders, events and alarms are still added by the rules, and Tidy overdue still works."
     }
+    let questions =
+      chinese
+      ? "也可以问某天或这周还有哪些提醒、日程和闹钟。"
+      : " You can also ask which reminders, events and alarms a day or this week has."
+    let tail = rest + questions
     switch error {
     case .unavailable?:
-      return (chinese ? "需要登录 Luna AI 才能用 AI。" : "Sign in to Luna AI to use AI. ") + rest
+      return (chinese ? "需要登录 Luna AI 才能用 AI。" : "Sign in to Luna AI to use AI. ") + tail
     case .quota("service_budget_exhausted")?:
-      return (chinese ? "AI 服务预算已用完。" : "The AI service budget has been reached. ") + rest
+      return (chinese ? "AI 服务预算已用完。" : "The AI service budget has been reached. ") + tail
     default:
-      return (chinese ? "AI 暂时不可用。" : "AI is unavailable right now. ") + rest
+      return (chinese ? "AI 暂时不可用。" : "AI is unavailable right now. ") + tail
     }
+  }
+
+  public static func offlineModelNeedsMemory(chinese: Bool) -> String {
+    chinese
+      ? "离线模型没能启动：iPhone 可用内存不足，关掉几个 App 再试。"
+      : "The offline model couldn’t start: not enough free memory. Close a few apps and try again."
   }
 
   /// The lead-in when the rules read the request because the AI can't run (§4.7 #3).

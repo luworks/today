@@ -440,6 +440,53 @@
       return day
     }
 
+    package func offlineAgenda() -> OfflineAgenda {
+      let now = runtime.now()
+      let calendar = runtime.calendar
+      let today = calendar.startOfDay(for: now)
+      guard calendarService.isReady, let context = container?.mainContext,
+        let end = calendar.date(byAdding: .day, value: OfflineAgenda.dayCount, to: today),
+        let tasks = try? context.fetch(
+          FetchDescriptor<OneTask>(predicate: #Predicate { !$0.isDone })),
+        let events = try? context.fetch(
+          FetchDescriptor<OneEvent>(predicate: #Predicate { $0.start < end })),
+        let alarms = try? context.fetch(
+          FetchDescriptor<OneAlarm>(predicate: #Predicate { $0.isOn }))
+      else { return OfflineAgenda(isComplete: false) }
+      let (all, settledIDs) = buildItemsAndSettled(
+        tasks: tasks, events: events, alarms: alarms, now: now, calendar: calendar,
+        dayCount: OfflineAgenda.dayCount, includeTravel: false)
+      var items = NextItems.removingSettled(all, settledIDs: settledIDs).items.filter {
+        $0.kind == .reminder || !calendar.isDate($0.start, inSameDayAs: now)
+          || NextItems.isLeft($0, now: now, calendar: calendar)
+      }.map { item in
+        let kind: ButlerGreeting.Item.Kind =
+          switch item.kind {
+          case .event: .event
+          case .alarm: .alarm
+          case .reminder: .reminder
+          }
+        return OfflineAgenda.Item(
+          title: item.title, start: item.start, kind: kind, hasTime: !item.isAllDay,
+          continues: item.startedEarlier == true)
+      }
+      var overdue: [OfflineAgenda.Item] = []
+      for task in tasks {
+        guard let due = task.due, due < end else { continue }
+        let timed = UpNextLive.timedDue(due, isDone: false, calendar: calendar) != nil
+        guard due < today || !timed else { continue }
+        if let focus, let id = focus.identity(of: task, reminders: reminders),
+          focus.activeSettledIdentities(on: max(due, today), calendar: calendar).contains(id)
+        {
+          continue
+        }
+        let item = OfflineAgenda.Item(
+          title: task.title, start: due, kind: .reminder, hasTime: timed)
+        if due < today { overdue.append(item) } else { items.append(item) }
+      }
+      return OfflineAgenda(items: items, overdue: overdue)
+    }
+
     private func storeContents() -> ([OneTask], [OneEvent], [OneAlarm])? {
       guard let context = container?.mainContext else { return nil }
       let tasks =

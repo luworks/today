@@ -213,6 +213,11 @@
       #expect(visibleTitles(at: day0, on: day0) == ["Morning alarm", "Multi-day trip"])
       #expect(visibleTitles(at: day0, on: day1) == ["Spanning today"])
       #expect(widget.butlerDay().tomorrow.map(\.title) == ["Spanning today"])
+      let agenda = widget.offlineAgenda()
+      #expect(agenda.isComplete)
+      #expect(
+        agenda.items.filter { calendar.isDate($0.start, inSameDayAs: day1) }.map(\.title)
+          == ["Spanning today"])
 
       // When day1 arrives: day1 choices remain settled on day1, and day0's Spanning today is active on day1.
       clock.withLock { $0 = day1 }
