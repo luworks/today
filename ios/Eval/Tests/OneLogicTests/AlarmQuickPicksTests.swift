@@ -4,16 +4,7 @@ import XCTest
 @testable import TodayCore
 @testable import TodayData
 
-/// Add Alarm's quick picks and the defaults every new alarm starts with (Add Alarm, the chat and Siri share them).
 final class AlarmQuickPicksTests: XCTestCase {
-  func testRepeatPresetsMatchClockWording() {
-    XCTAssertEqual(AlarmQuickPicks.RepeatPreset.weekdays.title, "Weekdays")
-    XCTAssertEqual(AlarmQuickPicks.RepeatPreset.weekends.title, "Weekends")
-    XCTAssertEqual(AlarmQuickPicks.RepeatPreset.everyDay.title, "Every day")
-    XCTAssertEqual(AlarmQuickPicks.RepeatPreset.matching([2, 3, 4, 5, 6]), .weekdays)
-    XCTAssertNil(AlarmQuickPicks.RepeatPreset.matching([2, 3]))
-  }
-
   func testNewAlarmDefaultsFollowSettings() {
     let name = "AlarmQuickPicksTests-\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: name)!

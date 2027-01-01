@@ -138,13 +138,13 @@ final class AlarmPlanTests: XCTestCase {
     XCTAssertEqual(AlarmPlan.nextFiveMinutes(after: at(12, 23, 58), calendar: cal), at(13, 0, 0))
   }
 
-  func testAlarmMinuteStep() {
-    XCTAssertEqual(AlarmPlan.minuteStep(forAlarmMinute: nil), 5, "a new alarm: 00, 05 … 55")
-    XCTAssertEqual(AlarmPlan.minuteStep(forAlarmMinute: 0), 5)
-    XCTAssertEqual(AlarmPlan.minuteStep(forAlarmMinute: 35), 5)
-    XCTAssertEqual(
-      AlarmPlan.minuteStep(forAlarmMinute: 42), 1, "off the grid: every minute, so 42 stays")
-    XCTAssertEqual(AlarmPlan.minuteStep(forAlarmMinute: 7), 1)
+  func testAlarmEditorStartsAtCurrentMinuteAndPreservesSavedMinutes() {
+    for minute in 0..<60 {
+      let now = at(12, 18, minute)
+      XCTAssertEqual(AlarmPlan.editorTime(nil, now: now, calendar: cal), now)
+      let alarm = AlarmSpec(hour: 7, minute: minute, label: "", weekdays: [], isOn: false)
+      XCTAssertEqual(AlarmPlan.editorTime(alarm, now: now, calendar: cal), at(12, 7, minute))
+    }
   }
 
   func testSnoozeMinutesMapToNearestAllowed_tiesGoDown() {

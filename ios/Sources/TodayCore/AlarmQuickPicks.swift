@@ -1,8 +1,5 @@
 import Foundation
 
-/// One-tap starting points for a new alarm, all from the user's own alarms: the times and names they use most, a nap
-/// "in 20 min", and the Clock repeat presets. Shared by Add Alarm's chips and the chat's wake-up suggestion, so both
-/// offer the same times. A pick only fills the editor or the sentence; saving still takes the user's tap.
 public enum AlarmQuickPicks {
   public struct Time: Hashable, Sendable {
     public let hour: Int
@@ -57,28 +54,6 @@ public enum AlarmQuickPicks {
     let date = now.addingTimeInterval(TimeInterval(minutes * 60))
     let c = calendar.dateComponents([.hour, .minute], from: date)
     return Time(hour: c.hour ?? 0, minute: c.minute ?? 0)
-  }
-
-  /// Clock's repeat presets, as one-tap pills above the weekday circles.
-  public enum RepeatPreset: String, CaseIterable, Sendable {
-    case weekdays, weekends, everyDay
-
-    /// Calendar weekdays (1 = Sunday … 7 = Saturday).
-    public var weekdays: Set<Int> {
-      switch self {
-      case .weekdays: [2, 3, 4, 5, 6]
-      case .weekends: [1, 7]
-      case .everyDay: Set(1...7)
-      }
-    }
-
-    /// The same words Repeat shows for these days.
-    public var title: String { AlarmPlan.repeatValue(weekdays: Array(weekdays)) }
-
-    /// The preset these days are exactly, if any.
-    public static func matching(_ days: Set<Int>) -> RepeatPreset? {
-      allCases.first { $0.weekdays == days }
-    }
   }
 
   private static func mostUsed(_ history: [Time]) -> [Time] {
