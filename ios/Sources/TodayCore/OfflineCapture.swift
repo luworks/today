@@ -52,12 +52,12 @@ public enum OfflineModelCatalog {
     ),
     OfflineModelFile(
       filename: "tokenizer.json",
-      expectedByteCount: 19_984_782,
+      expectedByteCount: 19_989_343,
       sha256: "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4"
     ),
     OfflineModelFile(
       filename: "model.safetensors",
-      expectedByteCount: 1_722_276_842,
+      expectedByteCount: 1_722_271_785,
       sha256: "713fe7e5d3c3965f7106b0d0ee17615f7869c23c8d327996df8c1196fbcf07d5"
     ),
   ]

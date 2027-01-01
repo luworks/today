@@ -78,7 +78,7 @@ def main(argv=None, root=ROOT, *, maintenance=False):
     test_parser.add_argument('--full', action='store_true', help='only for an explicitly authorized frozen final revision')
     format_parser = sub.add_parser('format', help='Apple swift-format only')
     format_parser.add_argument('--check', action='store_true')
-    sub.add_parser('lint', help='SwiftLint, maintained Python Ruff and actionlint')
+    sub.add_parser('lint', help='SwiftLint, maintained Python Ruff, model catalogs and actionlint')
     release_parser = sub.add_parser('release', help='guarded release preflight/archive/validate; testflight uploads current main')
     release_parser.add_argument('action', choices=['preflight', 'archive', 'validate', 'preflight-local', 'archive-local', 'validate-local', 'testflight'])
     release_parser.add_argument('options', nargs=argparse.REMAINDER)

@@ -232,6 +232,8 @@ def lint(root, timeout=600):
                 [tool(root, 'ruff'), 'check', '--config', 'ruff.toml', 'scripts/devtools',
                  'scripts/ci', 'scripts/testing', 'scripts/release', 'tests/devtools', 'tests/ci', 'tests/testing', 'tests/release',
                  'tests/qa/retention.py', 'tests/qa/test_retention.py']]
+    if (root / 'scripts/ci/model_catalog.py').is_file():
+        commands.append([sys.executable, 'scripts/ci/model_catalog.py'])
     if (root / '.github/workflows').is_dir():
         commands.append([tool(root, 'actionlint'), '-shellcheck=', '-pyflakes='])
     for command in commands:
