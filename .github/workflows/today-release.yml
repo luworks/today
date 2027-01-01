@@ -23,6 +23,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/today-ci/dd/SourcePackages
           key: spm-${{ hashFiles('ios/Dependencies/Package.resolved') }}
+      - run: xcrun -sdk iphoneos metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
       - run: python3 scripts/ci/job.py --release
       # Export allowlisted diagnostics only; raw command bytes remain runner-local/private.
       - if: failure() || cancelled()
