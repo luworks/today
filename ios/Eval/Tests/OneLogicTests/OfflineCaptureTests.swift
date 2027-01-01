@@ -15,13 +15,14 @@ final class OfflineCaptureTests: XCTestCase {
     calendar.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 8, minute: 30))!
   }
 
-  func testCatalogPinsModelRevisionAndChecksums() {
+  func testCatalogPinsAllSevenChecksumsAndRevision() {
     XCTAssertEqual(OfflineModelCatalog.requiredFiles.count, 7)
     XCTAssertGreaterThan(OfflineModelCatalog.totalExpectedBytes, 1_700_000_000)
-    let weights = OfflineModelCatalog.requiredFiles.first { $0.filename == "model.safetensors" }
-    XCTAssertEqual(weights?.sha256?.count, 64)
-    XCTAssertTrue(
-      weights?.downloadURL.absoluteString.contains(OfflineModelCatalog.revision) == true)
+    for file in OfflineModelCatalog.requiredFiles {
+      XCTAssertEqual(file.sha256.count, 64, "Missing SHA-256 for \(file.filename)")
+      XCTAssertGreaterThan(file.expectedByteCount, 0)
+      XCTAssertTrue(file.downloadURL.absoluteString.contains(OfflineModelCatalog.revision))
+    }
     XCTAssertEqual(OfflineModelCatalog.progressFraction(completedBytes: 0, totalBytes: 0), 0)
     XCTAssertEqual(OfflineModelCatalog.progressFraction(completedBytes: 50, totalBytes: 100), 0.5)
     XCTAssertEqual(OfflineModelCatalog.progressFraction(completedBytes: 200, totalBytes: 100), 1)
@@ -29,7 +30,9 @@ final class OfflineCaptureTests: XCTestCase {
 
   func testPolicyBlocksQuestionsEditsAndReportedSpeech() {
     let existing = [
-      EditItem(id: "e1", kind: .event, title: "牙医", when: now.addingTimeInterval(86_400))
+      EditItem(
+        id: "e1", type: "event", title: "牙医", start: now.addingTimeInterval(86_400),
+        minutes: 60, attendees: 0)
     ]
     XCTAssertFalse(
       OfflineCapturePolicy.shouldAttempt(
@@ -102,7 +105,13 @@ final class OfflineCaptureTests: XCTestCase {
     XCTAssertTrue(calendar.isDate(captures[2].day, inSameDayAs: tomorrow))
   }
 
-  func testResolveRejectsAlarmWithoutExplicitTimeAndFabricatedNow() {
+  func testResolveRejectsHallucinatedAlarmTimeAndFabricatedNow() {
+    let hallucinated = [OfflineCaptureItem(kind: "alarm", title: "起床", whenText: "07:00")]
+    XCTAssertTrue(
+      OfflineCaptureParser.resolve(
+        hallucinated, sourceText: "给我设个起床闹钟", now: now, calendar: calendar
+      ).isEmpty)
+
     let nullAlarm = [OfflineCaptureItem(kind: "alarm", title: "起床", whenText: "null")]
     XCTAssertTrue(
       OfflineCaptureParser.resolve(
@@ -116,7 +125,85 @@ final class OfflineCaptureTests: XCTestCase {
       ).isEmpty)
   }
 
-  func testResolveAllowsUndatedReminderErrand() {
+  func testMorningAlarmUsesMorningHourNotEvening() {
+    let items = [OfflineCaptureItem(kind: "alarm", title: "起床", whenText: "六点半")]
+    let captures = OfflineCaptureParser.resolve(
+      items, sourceText: "六点半叫我起床", now: now, calendar: calendar)
+    XCTAssertEqual(captures.count, 1)
+    XCTAssertEqual(captures[0].hour, 6)
+    XCTAssertEqual(captures[0].minute, 30)
+  }
+
+  func testSharedDayRespectsLongestMatchForwardOnlyAndEveningPeriod() {
+    // 1. 大后天 (+3 days) must not match 后天 (+2 days)
+    let plus3 = calendar.date(byAdding: .day, value: 3, to: calendar.startOfDay(for: now))!
+    let daHouTian = OfflineCaptureParser.resolve(
+      [OfflineCaptureItem(kind: "reminder", title: "交报告", whenText: "下午三点")],
+      sourceText: "大后天下午三点提醒我交报告", now: now, calendar: calendar)
+    XCTAssertEqual(daHouTian.count, 1)
+    XCTAssertTrue(calendar.isDate(daHouTian[0].day, inSameDayAs: plus3))
+
+    // 2. 明晚八点吃饭，九点打电话 -> second item stays at 21:00 (not 09:00)
+    let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now))!
+    let evening = OfflineCaptureParser.resolve(
+      [
+        OfflineCaptureItem(kind: "event", title: "吃饭", whenText: "明晚八点"),
+        OfflineCaptureItem(kind: "reminder", title: "打电话", whenText: "九点"),
+      ],
+      sourceText: "明晚八点吃饭，九点打电话", now: now, calendar: calendar)
+    XCTAssertEqual(evening.count, 2)
+    XCTAssertEqual(evening[0].hour, 20)
+    XCTAssertEqual(evening[1].hour, 21)
+    XCTAssertTrue(calendar.isDate(evening[1].day, inSameDayAs: tomorrow))
+
+    // 3. Forward-only: later "tomorrow" must NOT move earlier "5pm" call to tomorrow
+    let today = calendar.startOfDay(for: now)
+    let mixedDays = OfflineCaptureParser.resolve(
+      [
+        OfflineCaptureItem(kind: "reminder", title: "call mom", whenText: "5pm"),
+        OfflineCaptureItem(kind: "alarm", title: "Wake up", whenText: "7am tomorrow"),
+      ],
+      sourceText: "call mom at 5pm and set an alarm for 7am tomorrow",
+      now: now, calendar: calendar)
+    XCTAssertEqual(mixedDays.count, 2)
+    XCTAssertTrue(calendar.isDate(mixedDays[0].day, inSameDayAs: today))
+    XCTAssertEqual(mixedDays[0].hour, 17)
+    XCTAssertTrue(calendar.isDate(mixedDays[1].day, inSameDayAs: tomorrow))
+    XCTAssertEqual(mixedDays[1].hour, 7)
+
+    // 4. Chinese weekday carry: 周五上午九点开会，下午三点交报告
+    let friday = calendar.date(byAdding: .day, value: 3, to: today)!  // Tue Dec 15 -> Fri Dec 18
+    let weekdayBatch = OfflineCaptureParser.resolve(
+      [
+        OfflineCaptureItem(kind: "event", title: "开会", whenText: "周五上午九点"),
+        OfflineCaptureItem(kind: "reminder", title: "交报告", whenText: "下午三点"),
+      ],
+      sourceText: "周五上午九点开会，下午三点提醒我交报告", now: now, calendar: calendar)
+    XCTAssertEqual(weekdayBatch.count, 2)
+    XCTAssertTrue(calendar.isDate(weekdayBatch[0].day, inSameDayAs: friday))
+    XCTAssertTrue(calendar.isDate(weekdayBatch[1].day, inSameDayAs: friday))
+  }
+
+  func testRejectsDatelessEventAndUnreadableRepeat() {
+    // Bare past time (7am when now is 8:30am) without an explicit day must NOT create an event.
+    let datelessEvent = [OfflineCaptureItem(kind: "event", title: "Standup", whenText: "7am")]
+    XCTAssertTrue(
+      OfflineCaptureParser.resolve(
+        datelessEvent, sourceText: "Add Standup at 7am", now: now, calendar: calendar
+      ).isEmpty)
+
+    // Unreadable repeat must be rejected instead of silently downgraded to one-off.
+    let badRepeat = [
+      OfflineCaptureItem(
+        kind: "reminder", title: "交周报", whenText: "明天下午三点", repeatRule: "every blue moon")
+    ]
+    XCTAssertTrue(
+      OfflineCaptureParser.resolve(
+        badRepeat, sourceText: "每周明天下午三点交周报", now: now, calendar: calendar
+      ).isEmpty)
+  }
+
+  func testResolveAllowsUndatedReminderAndTimeWindowReminder() {
     let errand = [OfflineCaptureItem(kind: "reminder", title: "预约下周的牙医", whenText: nil)]
     let captures = OfflineCaptureParser.resolve(
       errand, sourceText: "提醒我预约下周的牙医", now: now, calendar: calendar)
@@ -125,5 +212,11 @@ final class OfflineCaptureTests: XCTestCase {
     XCTAssertEqual(captures[0].title, "预约下周的牙医")
     XCTAssertFalse(captures[0].hasDay)
     XCTAssertNil(captures[0].hour)
+
+    let window = [OfflineCaptureItem(kind: "reminder", title: "买牛奶", whenText: "今晚")]
+    let windowCaptures = OfflineCaptureParser.resolve(
+      window, sourceText: "今晚提醒我买牛奶", now: now, calendar: calendar)
+    XCTAssertEqual(windowCaptures.count, 1)
+    XCTAssertNotNil(windowCaptures[0].timeWindow)
   }
 }

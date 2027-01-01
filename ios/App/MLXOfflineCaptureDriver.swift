@@ -1,4 +1,5 @@
 #if os(iOS) && !TODAY_MOCK
+  import Darwin
   import Foundation
   import MLX
   import MLXHuggingFace
@@ -12,9 +13,12 @@
   private actor OfflineModelStore {
     enum StoreError: Error, Sendable {
       case storageUnavailable
+      case insufficientStorage
       case downloadFailed
       case checksumMismatch
     }
+
+    private static let verifiedMarker = ".verified-\(OfflineModelCatalog.revision)"
 
     func storageDirectory() throws -> URL {
       guard
@@ -34,20 +38,37 @@
       return dir
     }
 
+    private func fileMatchesExpectedSize(_ file: OfflineModelFile, in dir: URL) -> Bool {
+      let path = dir.appending(path: file.filename).path
+      guard
+        let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+        let size = attrs[.size] as? NSNumber
+      else {
+        return false
+      }
+      return size.int64Value == file.expectedByteCount
+    }
+
     func readyDirectoryIfDownloaded() -> URL? {
       guard let dir = try? storageDirectory() else { return nil }
       let fm = FileManager.default
+      let marker = dir.appending(path: Self.verifiedMarker)
+      guard fm.fileExists(atPath: marker.path) else { return nil }
       for file in OfflineModelCatalog.requiredFiles {
-        let path = dir.appending(path: file.filename).path
-        guard
-          let attrs = try? fm.attributesOfItem(atPath: path),
-          let size = attrs[.size] as? NSNumber,
-          size.int64Value > 0
-        else {
-          return nil
-        }
+        guard fileMatchesExpectedSize(file, in: dir) else { return nil }
       }
       return dir
+    }
+
+    private func hasSufficientDiskSpace(at dir: URL, requiredBytes: Int64) -> Bool {
+      guard
+        let values = try? dir.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]
+        ),
+        let available = values.volumeAvailableCapacityForImportantUsage
+      else {
+        return true
+      }
+      return available >= requiredBytes
     }
 
     func download(onProgress: @escaping @Sendable (Double) -> Void) async throws -> URL {
@@ -58,16 +79,28 @@
 
       let dir = try storageDirectory()
       let fm = FileManager.default
-      let missing = OfflineModelCatalog.requiredFiles.filter { file in
-        let path = dir.appending(path: file.filename).path
-        guard
-          let attrs = try? fm.attributesOfItem(atPath: path),
-          let size = attrs[.size] as? NSNumber
-        else { return true }
-        return size.int64Value <= 0
+      try? fm.removeItem(at: dir.appending(path: Self.verifiedMarker))
+
+      // Re-verify existing files by size + SHA-256; remove corrupted files before downloading.
+      var missing: [OfflineModelFile] = []
+      for file in OfflineModelCatalog.requiredFiles {
+        let existingURL = dir.appending(path: file.filename)
+        if fileMatchesExpectedSize(file, in: dir),
+          (try? GzipDecompressor.sha256Hex(of: existingURL)) == file.sha256
+        {
+          continue
+        }
+        try? fm.removeItem(at: existingURL)
+        missing.append(file)
       }
 
-      let totalBytes = missing.reduce(Int64(0)) { $0 + $1.expectedByteCount }
+      let remainingBytes = missing.reduce(Int64(0)) { $0 + $1.expectedByteCount }
+      let requiredSpace = max(remainingBytes + 256_000_000, OfflineModelCatalog.minimumFreeDiskBytes)
+      guard hasSufficientDiskSpace(at: dir, requiredBytes: requiredSpace) else {
+        throw StoreError.insufficientStorage
+      }
+
+      let totalBytes = max(remainingBytes, 1)
       var completedBeforeFile: Int64 = 0
 
       for file in missing {
@@ -88,11 +121,9 @@
         }
 
         try Task.checkCancellation()
-        if let expectedSHA = file.sha256 {
-          let actualSHA = try GzipDecompressor.sha256Hex(of: tempURL)
-          guard actualSHA == expectedSHA else {
-            throw StoreError.checksumMismatch
-          }
+        let actualSHA = try GzipDecompressor.sha256Hex(of: tempURL)
+        guard actualSHA == file.sha256 else {
+          throw StoreError.checksumMismatch
         }
 
         let destination = dir.appending(path: file.filename)
@@ -108,6 +139,7 @@
           ))
       }
 
+      try Data("ok".utf8).write(to: dir.appending(path: Self.verifiedMarker), options: .atomic)
       guard let ready = readyDirectoryIfDownloaded() else {
         throw StoreError.downloadFailed
       }
@@ -128,6 +160,7 @@
     private var continuation: CheckedContinuation<Void, any Error>?
     private let lock = NSLock()
     private var finished = false
+    private var cancelled = false
 
     private init(destination: URL, onBytesWritten: @escaping @Sendable (Int64) -> Void) {
       self.destination = destination
@@ -143,29 +176,51 @@
         destination: destination, onBytesWritten: onBytesWritten)
       let config = URLSessionConfiguration.ephemeral
       config.timeoutIntervalForRequest = 30
-      config.timeoutIntervalForResource = 1_800
+      config.timeoutIntervalForResource = 3_600
       let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
       let task = session.downloadTask(with: url)
+      defer { session.finishTasksAndInvalidate() }
 
       try await withTaskCancellationHandler {
         try await withCheckedThrowingContinuation { continuation in
           delegate.start(task: task, continuation: continuation)
         }
       } onCancel: {
-        task.cancel()
-        session.invalidateAndCancel()
+        delegate.cancel(task: task, session: session)
       }
-      session.finishTasksAndInvalidate()
     }
 
     private func start(
       task: URLSessionDownloadTask,
       continuation: CheckedContinuation<Void, any Error>
     ) {
-      lock.withLock {
+      let alreadyCancelled: Bool = lock.withLock {
+        if cancelled {
+          finished = true
+          return true
+        }
         self.continuation = continuation
+        return false
+      }
+      if alreadyCancelled {
+        continuation.resume(throwing: CancellationError())
+        return
       }
       task.resume()
+    }
+
+    private func cancel(task: URLSessionDownloadTask, session: URLSession) {
+      let cont: CheckedContinuation<Void, any Error>? = lock.withLock {
+        cancelled = true
+        guard !finished else { return nil }
+        finished = true
+        let c = continuation
+        continuation = nil
+        return c
+      }
+      task.cancel()
+      session.invalidateAndCancel()
+      cont?.resume(throwing: CancellationError())
     }
 
     private func complete(with result: Result<Void, any Error>) {
@@ -217,41 +272,117 @@
       didCompleteWithError error: (any Error)?
     ) {
       if let error {
-        complete(with: .failure(error))
+        if (error as? URLError)?.code == .cancelled {
+          complete(with: .failure(CancellationError()))
+        } else {
+          complete(with: .failure(error))
+        }
       }
     }
   }
 
   #if !targetEnvironment(simulator)
     private actor MLXOfflineEngine {
+      enum EngineError: Error, Sendable {
+        case insufficientMemory
+        case unloaded
+      }
+
       private var container: ModelContainer?
+      private var inFlightLoad: Task<ModelContainer, any Error>?
+      private var activeGeneration: Task<String, any Error>?
+      private var idleUnloadTask: Task<Void, Never>?
+      private var loadGeneration = 0
 
       func unload() {
+        loadGeneration += 1
+        idleUnloadTask?.cancel()
+        idleUnloadTask = nil
+        activeGeneration?.cancel()
+        activeGeneration = nil
+        inFlightLoad?.cancel()
+        inFlightLoad = nil
         container = nil
         Memory.clearCache()
       }
 
-      func generateJSON(for text: String, directory: URL) async throws -> String {
+      private func scheduleIdleUnload() {
+        idleUnloadTask?.cancel()
+        let gen = loadGeneration
+        idleUnloadTask = Task { [weak self] in
+          try? await Task.sleep(for: .seconds(120))
+          guard !Task.isCancelled, let self else { return }
+          await self.unloadIfGenerationMatches(gen)
+        }
+      }
+
+      private func unloadIfGenerationMatches(_ gen: Int) {
+        guard loadGeneration == gen, activeGeneration == nil else { return }
+        unload()
+      }
+
+      private func loadOrReuseContainer(from directory: URL) async throws -> ModelContainer {
+        if let existing = container { return existing }
+        if let existingTask = inFlightLoad {
+          return try await existingTask.value
+        }
+
+        let available = UInt64(os_proc_available_memory())
+        guard available >= OfflineModelCatalog.minimumAvailableMemoryBytes else {
+          throw EngineError.insufficientMemory
+        }
+
+        let gen = loadGeneration
         Memory.cacheLimit = 20 * 1024 * 1024
-        let loaded: ModelContainer
-        if let existing = container {
-          loaded = existing
-        } else {
-          let fresh = try await LLMModelFactory.shared.loadContainer(
+        let task = Task<ModelContainer, any Error> {
+          try await LLMModelFactory.shared.loadContainer(
             from: directory,
             using: #huggingFaceTokenizerLoader()
           )
-          container = fresh
-          loaded = fresh
         }
+        inFlightLoad = task
+        do {
+          let loaded = try await task.value
+          inFlightLoad = nil
+          guard loadGeneration == gen else {
+            Memory.clearCache()
+            throw EngineError.unloaded
+          }
+          container = loaded
+          return loaded
+        } catch {
+          if loadGeneration == gen {
+            inFlightLoad = nil
+          }
+          throw error
+        }
+      }
 
-        let session = ChatSession(
-          loaded,
-          instructions: OfflineCapturePrompt.system,
-          generateParameters: GenerateParameters(maxTokens: 256, temperature: 0.0),
-          additionalContext: ["enable_thinking": false]
-        )
-        return try await session.respond(to: text)
+      func generateJSON(for text: String, directory: URL) async throws -> String {
+        idleUnloadTask?.cancel()
+        idleUnloadTask = nil
+        let loaded = try await loadOrReuseContainer(from: directory)
+        try Task.checkCancellation()
+
+        let task = Task<String, any Error> {
+          let session = ChatSession(
+            loaded,
+            instructions: OfflineCapturePrompt.system,
+            generateParameters: GenerateParameters(maxTokens: 256, temperature: 0.0),
+            additionalContext: ["enable_thinking": false]
+          )
+          return try await session.respond(to: text)
+        }
+        activeGeneration = task
+        defer {
+          activeGeneration = nil
+          scheduleIdleUnload()
+        }
+        return try await withTaskCancellationHandler {
+          try await task.value
+        } onCancel: {
+          task.cancel()
+        }
       }
     }
   #endif
@@ -263,7 +394,8 @@
       private let engine = MLXOfflineEngine()
     #endif
     private var downloadTask: Task<Void, Never>?
-    private var memoryWarningTask: Task<Void, Never>?
+    private var downloadGeneration = 0
+    private var lifecycleTasks: [Task<Void, Never>] = []
     private(set) var state: OfflineModelState = .unsupported {
       didSet {
         OfflineModelController.shared.syncState(state)
@@ -272,7 +404,7 @@
 
     init() {
       #if !targetEnvironment(simulator)
-        memoryWarningTask = Task { [weak self] in
+        let memoryTask = Task { [weak self] in
           for await _ in NotificationCenter.default.notifications(
             named: UIApplication.didReceiveMemoryWarningNotification)
           {
@@ -280,6 +412,15 @@
             await self.engine.unload()
           }
         }
+        let backgroundTask = Task { [weak self] in
+          for await _ in NotificationCenter.default.notifications(
+            named: UIApplication.didEnterBackgroundNotification)
+          {
+            guard let self else { return }
+            await self.engine.unload()
+          }
+        }
+        lifecycleTasks = [memoryTask, backgroundTask]
       #endif
     }
 
@@ -288,10 +429,11 @@
         state = .unsupported
       #else
         if case .downloading = state { return }
+        let gen = downloadGeneration
         Task { [weak self, store] in
           let ready = await store.readyDirectoryIfDownloaded() != nil
           await MainActor.run {
-            guard let self else { return }
+            guard let self, self.downloadGeneration == gen else { return }
             if case .downloading = self.state { return }
             self.state = ready ? .ready : .notDownloaded
           }
@@ -304,29 +446,46 @@
         state = .unsupported
       #else
         if case .downloading = state { return }
+        downloadGeneration += 1
+        let gen = downloadGeneration
         state = .downloading(0)
         downloadTask = Task { [weak self, store] in
           do {
             _ = try await store.download { [weak self] fraction in
               Task { @MainActor [weak self] in
-                guard let self, case .downloading = self.state else { return }
+                guard let self, self.downloadGeneration == gen, case .downloading = self.state
+                else { return }
                 self.state = .downloading(fraction)
               }
             }
-            guard !Task.isCancelled else { return }
             await MainActor.run {
-              self?.downloadTask = nil
-              self?.state = .ready
+              guard let self, self.downloadGeneration == gen else { return }
+              self.downloadTask = nil
+              self.state = .ready
             }
           } catch is CancellationError {
             await MainActor.run {
-              self?.downloadTask = nil
-              self?.state = .notDownloaded
+              guard let self, self.downloadGeneration == gen else { return }
+              self.downloadTask = nil
+              self.state = .notDownloaded
+            }
+          } catch let error as URLError where error.code == .cancelled {
+            await MainActor.run {
+              guard let self, self.downloadGeneration == gen else { return }
+              self.downloadTask = nil
+              self.state = .notDownloaded
+            }
+          } catch OfflineModelStore.StoreError.insufficientStorage {
+            await MainActor.run {
+              guard let self, self.downloadGeneration == gen else { return }
+              self.downloadTask = nil
+              self.state = .failed("At least 2.2 GB of free storage is required to download.")
             }
           } catch {
             await MainActor.run {
-              self?.downloadTask = nil
-              self?.state = .failed(
+              guard let self, self.downloadGeneration == gen else { return }
+              self.downloadTask = nil
+              self.state = .failed(
                 "Couldn’t download the offline model. Check your Wi-Fi connection and storage, then try again."
               )
             }
@@ -336,12 +495,15 @@
     }
 
     func cancelDownload() {
+      downloadGeneration += 1
       downloadTask?.cancel()
       downloadTask = nil
+      state = .notDownloaded
       refreshStatus()
     }
 
     func deleteModel() {
+      downloadGeneration += 1
       downloadTask?.cancel()
       downloadTask = nil
       #if !targetEnvironment(simulator)

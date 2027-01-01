@@ -3,9 +3,9 @@ import Foundation
 public struct OfflineModelFile: Equatable, Sendable {
   public let filename: String
   public let expectedByteCount: Int64
-  public let sha256: String?
+  public let sha256: String
 
-  public init(filename: String, expectedByteCount: Int64, sha256: String?) {
+  public init(filename: String, expectedByteCount: Int64, sha256: String) {
     self.filename = filename
     self.expectedByteCount = expectedByteCount
     self.sha256 = sha256
@@ -21,14 +21,35 @@ public enum OfflineModelCatalog {
   public static let displayName = "Qwen 3.5 2B (4-bit)"
   public static let repoID = "mlx-community/Qwen3.5-2B-4bit"
   public static let revision = "674aaa7240b91e8012fcad5d791b7dfe5ba90207"
+  public static let minimumFreeDiskBytes: Int64 = 2_200_000_000
+  public static let minimumAvailableMemoryBytes: UInt64 = 2_200 * 1024 * 1024
 
   public static let requiredFiles: [OfflineModelFile] = [
-    OfflineModelFile(filename: "config.json", expectedByteCount: 2_500, sha256: nil),
-    OfflineModelFile(filename: "chat_template.jinja", expectedByteCount: 12_000, sha256: nil),
-    OfflineModelFile(filename: "tokenizer_config.json", expectedByteCount: 8_000, sha256: nil),
     OfflineModelFile(
-      filename: "model.safetensors.index.json", expectedByteCount: 85_000, sha256: nil),
-    OfflineModelFile(filename: "vocab.json", expectedByteCount: 6_721_000, sha256: nil),
+      filename: "config.json",
+      expectedByteCount: 3_113,
+      sha256: "beb7fc5a6e0405fe332821cf1a8ef7b69bb390a8c8933171647de5579debf949"
+    ),
+    OfflineModelFile(
+      filename: "chat_template.jinja",
+      expectedByteCount: 7_755,
+      sha256: "273d8e0e683b885071fb17e08d71e5f2a5ddfb5309756181681de4f5a1822d80"
+    ),
+    OfflineModelFile(
+      filename: "tokenizer_config.json",
+      expectedByteCount: 1_139,
+      sha256: "e98f1901ac6f0adff67b1d540bfa0c36ac1a0cf59eb72ed78146ef89aafa1182"
+    ),
+    OfflineModelFile(
+      filename: "model.safetensors.index.json",
+      expectedByteCount: 81_722,
+      sha256: "8294c05cca7d53a6c33e3db2b379539bd296d054e0b689711b16b6ac93c7e49d"
+    ),
+    OfflineModelFile(
+      filename: "vocab.json",
+      expectedByteCount: 6_722_759,
+      sha256: "ce99b4cb2983d118806ce0a8b777a35b093e2000a503ebde25853284c9dfa003"
+    ),
     OfflineModelFile(
       filename: "tokenizer.json",
       expectedByteCount: 19_984_782,
@@ -63,7 +84,7 @@ public enum OfflineCapturePrompt {
     - "叫我起床"/"wake me up" -> kind="alarm" (must include explicit clock time or delay; otherwise return {"items":[]}).
     - Meeting/appointment with a day/time -> kind="event".
     - Task/errand/"remind me"/"提醒我" -> kind="reminder" (when_text may be null for undated errands such as "预约下周的牙医").
-    - Split multiple actions in order. Copy date/time words verbatim into when_text; carry a shared day ("明早"->"明天") across clauses, never carry the previous time of day.
+    - Split multiple actions in order. Copy date/time words verbatim into when_text; carry a shared day ("明早"->"明天") forward across clauses, never carry the previous time of day.
     """
 }
 
@@ -124,6 +145,11 @@ public enum OfflineCaptureParser {
     let arguments: ItemsEnvelope?
   }
 
+  private struct DayCarry {
+    let dayToken: String
+    let eveningPeriod: Bool
+  }
+
   /// Extracts candidate create items from raw local-model output.
   /// Tolerates `<think>...</think>`, `<tool_call>...</tool_call>`, or fenced JSON blocks.
   public static func extractItems(from rawOutput: String) -> [OfflineCaptureItem] {
@@ -150,7 +176,8 @@ public enum OfflineCaptureParser {
   }
 
   /// Validates and resolves model-proposed items into Today `Capture` values.
-  /// Returns empty if any item fails validation (fail-closed).
+  /// Enforces source-text grounding, forward-only day carry, alarm AM/PM semantics,
+  /// and fail-closed validation (returns empty if any item fails).
   public static func resolve(
     _ items: [OfflineCaptureItem],
     sourceText: String,
@@ -158,7 +185,8 @@ public enum OfflineCaptureParser {
     calendar: Calendar
   ) -> [Capture] {
     guard !items.isEmpty, items.count <= 6 else { return [] }
-    let sharedDay = inferSharedDayPrefix(sourceText: sourceText, items: items)
+    let startOfToday = calendar.startOfDay(for: now)
+    var carriedDay = leadingDayCarry(in: sourceText)
     var resolved: [Capture] = []
 
     for item in items {
@@ -166,20 +194,35 @@ public enum OfflineCaptureParser {
       guard kind == "reminder" || kind == "event" || kind == "alarm" else { return [] }
 
       let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !title.isEmpty else { return [] }
+      guard !title.isEmpty, isTitleGrounded(title, kind: kind, in: sourceText) else { return [] }
 
       let rawWhen = sanitizeOptional(item.whenText)
-      let effectiveWhen = applySharedDayIfNeeded(
-        rawWhen, sharedDay: sharedDay, now: now, calendar: calendar)
+      if let rawWhen {
+        guard isWhenGrounded(rawWhen, in: sourceText) else { return [] }
+      }
 
-      var capture = Capture(title: title, day: calendar.startOfDay(for: now), hasDay: false)
+      let explicitItemDay = rawWhen.flatMap { extractDayCarry(from: $0) }
+      if let explicitItemDay {
+        carriedDay = explicitItemDay
+      }
+
+      let effectiveWhen = applyCarriedDayIfNeeded(
+        rawWhen, carry: explicitItemDay == nil ? carriedDay : nil,
+        startOfToday: startOfToday, calendar: calendar)
+
+      var capture = Capture(title: title, day: startOfToday, hasDay: false)
       capture.kind = kind == "event" ? .event : .task
       capture.ringsAsAlarm = (kind == "alarm")
 
+      var parsedRepeatFromWhen: String?
       if let effectiveWhen {
-        let parsed = CaptureParser.parse(effectiveWhen, now: now, calendar: calendar)
+        let parsed = CaptureParser.parse(
+          effectiveWhen, now: now, calendar: calendar, alarm: kind == "alarm")
+        let explicitDayCheck = CaptureParser.parse(
+          effectiveWhen, now: startOfToday, calendar: calendar, alarm: kind == "alarm")
+        parsedRepeatFromWhen = parsed.repeatRule
+
         if kind == "alarm" {
-          // Never accept fabricated "now" unless the user actually requested an immediate/delay alarm.
           if isFabricatedNow(effectiveWhen, sourceText: sourceText) { return [] }
           guard let hour = parsed.hour else { return [] }
           capture.day = parsed.day
@@ -187,7 +230,14 @@ public enum OfflineCaptureParser {
           capture.hour = hour
           capture.minute = parsed.minute
         } else if kind == "event" {
-          guard parsed.hasDay else { return [] }
+          // Events require an explicit day (never let a past bare clock silently roll to tomorrow).
+          guard explicitDayCheck.hasDay else { return [] }
+          if parsed.hour == nil {
+            // Only allow all-day events when the user explicitly asked for an all-day event.
+            guard isExplicitAllDay(effectiveWhen) || isExplicitAllDay(sourceText) else {
+              return []
+            }
+          }
           capture.day = parsed.day
           capture.hasDay = true
           capture.hour = parsed.hour
@@ -197,7 +247,7 @@ public enum OfflineCaptureParser {
         } else {
           guard parsed.hasDay || parsed.hour != nil || parsed.timeWindow != nil else { return [] }
           capture.day = parsed.day
-          capture.hasDay = parsed.hasDay || parsed.hour != nil
+          capture.hasDay = parsed.hasDay || parsed.hour != nil || parsed.timeWindow != nil
           capture.hour = parsed.hour
           capture.minute = parsed.minute
           capture.timeWindow = parsed.hour == nil ? parsed.timeWindow : nil
@@ -208,11 +258,18 @@ public enum OfflineCaptureParser {
       }
 
       if let repeatText = sanitizeOptional(item.repeatRule) {
+        guard isRepeatGrounded(repeatText, in: sourceText) else { return [] }
         let parsedRepeat = CaptureParser.parse(repeatText, now: now, calendar: calendar)
-        capture.repeatRule = parsedRepeat.repeatRule
+        guard let rule = parsedRepeat.repeatRule else { return [] }
+        capture.repeatRule = rule
+      } else if let parsedRepeatFromWhen {
+        capture.repeatRule = parsedRepeatFromWhen
       }
 
-      guard capture.isReadyToAdd else { return [] }
+      let readyOrWindow =
+        capture.isReadyToAdd
+        || (capture.kind == .task && !capture.ringsAsAlarm && capture.timeWindow != nil)
+      guard readyOrWindow else { return [] }
       resolved.append(capture)
     }
     return resolved
@@ -236,34 +293,199 @@ public enum OfflineCaptureParser {
     return !(sourceLower.contains("现在") || sourceLower.contains("now"))
   }
 
-  private static func inferSharedDayPrefix(
-    sourceText: String, items: [OfflineCaptureItem]
-  ) -> String? {
-    let candidates = [sourceText] + items.compactMap(\.whenText)
-    let mappings: [(pattern: String, canonical: String)] = [
-      ("明早", "明天"), ("明晚", "明天"), ("明天", "明天"), ("明日", "明天"),
-      ("后天", "后天"), ("大后天", "大后天"), ("今天", "今天"), ("今晚", "今天"),
-      ("tomorrow", "tomorrow"), ("today", "today"),
-    ]
-    for candidate in candidates {
-      let lower = candidate.lowercased()
-      for (pattern, canonical) in mappings where lower.contains(pattern) {
-        return canonical
+  private static func isExplicitAllDay(_ text: String) -> Bool {
+    let lower = text.lowercased()
+    return lower.contains("全天") || lower.contains("整天") || lower.contains("all day")
+      || lower.contains("all-day")
+  }
+
+  /// Ensures clock digits/Chinese numerals in `when_text` actually appear in `sourceText`,
+  /// preventing the local model from hallucinating times like "07:00" when none were spoken.
+  private static func isWhenGrounded(_ whenText: String, in sourceText: String) -> Bool {
+    let sourceNumbers = extractNormalizedNumbers(from: sourceText)
+    let whenNumbers = extractNormalizedNumbers(from: whenText)
+    for num in whenNumbers where !sourceNumbers.contains(num) {
+      return false
+    }
+    return true
+  }
+
+  /// Ensures the proposed title is grounded in `sourceText` (with standard wake-up alarm labels allowed).
+  private static func isTitleGrounded(
+    _ title: String, kind: String, in sourceText: String
+  ) -> Bool {
+    let sourceLower = sourceText.lowercased()
+    let titleLower = title.lowercased()
+    if kind == "alarm" {
+      let alarmDefaults = ["起床", "闹钟", "alarm", "wake up", "wake"]
+      if alarmDefaults.contains(titleLower) {
+        return sourceLower.contains("起床") || sourceLower.contains("闹钟")
+          || sourceLower.contains("叫我") || sourceLower.contains("alarm")
+          || sourceLower.contains("wake")
       }
+    }
+    // Check ASCII words (>=2 chars) or CJK characters overlap with sourceText.
+    let asciiWords = titleLower.split { !($0.isASCII && ($0.isLetter || $0.isNumber)) }
+      .map(String.init)
+      .filter { $0.count >= 2 }
+    if asciiWords.contains(where: { sourceLower.contains($0) }) { return true }
+
+    let cjkChars = title.filter { scalar in
+      guard let first = scalar.unicodeScalars.first else { return false }
+      return (0x4E00...0x9FFF).contains(first.value)
+    }
+    if !cjkChars.isEmpty {
+      let matched = cjkChars.filter { sourceText.contains($0) }.count
+      return matched * 2 >= cjkChars.count
+    }
+    return sourceLower.contains(titleLower)
+  }
+
+  private static func isRepeatGrounded(_ repeatText: String, in sourceText: String) -> Bool {
+    let lower = sourceText.lowercased()
+    let repeatCues = [
+      "每", "工作日", "周末", "天天", "every", "daily", "weekly", "monthly", "weekday", "weekdays",
+      "weekend",
+    ]
+    return repeatCues.contains { lower.contains($0) }
+  }
+
+  private static func extractNormalizedNumbers(from text: String) -> Set<Int> {
+    var result: Set<Int> = []
+    // Arabic integers
+    var current = ""
+    for ch in text {
+      if ch.isASCII && ch.isNumber {
+        current.append(ch)
+      } else if !current.isEmpty {
+        if let n = Int(current) { result.insert(n) }
+        current = ""
+      }
+    }
+    if !current.isEmpty, let n = Int(current) { result.insert(n) }
+
+    // Common Chinese clock/date numerals (0-59)
+    let zhDigits: [Character: Int] = [
+      "零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
+      "五": 5, "六": 6, "七": 7, "八": 8, "九": 9,
+    ]
+    let chars = Array(text)
+    var i = 0
+    while i < chars.count {
+      if chars[i] == "半" {
+        result.insert(30)
+        i += 1
+        continue
+      }
+      if chars[i] == "十" {
+        if i + 1 < chars.count, let ones = zhDigits[chars[i + 1]] {
+          result.insert(10 + ones)
+          i += 2
+        } else {
+          result.insert(10)
+          i += 1
+        }
+        continue
+      }
+      if let d = zhDigits[chars[i]] {
+        if i + 1 < chars.count, chars[i + 1] == "十" {
+          if i + 2 < chars.count, let ones = zhDigits[chars[i + 2]] {
+            result.insert(d * 10 + ones)
+            i += 3
+          } else {
+            result.insert(d * 10)
+            i += 2
+          }
+        } else {
+          result.insert(d)
+          i += 1
+        }
+        continue
+      }
+      i += 1
+    }
+    return result
+  }
+
+  /// Extracts a leading day cue only if it sits near the beginning of `sourceText`
+  /// (before any clause separator), so a later clause's day never moves an earlier item.
+  private static func leadingDayCarry(in sourceText: String) -> DayCarry? {
+    let firstClause =
+      sourceText.split(whereSeparator: { "，,。;；\n".contains($0) }).first.map(String.init)
+      ?? sourceText
+    let lower = firstClause.lowercased()
+    if let andRange = lower.range(of: " and ") {
+      let beforeAnd = String(firstClause[..<andRange.lowerBound])
+      return extractDayCarry(from: beforeAnd)
+    }
+    return extractDayCarry(from: firstClause)
+  }
+
+  /// Extracts a canonical day token (longest patterns first) and whether an evening period
+  /// (`明晚`/`今晚`) was named so bare follow-up hours stay in the evening.
+  private static func extractDayCarry(from text: String) -> DayCarry? {
+    let lower = text.lowercased()
+    let ordered: [(pattern: String, canonical: String, evening: Bool)] = [
+      ("大后天", "大后天", false),
+      ("后天", "后天", false),
+      ("明晚", "明天", true),
+      ("明早", "明天", false),
+      ("明天", "明天", false),
+      ("明日", "明天", false),
+      ("今晚", "今天", true),
+      ("今天", "今天", false),
+      ("day after tomorrow", "day after tomorrow", false),
+      ("tomorrow evening", "tomorrow", true),
+      ("tomorrow night", "tomorrow", true),
+      ("tomorrow", "tomorrow", false),
+      ("tonight", "today", true),
+      ("today", "today", false),
+    ]
+    for entry in ordered where lower.contains(entry.pattern) {
+      return DayCarry(dayToken: entry.canonical, eveningPeriod: entry.evening)
+    }
+    // Chinese weekdays: 下周一..下周日, 周一..周日, 星期一..星期日
+    let zhWeekdays = [
+      "下周一", "下周二", "下周三", "下周四", "下周五", "下周六", "下周日", "下周天",
+      "下星期一", "下星期二", "下星期三", "下星期四", "下星期五", "下星期六", "下星期日", "下星期天",
+      "周一", "周二", "周三", "周四", "周五", "周六", "周日", "周天",
+      "星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日", "星期天",
+    ]
+    for wd in zhWeekdays where text.contains(wd) {
+      return DayCarry(dayToken: wd, eveningPeriod: text.contains("晚"))
+    }
+    // English weekdays
+    let enWeekdays = [
+      "next monday", "next tuesday", "next wednesday", "next thursday",
+      "next friday", "next saturday", "next sunday",
+      "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+    ]
+    for wd in enWeekdays where lower.contains(wd) {
+      return DayCarry(dayToken: wd, eveningPeriod: lower.contains("evening") || lower.contains("night"))
     }
     return nil
   }
 
-  private static func applySharedDayIfNeeded(
-    _ whenText: String?, sharedDay: String?, now: Date, calendar: Calendar
+  private static func applyCarriedDayIfNeeded(
+    _ whenText: String?, carry: DayCarry?, startOfToday: Date, calendar: Calendar
   ) -> String? {
     guard let whenText else { return nil }
-    guard let sharedDay else { return whenText }
-    let dayOnlyCheck = CaptureParser.parse(
-      whenText, now: calendar.startOfDay(for: now), calendar: calendar)
+    guard let carry else { return whenText }
+    let dayOnlyCheck = CaptureParser.parse(whenText, now: startOfToday, calendar: calendar)
     if dayOnlyCheck.hasDay { return whenText }
-    let sep = sharedDay.allSatisfy(\.isASCII) ? " " : ""
-    return "\(sharedDay)\(sep)\(whenText)"
+    let hasExplicitPeriod =
+      whenText.contains("早") || whenText.contains("上午") || whenText.contains("中午")
+      || whenText.contains("下午") || whenText.contains("晚") || whenText.lowercased().contains("am")
+      || whenText.lowercased().contains("pm") || whenText.lowercased().contains("morning")
+      || whenText.lowercased().contains("afternoon") || whenText.lowercased().contains("evening")
+    let prefix: String
+    if carry.eveningPeriod && !hasExplicitPeriod {
+      prefix = carry.dayToken.allSatisfy(\.isASCII) ? "\(carry.dayToken) evening " : "\(carry.dayToken)晚上"
+    } else {
+      let sep = carry.dayToken.allSatisfy(\.isASCII) ? " " : ""
+      prefix = "\(carry.dayToken)\(sep)"
+    }
+    return "\(prefix)\(whenText)"
   }
 
   private static func stripTag(_ tag: String, from text: String) -> String {

@@ -409,6 +409,7 @@
           }
           Section {
             Button("Delete All Data", role: .destructive) {
+              OfflineModelController.shared.deleteModel()
               onConfirm()
               dismiss()
             }

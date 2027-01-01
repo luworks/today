@@ -37,7 +37,6 @@ public final class OfflineModelController {
 
   public private(set) var state: OfflineModelState = .unsupported
   @ObservationIgnored private var driver: (any OfflineCaptureDriving)?
-  @ObservationIgnored private var stateSync: Task<Void, Never>?
 
   private init() {}
 

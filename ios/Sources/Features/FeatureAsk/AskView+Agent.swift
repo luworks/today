@@ -240,15 +240,15 @@
           text, editItems: { editItems() }, now: currentNow, calendar: runtime.calendar)
       {
         let anchor = messages.last?.id
-        classifying = true
+        offlineThinking = true
         captureTask = Task { @MainActor in
           defer {
-            if !Task.isCancelled { classifying = false }
+            if !Task.isCancelled { offlineThinking = false }
           }
           let captures = await OfflineModelController.shared.extractCaptures(
             for: text, now: currentNow, calendar: runtime.calendar)
           guard !Task.isCancelled, messages.last?.id == anchor else { return }
-          classifying = false
+          offlineThinking = false
           guard !captures.isEmpty else {
             finishUnavailable(text: text, typed: typed, error: error, chinese: chinese)
             return
@@ -258,9 +258,8 @@
           let scheduled = captures.map {
             $0.timeWindow == nil ? $0 : agentSession().tools.suggestCaptureTime($0)
           }
-          show(
-            scheduled, lead: AgentReply.localRules(error, chinese: chinese), chinese: chinese,
-            save: false)
+          let lead = chinese ? "已由本地离线模型解析。" : "Parsed with the on-device offline model."
+          show(scheduled, lead: lead, chinese: chinese, save: false)
           recordFastLaneReceipt(typed: typed, save: true)
         }
         return
