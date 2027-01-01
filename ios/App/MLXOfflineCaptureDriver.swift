@@ -37,7 +37,7 @@
       return dir
     }
 
-    private func fileMatchesExpectedSize(_ file: OfflineModelFile, in dir: URL) -> Bool {
+    private func hasContent(_ file: OfflineModelFile, in dir: URL) -> Bool {
       let path = dir.appending(path: file.filename).path
       guard
         let attrs = try? FileManager.default.attributesOfItem(atPath: path),
@@ -45,7 +45,7 @@
       else {
         return false
       }
-      return size.int64Value == file.expectedByteCount
+      return size.int64Value > 0
     }
 
     func readyDirectoryIfDownloaded() -> URL? {
@@ -54,7 +54,7 @@
       let marker = dir.appending(path: Self.verifiedMarker)
       guard fm.fileExists(atPath: marker.path) else { return nil }
       for file in OfflineModelCatalog.requiredFiles {
-        guard fileMatchesExpectedSize(file, in: dir) else { return nil }
+        guard hasContent(file, in: dir) else { return nil }
       }
       return dir
     }
@@ -80,13 +80,10 @@
       let fm = FileManager.default
       try? fm.removeItem(at: dir.appending(path: Self.verifiedMarker))
 
-      // Re-verify existing files by size + SHA-256; remove corrupted files before downloading.
       var missing: [OfflineModelFile] = []
       for file in OfflineModelCatalog.requiredFiles {
         let existingURL = dir.appending(path: file.filename)
-        if fileMatchesExpectedSize(file, in: dir),
-          (try? GzipDecompressor.sha256Hex(of: existingURL)) == file.sha256
-        {
+        if (try? GzipDecompressor.sha256Hex(of: existingURL)) == file.sha256 {
           continue
         }
         try? fm.removeItem(at: existingURL)
@@ -96,7 +93,7 @@
       let remainingBytes = missing.reduce(Int64(0)) { $0 + $1.expectedByteCount }
       let requiredSpace = max(
         remainingBytes + 256_000_000, OfflineModelCatalog.minimumFreeDiskBytes)
-      guard hasSufficientDiskSpace(at: dir, requiredBytes: requiredSpace) else {
+      guard missing.isEmpty || hasSufficientDiskSpace(at: dir, requiredBytes: requiredSpace) else {
         throw StoreError.insufficientStorage
       }
 
@@ -570,6 +567,14 @@
               guard let self, self.downloadGeneration == gen else { return }
               self.downloadTask = nil
               self.state = .failed("At least 2.2 GB of free storage is required to download.")
+            }
+          } catch OfflineModelStore.StoreError.checksumMismatch {
+            await MainActor.run {
+              guard let self, self.downloadGeneration == gen else { return }
+              self.downloadTask = nil
+              self.state = .failed(
+                "The download finished, but the model file didn’t pass its integrity check. Try again."
+              )
             }
           } catch {
             await MainActor.run {
