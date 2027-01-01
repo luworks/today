@@ -353,8 +353,9 @@
       let frameCount = AVAudioFrameCount(file.length)
       guard frameCount > 0 else { return [] }
       let sourceFormat = file.processingFormat
-      guard let targetFormat = AVAudioFormat(
-        commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)
+      guard
+        let targetFormat = AVAudioFormat(
+          commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)
       else {
         throw TinyASRError.invalidPCM
       }
