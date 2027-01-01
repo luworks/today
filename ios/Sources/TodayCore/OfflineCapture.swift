@@ -245,12 +245,15 @@ public enum OfflineCaptureParser {
           capture.durationMinutes = parsed.durationMinutes
           capture.isAllDay = parsed.hour == nil
         } else {
-          guard parsed.hasDay || parsed.hour != nil || parsed.timeWindow != nil else { return [] }
+          let detectedWindow =
+            parsed.hour == nil
+            ? (parsed.timeWindow ?? CaptureTimeWindow.detect(in: effectiveWhen)) : nil
+          guard parsed.hasDay || parsed.hour != nil || detectedWindow != nil else { return [] }
           capture.day = parsed.day
-          capture.hasDay = parsed.hasDay || parsed.hour != nil || parsed.timeWindow != nil
+          capture.hasDay = parsed.hasDay || parsed.hour != nil || detectedWindow != nil
           capture.hour = parsed.hour
           capture.minute = parsed.minute
-          capture.timeWindow = parsed.hour == nil ? parsed.timeWindow : nil
+          capture.timeWindow = detectedWindow
         }
       } else {
         // Only reminders may omit a date/time.
