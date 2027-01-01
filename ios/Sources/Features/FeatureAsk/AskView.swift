@@ -562,7 +562,8 @@
           timeLabel: { ledger.timeLabel($0, none: "No date") },
           onSend: { send($0) },
           onOpenTask: { onOpenTask($0, refreshCardTitles) },
-          onOpenEvent: { onOpenDay($0.start) }
+          onOpenEvent: { onOpenDay($0.start) },
+          voiceContextPhrases: { currentVoiceContextPhrases() }
         )
       }
       .padding(.horizontal, 12)
@@ -613,11 +614,40 @@
     func reveal() {
       Task { @MainActor in
         guard isPresented else { return }
+        voice.prewarm()
         withAnimation(revealAnimation) {
           updateGreeting()
           revealed = true
         }
       }
+    }
+
+    private func currentVoiceContextPhrases() -> [String] {
+      var titles: [String] = []
+      if let subjectTitle = subject?.title {
+        titles.append(subjectTitle)
+      }
+      var taskFetch = FetchDescriptor<OneTask>(
+        predicate: #Predicate { !$0.isDone },
+        sortBy: [SortDescriptor(\.due)]
+      )
+      taskFetch.fetchLimit = 24
+      if let tasks = try? context.fetch(taskFetch) {
+        titles.append(contentsOf: tasks.map(\.title))
+      }
+      var eventFetch = FetchDescriptor<OneEvent>(
+        sortBy: [SortDescriptor(\.start, order: .reverse)]
+      )
+      eventFetch.fetchLimit = 24
+      if let events = try? context.fetch(eventFetch) {
+        titles.append(contentsOf: events.map(\.title))
+      }
+      var alarmFetch = FetchDescriptor<OneAlarm>()
+      alarmFetch.fetchLimit = 12
+      if let alarms = try? context.fetch(alarmFetch) {
+        titles.append(contentsOf: alarms.map(\.label))
+      }
+      return VoiceContextPhrases.extract(from: titles)
     }
 
     private func updateGreeting() {

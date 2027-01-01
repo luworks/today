@@ -1,6 +1,7 @@
 #if os(iOS)
   import AVFoundation
   import SwiftUI
+  import TodayCore
   import TodayPlatform
 
   /// Finish requests a transcript. Stop always discards the recording or cancels the request.
@@ -9,8 +10,29 @@
     func start(
       onTranscript: @escaping @MainActor (String) -> Void,
       onState: @escaping @MainActor (VoiceInput.State) -> Void) async
+    func startStreaming(
+      contextPhrases: [String],
+      onPartial: @escaping @MainActor (_ committed: String, _ tail: String) -> Void,
+      onLevel: @escaping @MainActor (_ level: Double, _ elapsed: TimeInterval, _ quiet: Bool) -> Void,
+      onTranscript: @escaping @MainActor (String) -> Void,
+      onState: @escaping @MainActor (VoiceInput.State) -> Void) async
+    func prewarm()
     func finish()
     func stop()
+  }
+
+  extension SpeechInputDriving {
+    package func startStreaming(
+      contextPhrases: [String],
+      onPartial: @escaping @MainActor (_ committed: String, _ tail: String) -> Void,
+      onLevel: @escaping @MainActor (_ level: Double, _ elapsed: TimeInterval, _ quiet: Bool) -> Void,
+      onTranscript: @escaping @MainActor (String) -> Void,
+      onState: @escaping @MainActor (VoiceInput.State) -> Void
+    ) async {
+      await start(onTranscript: onTranscript, onState: onState)
+    }
+
+    package func prewarm() {}
   }
 
   @MainActor
@@ -27,44 +49,148 @@
         }
       }
     }
+
+    package struct Delivery: Equatable {
+      package let id: Int
+      package let text: String
+      package let sendImmediately: Bool
+    }
+
+    private static let waveformCapacity = 32
+
     package private(set) var state: State = .idle
     package private(set) var transcript = ""
+    package private(set) var delivery: Delivery?
+    package private(set) var liveCommitted = ""
+    package private(set) var liveTail = ""
+    package private(set) var level: Double = 0
+    package private(set) var waveform: [Double] = Array(repeating: 0, count: waveformCapacity)
+    package private(set) var elapsed: TimeInterval = 0
+    package private(set) var isQuiet = false
+    package private(set) var isHeld = false
+    package private(set) var holdIntent: VoiceHoldIntent = .keep
+    package private(set) var sendAfterFinish = false
+
     @ObservationIgnored private let driver: any SpeechInputDriving
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var deliveryCounter = 0
 
     package init(driver: any SpeechInputDriving) { self.driver = driver }
-    package func finish() {
+
+    package var hasLiveTranscript: Bool {
+      !liveCommitted.isEmpty || !liveTail.isEmpty
+    }
+
+    package func prewarm() {
+      driver.prewarm()
+    }
+
+    package func finish(andSend: Bool = false) {
+      isHeld = false
+      holdIntent = .keep
+      if state == .requesting {
+        stop()
+        return
+      }
       guard state == .listening else { return }
+      sendAfterFinish = andSend
       driver.finish()
     }
-    func startFromTap() {
+
+    package func unlockHold() {
+      isHeld = false
+      holdIntent = .keep
+    }
+
+    package func updateHoldIntent(_ intent: VoiceHoldIntent) {
+      holdIntent = intent
+    }
+
+    package func consumeDelivery() {
+      delivery = nil
+    }
+
+    func startFromTap(contextPhrases: [String] = [], held: Bool = false) {
       let token = generation
       Task { [weak self] in
         guard let self, self.generation == token else { return }
-        await start()
+        await start(contextPhrases: contextPhrases, held: held)
       }
     }
-    package func start() async {
+
+    package func start(contextPhrases: [String] = [], held: Bool = false) async {
       guard !state.busy else { return }
       generation += 1
       let token = generation
       state = .requesting
       transcript = ""
-      await driver.start(
+      delivery = nil
+      liveCommitted = ""
+      liveTail = ""
+      level = 0
+      waveform = Array(repeating: 0, count: Self.waveformCapacity)
+      elapsed = 0
+      isQuiet = false
+      isHeld = held
+      holdIntent = .keep
+      sendAfterFinish = false
+
+      await driver.startStreaming(
+        contextPhrases: contextPhrases,
+        onPartial: { [weak self] committed, tail in
+          guard let self, self.generation == token else { return }
+          self.liveCommitted = committed
+          self.liveTail = tail
+          if !committed.isEmpty || !tail.isEmpty {
+            self.isQuiet = false
+          }
+        },
+        onLevel: { [weak self] level, elapsed, quiet in
+          guard let self, self.generation == token else { return }
+          self.level = level
+          self.elapsed = elapsed
+          self.isQuiet = quiet && !self.hasLiveTranscript
+          var next = self.waveform
+          if next.count >= Self.waveformCapacity {
+            next.removeFirst(next.count - Self.waveformCapacity + 1)
+          }
+          next.append(level)
+          self.waveform = next
+        },
         onTranscript: { [weak self] text in
           guard let self, self.generation == token else { return }
+          let sendNow = self.sendAfterFinish
+          self.sendAfterFinish = false
           self.transcript = text
+          self.deliveryCounter += 1
+          self.delivery = Delivery(id: self.deliveryCounter, text: text, sendImmediately: sendNow)
         },
         onState: { [weak self] state in
           guard let self, self.generation == token else { return }
           self.state = state
+          if !state.busy {
+            self.isHeld = false
+            self.holdIntent = .keep
+            self.sendAfterFinish = false
+          }
         })
     }
+
     package func stop() {
       generation += 1
       driver.stop()
       state = .idle
       transcript = ""
+      delivery = nil
+      liveCommitted = ""
+      liveTail = ""
+      level = 0
+      waveform = Array(repeating: 0, count: Self.waveformCapacity)
+      elapsed = 0
+      isQuiet = false
+      isHeld = false
+      holdIntent = .keep
+      sendAfterFinish = false
     }
   }
 
