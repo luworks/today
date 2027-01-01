@@ -192,6 +192,9 @@ public enum LocalPlanner {
   private static let joint =
     #"(?:[,，;；.。、]|\b(?:and|then|also|but)\b|并|再|然后|同时|顺便|还有)\s*(?:also |then |please |并|再|然后|请|帮我|把)*"#
 
+  static let closing =
+    #"的(?:那个|那条|这个|这条)?(?:任务|提醒|待办|事项|闹钟|日程|事件|会议|项目).{0,12}(?:删|取消|去掉|关|停|完成|做完|改|推|延|提前|挪|移|换|不)|(?:删(?:除|掉|了|去)?|取消|去掉|关掉|停掉|撤掉|撤销|不要|不用|推迟|延后|完成|做完|改)(?:掉|了|吧|一下)*[。.！!？?\s]*$|\b(?:can|should|is|are|was|has|have) (?:now )?(?:be |been )?(?:deleted|removed|cancell?ed|done|finished|completed|moved|changed)\b"#
+
   public static func clearlyAdds(_ text: String) -> Bool {
     let plain = RegexCache.replacingMatches(
       #"提前.{0,8}(?=提醒|叫)|\b(?:minutes?|mins?|hours?)\s+(?:before|early|ahead|in advance)\b"#,
@@ -201,7 +204,7 @@ public enum LocalPlanner {
     else { return false }
     let before = String(plain[..<add.lowerBound])
     return !has(before, "\(changeCue)|\(refusal)")
-      && !has(String(plain[add.upperBound...]), "\(joint)(?:\(changeCue)|\(refusal))")
+      && !has(String(plain[add.upperBound...]), "\(joint)(?:\(changeCue)|\(refusal))|\(closing)")
   }
 
   static func asksForHelp(_ text: String) -> Bool {

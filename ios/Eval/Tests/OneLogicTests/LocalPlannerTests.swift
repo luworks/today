@@ -127,14 +127,24 @@ import Testing
     "Bump Gym to tomorrow at 5pm", "明天3点的会不开了", "7点的闹钟不用了", "停掉7点的闹钟", "撤销明天3点的会",
     "Skip yoga tomorrow", "Call off the 3pm meeting tomorrow", "Book club is cancelled tomorrow",
     "Add milk and delete eggs", "Add 30 minutes to Gym", "明天不用叫我起床", "Mark Gym as incomplete",
-    "提醒我交房租的那个推迟到5点",
+    "提醒我交房租的那个推迟到5点", "提醒我吃药的任务删掉", "提醒我吃药的闹钟关掉",
+    "提醒我吃药删掉吧", "叫我起床的闹钟不要了", "提醒我交房租的提醒往后推一天",
+    "Remind me to call mom can be deleted",
   ])
   func aChangeIsNeverTakenForSomethingNew(_ text: String) {
     #expect(!LocalPlanner.clearlyAdds(text))
   }
 
+  @Test(arguments: ["提醒我吃药的任务删掉", "提醒我吃药删掉"])
+  func aReminderNamedByItsOwnWordsCanBeDeleted(_ text: String) {
+    let result = run(
+      text, agenda: [reminder("t1", "吃药", "Wed 2026-12-16 18:00")],
+      #"{"actions":[{"do":"delete","id":"t1"}]}"#)
+    #expect(result.calls.map { $0["name"]?.string } == ["propose_delete"])
+  }
+
   @Test(arguments: [
-    "明天下午3点提醒我交房租", "每天早上8点提醒我吃药", "Remind me to cancel the gym tomorrow",
+    "明天下午3点提醒我交房租", "每天早上8点提醒我吃药", "提醒我取消健身房会员", "Remind me to cancel the gym tomorrow",
     "帮我记一下，明天下午三点要给阳台的花浇水，别忘了", "明天3点开会，提前10分钟提醒我",
     "Add a dentist appointment Friday at 3pm, remind me 30 minutes before",
     "Set an alarm for 6:15 tomorrow", "提醒我把花搬进来",

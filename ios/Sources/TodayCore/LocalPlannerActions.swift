@@ -323,6 +323,10 @@ struct LocalActions {
     let rest = untitled(segment)
     guard let range = Range(match.range, in: rest) else { return false }
     let before = String(rest[..<range.lowerBound])
+    let after = String(rest[range.upperBound...])
+    guard after.contains("把") || !LocalPlanner.has(after, LocalPlanner.closing) else {
+      return false
+    }
     return Self.hasLead(segment)
       || !LocalPlanner.has(
         before, "\(Self.editCue)|\(Self.deleteCue)|\(Self.doneCue)|\(Self.onCue)|\(Self.offCue)")
@@ -923,7 +927,7 @@ struct LocalActions {
     var result = items
     if LocalPlanner.has(scope, #"闹钟|闹铃|\balarms?\b"#) {
       result = result.filter { $0.kind == "alarm" }
-    } else if LocalPlanner.has(scope, #"提醒|待办|\b(?:reminder|task|to-?do)s?\b"#) {
+    } else if LocalPlanner.has(scope, #"提醒|待办|任务|\b(?:reminder|task|to-?do)s?\b"#) {
       result = result.filter { $0.kind == "reminder" }
     } else if LocalPlanner.has(scope, Self.meetingCue + #"|\bappointments?\b"#) {
       let events = result.filter { $0.kind == "event" }
@@ -1157,7 +1161,7 @@ struct LocalActions {
     }
     let described = LocalPlanner.has(
       scope,
-      "\(Self.clockWords)|闹钟|闹铃|提醒|待办|\(Self.meetingCue)|\\b(?:alarm|reminder|task|appointment)\\b"
+      "\(Self.clockWords)|闹钟|闹铃|提醒|待办|任务|\(Self.meetingCue)|\\b(?:alarm|reminder|task|appointment)\\b"
     )
     if described {
       let matching = filtered(pool, by: filter, strict: true, finishing: finishing || reopening)
@@ -1202,7 +1206,7 @@ struct LocalActions {
     var rest = text
     for pattern in [
       deleteCue, doneCue, reopenCue, onCue, offCue, editCue,
-      #"算了|其实|还是|对了|不对|闹[钟铃]|\b(?:never ?mind|actually|oh|sorry|wait|no|just|instead|as|ok(?:ay)?)\b|提醒|会议|日程|\b(?:alarm|reminder|task|event|meeting|appointment)s?\b"#,
+      #"算了|其实|还是|对了|不对|闹[钟铃]|\b(?:never ?mind|actually|oh|sorry|wait|no|just|instead|as|ok(?:ay)?)\b|提醒|会议|日程|任务|\b(?:alarm|reminder|task|event|meeting|appointment)s?\b"#,
       pronoun,
     ] {
       rest = RegexCache.replacingMatches(pattern, in: rest, with: " ", caseInsensitive: true)

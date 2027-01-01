@@ -316,6 +316,24 @@
     }
 
     @Test
+    func aRepeatingAlarmCardShowsItsDaysNotOneDate() async throws {
+      let a = try AgentFixture()
+      defer { a.dispose() }
+      let alarm = OneAlarm(hour: 7, minute: 0, label: "[QA] Gym", weekdays: [2])
+      a.context.insert(alarm)
+      try a.context.save()
+      a.tools.turn = AgentTurn(
+        text: "move my gym alarm to tomorrow at 8am", chinese: false, runID: "r1",
+        onDeviceModel: true)
+      let found = await a.call("find_items", ["query": "Gym", "kinds": ["alarm"]])
+      let id = try #require(found["items"]?.array?.first?["id"]?.string)
+      let out = await a.call(
+        "propose_edit", ["id": .string(id), "when_text": "tomorrow at 8am"])
+      #expect(out["before"]?.string == "Every Monday 07:00")
+      #expect(out["after"]?.string == "Every Monday 08:00")
+    }
+
+    @Test
     func anAlarmCardIsVoidOnceTheAlarmChanged() async throws {
       let a = try AgentFixture()
       defer { a.dispose() }

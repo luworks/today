@@ -1334,23 +1334,37 @@
         if case .setEnabled = operation {
           before = alarm.isOn ? (turn.chinese ? "开启" : "On") : (turn.chinese ? "关闭" : "Off")
         } else {
-          before = String(format: "%02d:%02d", alarm.hour, alarm.minute)
+          before = ring(alarm, hour: alarm.hour, minute: alarm.minute)
         }
         return .success(
           AgentChange(
             target: .alarm(alarm), operation: operation, title: alarm.label,
             before: before,
-            after: after(operation, title: alarm.label), attendees: 0, isOrganizer: true,
-            expectedAlarm: alarm.activitySnapshot, baseStart: next, itemID: shortID,
+            after: after(operation, title: alarm.label, alarm: alarm), attendees: 0,
+            isOrganizer: true, expectedAlarm: alarm.activitySnapshot, baseStart: next,
+            itemID: shortID,
             userAskedToMove: asked))
       case nil:
         return .failure(.error("unknown_id", "No item with that id. Call find_items first."))
       }
     }
 
-    private func after(_ op: AgentChange.Operation, title: String) -> String {
+    private func ring(_ alarm: OneAlarm, hour: Int, minute: Int) -> String {
+      let time = String(format: "%02d:%02d", hour, minute)
+      guard !alarm.weekdays.isEmpty else { return time }
+      return AlarmPlan.repeatValue(weekdays: alarm.weekdays, calendar: cal) + " " + time
+    }
+
+    private func after(_ op: AgentChange.Operation, title: String, alarm: OneAlarm? = nil)
+      -> String
+    {
       switch op {
-      case .move(let d): label(d)
+      case .move(let d):
+        if let alarm, !alarm.weekdays.isEmpty {
+          ring(alarm, hour: cal.component(.hour, from: d), minute: cal.component(.minute, from: d))
+        } else {
+          label(d)
+        }
       case .rename(let name): name
       case .done: turn.chinese ? "标为完成" : "Mark completed"
       case .reopen: turn.chinese ? "重新打开" : "Reopen"
@@ -1633,7 +1647,11 @@
               return .error("not_supported", "Make a new card for a different kind of change.")
             }
             change.operation = op
-            change.after = after(op, title: change.title)
+            if case .alarm(let alarm) = change.target {
+              change.after = after(op, title: change.title, alarm: alarm)
+            } else {
+              change.after = after(op, title: change.title)
+            }
             let tier = ActionPolicy.tier(change.request())
             if case .refuse(let reason) = tier {
               return AgentToolOutcome(["error": "refused", "reason": .string(reason.rawValue)])
