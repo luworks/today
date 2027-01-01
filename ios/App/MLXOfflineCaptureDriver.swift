@@ -573,7 +573,8 @@
               guard let self, self.downloadGeneration == gen else { return }
               self.downloadTask = nil
               self.state = .failed(
-                "The download finished, but the model file didn’t pass its integrity check. Try again.")
+                "The download finished, but the model file didn’t pass its integrity check. Try again."
+              )
             }
           } catch {
             await MainActor.run {
