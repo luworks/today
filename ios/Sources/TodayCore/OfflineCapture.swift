@@ -186,8 +186,7 @@ public enum OfflineCaptureParser {
   ) -> [Capture] {
     guard !items.isEmpty, items.count <= 6 else { return [] }
     let startOfToday = calendar.startOfDay(for: now)
-    let itemTitles = items.map { $0.title.trimmingCharacters(in: .whitespacesAndNewlines) }
-    var carriedDay = leadingDayCarry(in: sourceText, excludingTitles: itemTitles)
+    var carriedDay = leadingDayCarry(in: sourceText, items: items)
     var resolved: [Capture] = []
 
     for item in items {
@@ -264,13 +263,13 @@ public enum OfflineCaptureParser {
       if let repeatText = sanitizeOptional(item.repeatRule) {
         let parsedRepeat = CaptureParser.parse(repeatText, now: now, calendar: calendar)
         guard let rule = parsedRepeat.repeatRule,
-          isRepeatGrounded(repeatText, parsedRule: rule, in: sourceText)
+          isRepeatGrounded(parsedRule: rule, in: sourceText, now: now, calendar: calendar)
         else { return [] }
         capture.repeatRule = rule
       } else if let parsedRepeatFromWhen {
         guard
           isRepeatGrounded(
-            effectiveWhen ?? "", parsedRule: parsedRepeatFromWhen, in: sourceText)
+            parsedRule: parsedRepeatFromWhen, in: sourceText, now: now, calendar: calendar)
         else { return [] }
         capture.repeatRule = parsedRepeatFromWhen
       }
@@ -434,31 +433,14 @@ public enum OfflineCaptureParser {
     return sourceLower.contains(titleLower)
   }
 
+  /// Requires the exact normalized repeat rule (frequency + weekdays) to match what
+  /// Today's deterministic `CaptureParser` extracts from `sourceText`.
   private static func isRepeatGrounded(
-    _ repeatText: String, parsedRule: String, in sourceText: String
+    parsedRule: String, in sourceText: String, now: Date, calendar: Calendar
   ) -> Bool {
-    let lower = sourceText.lowercased()
-    let rule = parsedRule.lowercased()
-    if rule.contains("daily") {
-      return ["每天", "每日", "天天", "every day", "daily"].contains { lower.contains($0) }
-    }
-    if rule.contains("weekday") {
-      return ["工作日", "weekday", "weekdays"].contains { lower.contains($0) }
-    }
-    if rule.contains("weekly") {
-      let weeklyCues = [
-        "每周", "每星期", "每礼拜", "周末", "every week", "weekly", "weekend",
-        "every mon", "every tue", "every wed", "every thu", "every fri", "every sat", "every sun",
-      ]
-      return weeklyCues.contains { lower.contains($0) }
-    }
-    if rule.contains("monthly") {
-      return ["每月", "every month", "monthly"].contains { lower.contains($0) }
-    }
-    if rule.contains("yearly") {
-      return ["每年", "every year", "yearly", "annually"].contains { lower.contains($0) }
-    }
-    return false
+    guard let sourceRule = CaptureParser.parse(sourceText, now: now, calendar: calendar).repeatRule
+    else { return false }
+    return sourceRule == parsedRule
   }
 
   private static func extractNormalizedNumbers(from text: String) -> Set<Int> {
@@ -518,27 +500,37 @@ public enum OfflineCaptureParser {
     return result
   }
 
-  /// Extracts a leading day cue only from the first clause of `sourceText`
-  /// (before any punctuation or Chinese/English clause connector) and outside item titles,
-  /// so a later clause's day or a day word inside a title never moves an earlier item.
-  private static func leadingDayCarry(in sourceText: String, excludingTitles titles: [String])
-    -> DayCarry?
-  {
-    var firstClause =
-      sourceText.split(whereSeparator: { "，,。;；\n".contains($0) }).first.map(String.init)
-      ?? sourceText
-    let connectors = ["然后", "并且", "以及", "再", " and "]
-    for connector in connectors {
-      if let range = firstClause.range(of: connector, options: .caseInsensitive) {
-        firstClause = String(firstClause[..<range.lowerBound])
+  /// Extracts a leading day cue only from the prefix of `sourceText` strictly BEFORE
+  /// the first item's own `when_text` (and before any later item's title/time) and outside
+  /// item titles, so a later clause's day or a day word inside a title never shifts an earlier item.
+  private static func leadingDayCarry(
+    in sourceText: String, items: [OfflineCaptureItem]
+  ) -> DayCarry? {
+    var cutoff = sourceText.endIndex
+    if let firstWhen = items.first.flatMap({ sanitizeOptional($0.whenText) }),
+      let range = sourceText.range(of: firstWhen, options: .caseInsensitive)
+    {
+      cutoff = min(cutoff, range.lowerBound)
+    }
+    for later in items.dropFirst() {
+      let title = later.title.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !title.isEmpty, let r = sourceText.range(of: title, options: .caseInsensitive) {
+        cutoff = min(cutoff, r.lowerBound)
+      }
+      if let w = sanitizeOptional(later.whenText),
+        let r = sourceText.range(of: w, options: .caseInsensitive)
+      {
+        cutoff = min(cutoff, r.lowerBound)
       }
     }
-    // Strip item titles so a day word inside a title (e.g. "Friday report") is not treated as a schedule date.
-    for title in titles where !title.isEmpty {
-      firstClause = firstClause.replacingOccurrences(
-        of: title, with: " ", options: .caseInsensitive)
+    var prefix = String(sourceText[..<cutoff])
+    for item in items {
+      let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !title.isEmpty {
+        prefix = prefix.replacingOccurrences(of: title, with: " ", options: .caseInsensitive)
+      }
     }
-    return extractDayCarry(from: firstClause)
+    return extractDayCarry(from: prefix)
   }
 
   /// Extracts a canonical day token (longest patterns first) and whether an evening period

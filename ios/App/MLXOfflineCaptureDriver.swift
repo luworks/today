@@ -339,9 +339,10 @@
 
       private var container: ModelContainer?
       private var inFlightLoad: (generation: Int, task: Task<ModelContainer, any Error>)?
-      private var activeGeneration: (generation: Int, task: Task<String, any Error>)?
+      private var activeGeneration: (id: Int, task: Task<String, any Error>)?
       private var idleUnloadTask: Task<Void, Never>?
       private var loadGeneration = 0
+      private var generationSequence = 0
 
       func unload() {
         loadGeneration += 1
@@ -422,12 +423,21 @@
         idleUnloadTask?.cancel()
         idleUnloadTask = nil
         let loaded = try await loadOrReuseContainer(from: directory, isAppActive: isAppActive)
+        let loadGen = loadGeneration
         try Task.checkCancellation()
         guard await isAppActive() else { throw EngineError.notForeground }
 
-        // Serialize GPU inference: cancel any previous in-flight generation first.
-        activeGeneration?.task.cancel()
-        let gen = loadGeneration
+        // Strictly serialize GPU inference: cancel and await any previous task before starting.
+        if let previous = activeGeneration {
+          previous.task.cancel()
+          _ = try? await previous.task.value
+          try Task.checkCancellation()
+          guard loadGeneration == loadGen else { throw EngineError.unloaded }
+          guard await isAppActive() else { throw EngineError.notForeground }
+        }
+
+        generationSequence += 1
+        let genID = generationSequence
         let task = Task<String, any Error> {
           let session = ChatSession(
             loaded,
@@ -437,9 +447,9 @@
           )
           return try await session.respond(to: text)
         }
-        activeGeneration = (gen, task)
+        activeGeneration = (genID, task)
         defer {
-          if activeGeneration?.generation == gen {
+          if activeGeneration?.id == genID {
             activeGeneration = nil
           }
           scheduleIdleUnload()
@@ -449,7 +459,7 @@
         } onCancel: {
           task.cancel()
         }
-        guard loadGeneration == gen else { throw EngineError.unloaded }
+        guard loadGeneration == loadGen else { throw EngineError.unloaded }
         return output
       }
     }
