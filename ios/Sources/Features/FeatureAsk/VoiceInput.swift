@@ -8,7 +8,7 @@
   @MainActor
   package protocol SpeechInputDriving: AnyObject {
     func start(
-      onTranscript: @escaping @MainActor (_ text: String, _ allowAutoSend: Bool) -> Void,
+      onTranscript: @escaping @MainActor (String) -> Void,
       onState: @escaping @MainActor (VoiceInput.State) -> Void) async
     func startStreaming(
       contextPhrases: [String],

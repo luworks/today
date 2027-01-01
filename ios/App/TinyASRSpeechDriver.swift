@@ -484,7 +484,7 @@
       }
     }
 
-    func finishStreaming(sessionID: Int, heardSpeech: Bool) throws -> String {
+    func finishStreaming(sessionID: Int) throws -> String {
       guard activeSessionID == sessionID, let phase = activeStream else { return "" }
       activeStream = nil
       activeSessionID = nil
@@ -502,10 +502,7 @@
           language = TinyASRModelCatalog.normalizedLanguage(
             detected: nil, fallbackLocales: fallbackLocales)
         case .noSpeech:
-          // Allow very short utterances that crossed the speech gate to still attempt recognition.
-          guard heardSpeech else { return "" }
-          language = TinyASRModelCatalog.normalizedLanguage(
-            detected: nil, fallbackLocales: fallbackLocales)
+          return ""
         }
         let recognizer = try makeRecognizer(
           language: language, paths: paths, contextPhrases: contextPhrases)
@@ -915,8 +912,7 @@
               if let tail = resampler?.drain(), !tail.isEmpty {
                 _ = try? await engine.ingest(sessionID: token, samples: tail)
               }
-              let finalText = try await engine.finishStreaming(
-                sessionID: token, heardSpeech: gate.heardSpeech)
+              let finalText = try await engine.finishStreaming(sessionID: token)
               await MainActor.run { [weak self] in
                 guard let self, self.generation == token else { return }
                 if !finalText.isEmpty {
@@ -979,8 +975,8 @@
     }
 
     private func handleAudioDisruption() {
-      guard !finishing else { return }
       disrupted = true
+      guard !finishing else { return }
       if !lastLiveText.isEmpty {
         finishImmediate()
       } else {
