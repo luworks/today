@@ -89,10 +89,6 @@
           "product": "MLXLMCommon"
         },
         {
-          "package": "MLXSwiftLM",
-          "product": "MLXHuggingFace"
-        },
-        {
           "package": "SwiftTransformers",
           "product": "Tokenizers"
         }
