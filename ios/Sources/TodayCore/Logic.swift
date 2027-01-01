@@ -858,58 +858,6 @@ public enum AlarmPlan {
     return "Next alarm in " + intervalText(from: now, to: next)
   }
 
-  public enum NextAlarm: Equatable, Sendable {
-    case off
-    case at(Date)
-  }
-
-  /// The Today line about alarms: nil when there are none, `.off` when none will ring, else the soonest ring.
-  /// `rings` holds one entry per alarm: its next ring while it is on, nil when it is off.
-  public static func nextAlarm(rings: [Date?], now: Date) -> NextAlarm? {
-    guard !rings.isEmpty else { return nil }
-    guard let next = rings.compactMap({ $0 }).filter({ $0 > now }).min() else { return .off }
-    return .at(next)
-  }
-
-  /// "Today", "Tomorrow", a short weekday within the coming week, else month and day.
-  public static func dayWord(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
-    let days =
-      calendar.dateComponents(
-        [.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)
-      ).day ?? 0
-    switch days {
-    case 0: return "Today"
-    case 1: return "Tomorrow"
-    case 2..<7:
-      var style = Date.FormatStyle.dateTime.weekday(.abbreviated)
-      style.calendar = calendar
-      style.timeZone = calendar.timeZone
-      if let locale = calendar.locale { style.locale = locale }
-      return date.formatted(style)
-    default:
-      var style = Date.FormatStyle.dateTime.month(.abbreviated).day()
-      style.calendar = calendar
-      style.timeZone = calendar.timeZone
-      if let locale = calendar.locale { style.locale = locale }
-      return date.formatted(style)
-    }
-  }
-
-  /// "Next alarm · Tomorrow 08:00" or "No alarm on".
-  public static func nextAlarmLine(_ next: NextAlarm, now: Date, calendar: Calendar = .current)
-    -> String
-  {
-    switch next {
-    case .off: return "No alarm on"
-    case .at(let date):
-      var style = Date.FormatStyle(date: .omitted, time: .shortened)
-      style.calendar = calendar
-      style.timeZone = calendar.timeZone
-      if let locale = calendar.locale { style.locale = locale }
-      return "Next alarm · \(dayWord(date, now: now, calendar: calendar)) \(date.formatted(style))"
-    }
-  }
-
   /// What Clock calls "Snooze": nine minutes.
   public static let snoozeSeconds: TimeInterval = 9 * 60
 

@@ -18,7 +18,6 @@
     private let ledger: Ledger
     private let travel: any TravelTimeProviding
     private let showsUndoToast: Bool
-    private let workTimers: [UUID: PersistentIdentifier]
     @Environment(PlannerPresentation.self) private var presentation
     @Binding var day: Date
     @Binding private var nowRequest: Bool
@@ -29,8 +28,6 @@
     let openAlarm: @MainActor (OneAlarm) -> Void
     /// Opens "Tidy overdue" for these reminders (a preview; nothing changes until Apply). Nil hides the button.
     let openTidy: (@MainActor ([OneTask]) -> Void)?
-    let openAlarms: (@MainActor () -> Void)?
-    let lookAhead: (@MainActor () -> Void)?
 
     package init(
       day: Binding<Date>, nowRequest: Binding<Bool> = .constant(false),
@@ -41,9 +38,7 @@
       calendar: any CalendarService, timers: any TimerService, reminders: any ReminderService,
       ledger: Ledger, travel: any TravelTimeProviding, presentation: PlannerPresentation,
       showsUndoToast: Bool = false,
-      openTidy: (@MainActor ([OneTask]) -> Void)? = nil,
-      openAlarms: (@MainActor () -> Void)? = nil, lookAhead: (@MainActor () -> Void)? = nil,
-      workTimers: [UUID: PersistentIdentifier] = [:]
+      openTidy: (@MainActor ([OneTask]) -> Void)? = nil
     ) {
       self.actions = actions
       self.calendar = calendar
@@ -77,9 +72,6 @@
       self.openAlarm = openAlarm
       self.openTimer = openTimer
       self.openTidy = openTidy
-      self.openAlarms = openAlarms
-      self.lookAhead = lookAhead
-      self.workTimers = workTimers
     }
 
     @Query(sort: \OneEvent.start) private var events: [OneEvent]
@@ -141,7 +133,6 @@
     @State private var historyDay: Date?
     @State private var historyRevision = 0
     @State private var lastObservedKey: ObserveKey?
-    @Environment(\.findTime) private var findTime
     @State private var freeChoice: FreeTimeChoice?
     @State private var settledOpen = false
     @State private var viewport = TimelineViewport()
@@ -209,8 +200,6 @@
           if showsUndoToast { UndoToastView() }
         }
         .onAppear { refreshClock() }
-        .onChange(of: workTimers) { _, _ in refreshClock() }
-        .onChange(of: workTimers.isEmpty ? [] : timers.timers) { _, _ in refreshClock() }
         .task(id: nowRequest) {
           guard nowRequest else { return }
           refreshClock()
@@ -412,69 +401,14 @@
       ledger.activity.observePlans(observations, calendar: cal)
     }
 
-    private var nextAlarm: AlarmPlan.NextAlarm? {
-      AlarmPlan.nextAlarm(
-        rings: alarms.map { $0.nextRing(now: now) }, now: now)
-    }
-
-    private func nextAlarmLine(
-      _ next: AlarmPlan.NextAlarm, calendar cal: Calendar, open: @escaping @MainActor () -> Void
-    ) -> some View {
-      let text = AlarmPlan.nextAlarmLine(next, now: now, calendar: cal)
-      return Button(action: open) {
-        HStack(spacing: 6) {
-          Image(systemName: "alarm.fill").font(.caption2).foregroundStyle(.tint)
-          Text(text).font(.footnote).foregroundStyle(.secondary).monospacedDigit()
-          Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
-            .foregroundStyle(.tertiary)
-        }
-        .frame(minHeight: ButtonConfiguration.minimumHitSize)
-        .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .accessibilityElement(children: .ignore)
-      .accessibilityLabel(text)
-      .accessibilityAddTraits(.isButton)
-      .accessibilityHint("Opens Alarms")
-      .accessibilityIdentifier("today.nextAlarm")
-      .listRowSeparator(.hidden)
-    }
-
     private func list(
       items: DayItems, rows: [TimelineItem], overdue: [OneTask], dayStart: Date, isPast: Bool,
       isToday: Bool, settlesDay: Bool, settledIDs: Set<FocusIdentity>,
       settledRecords: [FocusRecord], calendar cal: Calendar
     ) -> some View {
       List {
-        if isToday, showsFreeTime, calendar.isReady, !calendar.isOn || calendar.hasAccess,
-          let findTime
-        {
-          HourLine(items: items, now: now, calendar: cal, connected: calendar.isOn) {
-            ledger.activity.record(ActivityEvents.screenOpen("today.hour"))
-            if let lookAhead, !items.earlyTomorrow.isEmpty { lookAhead() } else { findTime(nil) }
-          }
-        }
         if isToday {
-          TodayTimerRows(controller: timers, open: openTimer) { timer in
-            guard let id = workTimers[timer.id],
-              let task = tasks.first(where: { !$0.isDeleted && $0.persistentModelID == id }),
-              !task.isDone,
-              !isHidden(target(task), settlesDay: settlesDay, settledIDs: settledIDs)
-            else { return nil }
-            var resuming: WorkReturn?
-            if timer.isPaused, calendar.isReady, !calendar.isOn || calendar.hasAccess,
-              let dayEnd = cal.dateInterval(of: .day, for: now)?.end
-            {
-              resuming = WorkReturn(
-                timer: timer, now: now, dayEnd: dayEnd, busy: items.busy,
-                deadline: plannerDueHasTime(task, calendar: cal) ? task.due : nil,
-                occupied: items.work?.occupied)
-            }
-            return (task.title, resuming, { openTask(task) })
-          }
-        }
-        if isToday, let openAlarms, let next = nextAlarm {
-          nextAlarmLine(next, calendar: cal, open: openAlarms)
+          TodayTimerRows(controller: timers, open: openTimer)
         }
         if isToday, showsWeather, weather.isAvailable {
           if let snapshot = weather.snapshot {
@@ -1156,22 +1090,8 @@
           && (!isToday || !plannerIsOverdue($0, now: now, calendar: cal))
       }
       var anytime: [OneTask] = []
-      var earlyTomorrow: [OneTask] = []
-      let tomorrow =
-        isToday && showsFreeTime && calendar.isReady && (!calendar.isOn || calendar.hasAccess)
-        ? TomorrowWindow(now: now, calendar: cal) : nil
-      let tomorrowSettledIDs =
-        tomorrow.map { actions.focus.activeSettledIdentities(on: $0.day.start, calendar: cal) }
-        ?? []
       for task in open {
         guard let due = task.due else { continue }
-        if let tomorrow, due >= tomorrow.day.start, due < tomorrow.day.end,
-          tomorrow.needsEarlierOpening(task.timeEstimate(calendar: cal)),
-          !isHidden(target(task), settlesDay: settlesDay, settledIDs: settledIDs),
-          !isHidden(target(task), settlesDay: true, settledIDs: tomorrowSettledIDs)
-        {
-          earlyTomorrow.append(task)
-        }
         guard cal.isDate(due, inSameDayAs: day) else { continue }
         if plannerDueHasTime(task, calendar: presentation.calendar) {
           timeline.append(.due(task))
@@ -1186,11 +1106,10 @@
         timeline.append(.due(task))
       }
       anytime.sort { ($0.flagged ? 0 : 1, $0.createdAt) < ($1.flagged ? 0 : 1, $1.createdAt) }
-      let work = isToday && showsFreeTime ? workClock(at: now) : nil
       let openings =
         showsFreeTime && calendar.isReady && (!calendar.isOn || calendar.hasAccess)
         ? DaySchedule.freeGaps(
-          busy: work?.includingWork(in: busy) ?? busy, day: day, now: now, minimum: 1, calendar: cal
+          busy: busy, day: day, now: now, minimum: 1, calendar: cal
         ) : []
       let minimum = Double(Preferences.freeRowMinutes(stored: freeRowMinutes)) * 60
       timeline += openings.filter { $0.duration >= minimum }.map(TimelineItem.gap)
@@ -1212,7 +1131,7 @@
         }.sorted { $0.start < $1.start },
         anytime: anytime.filter {
           !isHidden(target($0), settlesDay: settlesDay, settledIDs: settledIDs)
-        }, openings: openings, busy: busy, earlyTomorrow: earlyTomorrow, work: work)
+        }, openings: openings)
     }
 
     /// Deleting a reminder never asks: the Undo toast is the safety net.
@@ -1681,19 +1600,12 @@
       }
     }
 
-    private func workClock(at date: Date) -> WorkClock<PersistentIdentifier>? {
-      guard !workTimers.isEmpty else { return nil }
-      return WorkClock(timers: timers.timers, ringing: timers.ringing, links: workTimers, now: date)
-    }
-
     private func openTasks(calendar cal: Calendar) -> [OneTask] {
-      let isToday = cal.isDate(day, inSameDayAs: now)
       let settlesDay = SettleGate.applies(to: day, now: now, calendar: cal)
       let settledIDs =
         settlesDay ? actions.focus.activeSettledIdentities(on: day, calendar: cal) : []
-      let running = isToday ? workClock(at: presentation.now)?.running : nil
       return tasks.filter {
-        !$0.isDone && running?.contains($0.persistentModelID) != true
+        !$0.isDone
           && !isHidden(target($0), settlesDay: settlesDay, settledIDs: settledIDs)
       }
     }
@@ -1800,9 +1712,6 @@
     var timeline: [TimelineItem]
     var anytime: [OneTask]
     var openings: [DateInterval] = []
-    var busy: [DateInterval] = []
-    var earlyTomorrow: [OneTask] = []
-    var work: WorkClock<PersistentIdentifier>?
   }
 
   struct DayPlan {

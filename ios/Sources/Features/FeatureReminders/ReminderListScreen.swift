@@ -47,7 +47,6 @@
 
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.findTime) private var findTime
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     // `@Query` can hand back a model for one more render after it was deleted; reading it then crashes.
     @Query(sort: \OneList.order) private var allLists: [OneList]
@@ -484,9 +483,6 @@
                 }
               }
             }
-          }
-          if let findTime, task.repeatRule == nil {
-            Button("Find Time", systemImage: "calendar.badge.clock") { findTime(task) }
           }
           Button("Show Details", systemImage: "info.circle") { editingTask = task }
         } label: {
