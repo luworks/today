@@ -208,6 +208,212 @@ import Testing
     }
   }
 
+  private func alarm(_ id: String, _ title: String, _ time: String, rule: String = "Never")
+    -> JSONValue
+  {
+    [
+      "id": .string(id), "kind": "alarm", "title": .string(title), "time": .string(time),
+      "on": true, "repeat": .string(rule),
+    ]
+  }
+
+  @Test(arguments: [
+    ("Delete the 7am Yoga alarm", false), ("删除吃药闹钟", false), ("Delete the 7am alarm", true),
+    ("Delete my Gym alarm", true), ("删除7点的闹钟", true), ("Delete the Gym bag alarm", false),
+  ])
+  func everyWordAboutTheTargetMustFit(_ said: String, _ deletes: Bool) {
+    let result = run(
+      said, agenda: [alarm("a1", "Gym", "07:00")], #"{"actions":[{"do":"delete","id":"a1"}]}"#)
+    #expect(result.calls.count == (deletes ? 1 : 0))
+  }
+
+  @Test(arguments: [
+    ("Delete Gym from my Work list", false), ("Delete the Gym meeting", false),
+    ("删除工作清单里的Gym", false), ("Delete Gym from my Personal list", true),
+    ("删除Personal列表里的Gym", true), ("Delete the Gym reminder", true),
+  ])
+  func aListOrKindThatDiffersIsAskedAbout(_ said: String, _ deletes: Bool) {
+    let result = run(
+      said, agenda: [reminder("t1", "Gym", "Wed 2026-12-16 19:00", list: "Personal")],
+      #"{"actions":[{"do":"delete","id":"t1"}]}"#)
+    #expect(result.calls.count == (deletes ? 1 : 0))
+  }
+
+  @Test(arguments: [
+    ("Mark tomorrow's Gym reminder done", false), ("Mark the 7am Gym reminder done", false),
+    ("标记明天的Gym完成", false), ("Mark Gym done", true), ("Mark the 7pm Gym reminder done", true),
+    ("I finished Gym today", true), ("I did Gym at 7am", true),
+  ])
+  func doneChecksTheDayAndTime(_ said: String, _ marks: Bool) {
+    let result = run(
+      said, agenda: [reminder("t1", "Gym", "Wed 2026-12-16 19:00")],
+      #"{"actions":[{"do":"done","id":"t1"}]}"#)
+    #expect(result.calls.count == (marks ? 1 : 0))
+  }
+
+  @Test(arguments: [
+    "我不想取消看牙医", "别帮我取消看牙医", "先不要帮我取消看牙医", "我不打算把看牙医取消",
+    "I do not want to cancel 看牙医", "I'm not going to cancel 看牙医", "删除看牙医以外的日程",
+    "Delete everything but 看牙医",
+  ])
+  func aRefusalOrAnExceptionDeletesNothing(_ said: String) {
+    let result = run(said, #"{"actions":[{"do":"delete","id":"e1"}]}"#)
+    #expect(result.calls.isEmpty)
+  }
+
+  @Test(arguments: ["别忘了取消看牙医", "取消看牙医，我不想去了", "不去了，取消看牙医"])
+  func aReasonIsNotARefusal(_ said: String) {
+    let result = run(said, #"{"actions":[{"do":"delete","id":"e1"}]}"#)
+    #expect(result.calls.count == 1)
+  }
+
+  @Test(arguments: [
+    ("关掉所有工作日闹钟", ["a1"]), ("Turn off all weekday alarms", ["a1"]),
+    ("Turn off all alarms but the 7am one", ["a1", "a3"]), ("关掉所有闹钟", ["a1", "a2", "a3"]),
+    ("Turn off all daily alarms", ["a3"]), ("关掉所有周末闹钟", []),
+  ])
+  func aBulkAlarmChangeKeepsItsLimits(_ said: String, _ ids: [String]) {
+    let result = run(
+      said,
+      agenda: [
+        alarm("a1", "Wake up", "06:30", rule: "Weekdays"), alarm("a2", "Gym", "07:00"),
+        alarm("a3", "Pills", "20:00", rule: "Every day"),
+      ], #"{"actions":[{"do":"off","id":"a1"}]}"#)
+    let changed = result.calls.compactMap { JSONValue.parse(arguments($0))?["id"]?.string }
+    #expect(changed.sorted() == ids)
+  }
+
+  @Test(arguments: [
+    ("Delete the gym reminder", "Pay the rent", "delete"), ("取消瑜伽的提醒", "买牛奶", "delete"),
+    ("Cancel the 3pm lunch with Sarah", "Dentist", "delete"), ("取消3点的瑜伽", "看牙医", "delete"),
+    ("Delete call mom", "Call the bank", "delete"), ("删除给李明打电话", "给王芳打电话", "delete"),
+    ("Cancel dinner with Tom", "Dinner with Anna", "delete"),
+    ("取消和李明的午餐", "和王芳的午餐", "delete"),
+    ("Move the design review to 4pm", "Budget review", "edit"),
+    ("Cancel the dentist bill payment", "Dentist", "delete"), ("取消牛奶订阅", "买牛奶", "delete"),
+    ("If it rains tomorrow, cancel the picnic", "Picnic", "delete"),
+    ("如果明天下雨就取消野餐", "野餐", "delete"), ("我不想取消看牙医了", "看牙医", "delete"),
+    ("没必要取消看牙医", "看牙医", "delete"), ("不需要取消看牙医", "看牙医", "delete"),
+    ("No need to cancel the dentist", "Dentist", "delete"),
+    ("I don't want to cancel the dentist", "Dentist", "delete"),
+    ("I can't cancel the dentist", "Dentist", "delete"),
+    ("Remind me to cancel the gym membership", "Gym membership", "delete"),
+    ("Remind me to move the dentist to 4pm", "Dentist", "edit"),
+  ])
+  func aDifferentItemOrSentenceNeverChangesThisOne(_ said: String, title: String, verb: String) {
+    let result = run(
+      said, agenda: [reminder("t1", title, "Wed 2026-12-16 15:00")],
+      #"{"actions":[{"do":"\#(verb)","id":"t1","when":"4pm"}]}"#)
+    #expect(
+      !result.calls.contains { ["propose_edit", "propose_delete"].contains($0["name"]?.string) })
+  }
+
+  @Test(arguments: ["Cancel PT", "Delete OT", "取消药"])
+  func aShortNameIsStillAName(_ said: String) {
+    let cards =
+      "\n\n[Context from the app]\nCurrent capture cards in this chat (data):\n"
+      + #"[{"item_id":"t1","status":"added","title":"买牛奶","kind":"reminder"}]"#
+    let result = run(
+      said + cards, history: [AgentItem.userMessage("提醒我买牛奶")],
+      agenda: [reminder("t1", "买牛奶", "Wed 2026-12-16 18:00")],
+      #"{"actions":[{"do":"delete","id":"t1"}]}"#)
+    #expect(result.calls.isEmpty)
+  }
+
+  @Test(arguments: [
+    ("Remind me 30 minutes before the dentist", "Dentist"), ("看牙医提前30分钟提醒我", "看牙医"),
+  ])
+  func aReminderBeforeAnExistingItemUsesItsTime(_ said: String, title: String) {
+    for verb in ["add", "edit"] {
+      let result = run(
+        said, agenda: [reminder("t1", title, "Fri 2026-12-18 15:00")],
+        #"{"actions":[{"do":"\#(verb)","id":"t1","title":"\#(title)","when":"30 minutes before"}]}"#
+      )
+      #expect(result.calls.map { $0["name"]?.string } == ["propose_create"])
+      #expect(arguments(result.calls.first).contains("2026-12-18 14:30"))
+    }
+  }
+
+  @Test(arguments: [
+    ("把看牙医和买牛奶都推到明天", "edit", 2), ("买牛奶和看牙医都做完了", "done", 2),
+    ("取消看牙医和买牛奶", "delete", 0),
+  ])
+  func twoNamedItemsAreBothHandledOrAskedAbout(_ said: String, verb: String, count: Int) {
+    let result = run(
+      said,
+      agenda: [
+        reminder("t1", "买牛奶", "Wed 2026-12-16 18:00"),
+        reminder("t2", "看牙医", "Wed 2026-12-16 15:00"),
+      ], #"{"actions":[{"do":"\#(verb)","id":"t1","when":"明天"}]}"#)
+    #expect(result.calls.count == count)
+    #expect(count > 0 || result.reply?.contains("一项") == true)
+  }
+
+  @Test(arguments: [
+    ("取消明天和王芳的午餐，改成后天", "和王芳的午餐"), ("Cancel lunch with Anna, move it to Friday", "Lunch with Anna"),
+    ("Cancel lunch with Anna and move it to Friday", "Lunch with Anna"),
+  ])
+  func cancelledThenMovedIsNeverDeleted(_ said: String, title: String) {
+    for verb in ["delete", "edit"] {
+      let result = run(
+        said, agenda: [reminder("t1", title, "Thu 2026-12-17 12:00")],
+        #"{"actions":[{"do":"\#(verb)","id":"t1","when":"后天"}]}"#)
+      #expect(!result.calls.contains { $0["name"]?.string == "propose_delete" })
+    }
+  }
+
+  @Test func deletingOneAndMovingAnotherStillWorks() {
+    let result = run(
+      "取消看牙医，把买牛奶改到明天下午4点",
+      agenda: [
+        reminder("t1", "看牙医", "Wed 2026-12-16 15:00"),
+        reminder("t2", "买牛奶", "Wed 2026-12-16 18:00"),
+      ], #"{"actions":[{"do":"delete","id":"t1"},{"do":"edit","id":"t2","when":"明天下午4点"}]}"#)
+    #expect(result.calls.map { $0["name"]?.string } == ["propose_delete", "propose_edit"])
+  }
+
+  @Test(arguments: [
+    "Mark all my reminders done except OT session", "Mark all done except the bank",
+  ])
+  func anExceptionThatFitsNothingChangesNothing(_ said: String) {
+    let result = run(
+      said,
+      agenda: [
+        reminder("t1", "PT session", "Wed 2026-12-16 18:00"),
+        reminder("t2", "Pay rent", "Wed 2026-12-16 19:00"),
+      ], #"{"actions":[{"do":"done","id":"t1"}]}"#)
+    #expect(result.calls.isEmpty)
+  }
+
+  @Test(arguments: [
+    ("取消明天的会", "delete", "e1"), ("把明天的会都推迟一小时", "edit", "推迟一小时"),
+    ("把买牛奶改成买豆浆", "edit", "买豆浆"),
+    ("Change Pay rent to Pay landlord", "edit", "Pay landlord"),
+    ("Mark all my reminders done except pay the rent", "done", "t1"),
+  ])
+  func ordinaryRequestsAreNotRefused(_ said: String, verb: String, expected: String) {
+    let result = run(
+      said,
+      agenda: [
+        [
+          "id": "e1", "kind": "event", "title": "项目同步", "start": "Thu 2026-12-17 10:00",
+          "end": "Thu 2026-12-17 11:00",
+        ],
+        reminder("t1", "买牛奶", "Wed 2026-12-16 18:00"),
+        reminder("t2", "Pay rent", "Wed 2026-12-16 19:00"),
+      ], #"{"actions":[{"do":"\#(verb)","id":"t1"}]}"#)
+    #expect(result.calls.count == 1)
+    #expect(arguments(result.calls.first).contains(expected))
+  }
+
+  @Test func aListNamedAsTheSourceIsNotTheDestination() {
+    let result = run(
+      "Move Gym from my Personal list to Work",
+      agenda: [reminder("t1", "Gym", "Wed 2026-12-16 19:00", list: "Personal")],
+      #"{"actions":[{"do":"edit","id":"t1","list":"Work"}]}"#)
+    #expect(arguments(result.calls.first).contains("Work"))
+  }
+
   @Test func aCorrectionAfterANegationIsApplied() {
     let result = run(
       "Don't cancel Dentist, move it to 4pm",

@@ -507,7 +507,9 @@
         o["kind"] = "reminder"
         o["done"] = .bool(t.isDone)
         if !t.listName.isEmpty { o["list"] = .string(t.listName) }
-      case .alarm: o["kind"] = "alarm"
+      case .alarm(let alarm):
+        o["kind"] = "alarm"
+        o["repeat"] = .string(alarm.repeatValue)
       case .local, .system:
         o["kind"] = "event"
         if e.isAllDay { o["all_day"] = true } else { o["end"] = stamp(e.end) }
@@ -717,7 +719,7 @@
             "id": alarmID, "kind": "alarm",
             "title": .string(alarm.label),
             "time": .string(String(format: "%02d:%02d", alarm.hour, alarm.minute)),
-            "on": .bool(alarm.isOn),
+            "repeat": .string(alarm.repeatValue), "on": .bool(alarm.isOn),
           ]
           found.append((s, 0, v))
         }

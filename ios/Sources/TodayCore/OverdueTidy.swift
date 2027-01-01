@@ -73,21 +73,10 @@ public enum OverdueTidy {
     }
   }
 
-  private static let requestPhrases = [
-    "tidy overdue", "tidy up overdue", "clean up overdue", "clear overdue", "reschedule overdue",
-    "sort out overdue",
-    "整理过期", "处理过期", "清理过期", "整理逾期", "处理逾期", "清理逾期",
-  ]
+  private static let request =
+    #"^\s*(?:please |can you |could you |would you |你能|能不能|请|帮我|麻烦|你)*(?:把)?\s*(?:(?:tidy|clean)(?: up)?|clear|reschedule|sort out|整理|清理|处理)(?:一?下)?\s*(?:my |the |all |所有的?|全部的?|我的?)*(?:\d+\s*[条个项]?\s*)?(?:overdue|过期|逾期)(?:了?的)?\s*(?:提醒|事项|待办|任务|reminders?|tasks?|items?|things|stuff|ones)*(?:吧|一下)?\s*(?:please)?(?:好吗|可以吗)?[。.!！?？]?\s*$|^\s*(?:请|帮我|麻烦)*把?(?:所有|全部)?(?:过期|逾期)的?(?:提醒|事项|待办|任务)*(?:都|全部)?(?:整理|清理|处理)(?:一?下|好|掉)?吧?[。!！]?\s*$"#
 
-  /// "tidy overdue", "clean up overdue", "整理过期" … A question ("what's overdue?") is not a request.
   public static func isRequest(_ text: String) -> Bool {
-    let t = text.lowercased()
-    // "Tidy 3 overdue", "tidy my 3 overdue reminders", "整理3条过期提醒", "整理2条逾期".
-    if RegexCache.containsMatch(
-      #"\btidy\s+(?:up\s+)?(?:my\s+)?\d+\s+overdue|整理\s*\d+\s*条\s*(?:过期|逾期)"#, in: t)
-    {
-      return true
-    }
-    return requestPhrases.contains { t.contains($0) }
+    RegexCache.containsMatch(request, in: text, caseInsensitive: true)
   }
 }

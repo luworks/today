@@ -32,9 +32,9 @@ struct LocalActions {
   static let addCue =
     #"提醒|闹钟|叫我|叫醒|添加|新建|新增|加(?:一?个|上|到)|设(?:一?个|置)?|安排|预约|记(?:一?下|得|住)|remind|alarm|wake me|\badd\b|\bset\b|schedule|create|\bbook\b|put "#
   static let deleteCue =
-    #"删|取消|去掉|不要了|不用提醒|别(?:再)?提醒|不要(?:再)?提醒|\b(?:delete|remove|cancel|drop|get rid)\b|(?:don['’]?t|do not|no need to) remind"#
+    #"删(?:除|掉|了)?|取消|去掉|不要了|不用提醒|别(?:再)?提醒|不要(?:再)?提醒|\b(?:delete|remove|cancel|drop|get rid)\b|(?:don['’]?t|do not|no need to) remind"#
   static let doneCue =
-    #"完成|做完|搞定|办好|办完|买好了|买了|交了|做了|弄完|标记?|勾|\bdone\b|finish|complete|check(?:ed)? off|\bmark\b|\bi (?:already )?(?:bought|did|paid|called|sent)\b"#
+    #"完成|做完|搞定|办好|办完|买好了|买了|交了|做了|弄完|标记?|勾|\bdone\b|finish(?:ed)?|completed?|check(?:ed)? off|\bmark\b|\bi (?:already )?(?:bought|did|paid|called|sent)\b"#
   static let reopenCue = #"重新打开|没(?:有)?(?:做|完成)|未完成|取消完成|reopen|not done|undone|uncheck|unmark"#
   static let onCue = #"打开|开启|启用|开一?下|turn (?:\S+ ){0,6}?on\b|enable|switch (?:\S+ ){0,6}?on\b"#
   static let offCue = #"关掉|关闭|关上|关了|停用|turn (?:\S+ ){0,6}?off\b|disable|switch (?:\S+ ){0,6}?off\b"#
@@ -48,13 +48,20 @@ struct LocalActions {
 
   static let leadCue =
     #"提前.{0,8}(?:提醒|叫)|(?:minutes?|mins?|hours?|hour)\s+(?:before|early|ahead|in advance)"#
+  private static let forbiddenVerb =
+    #"delete|remove|cancel|drop|get rid|move|change|reschedule|push|postpone|delay|shift|turn|switch|disable|enable|rename"#
   static let negatedCue =
-    #"(?:(?<![特分差区])别|不要|不用|不能|先不|请勿|勿)(?:再|去|给我)?(?:把.{0,16}?)?(?:取消|删|改|挪|移|推迟|提前|延|调|完成|标记|关|动)|\b(?:don['’]?t|do not|never|not to|shouldn['’]?t|should not)\s+(?:ever |please )?(?:delete|remove|cancel|drop|move|change|reschedule|push|postpone|turn|mark|complete|rename|touch)\b"#
+    #"(?:(?<![特分差区个级类])别(?![忘的])|不(?:要(?![了忘])|用|能|想|必|该|应该|需要|可以|希望|打算|准)|没(?:有)?必要|[先暂]不|请勿|勿|甭|无需)\s*(?:(?!了)[^，,。.;；!！?？\s]){0,12}?(?:取消|删|改|挪|移|推迟|提前|延|调|完成|标记|关|动)|\b(?:don['’]?t|do not|never|shouldn['’]?t|should not|won['’]?t|no need to|can['’]?t|cannot|rather not)\b(?!\s+(?:forget|mind))(?:(?!\b(?:so|and|then|but)\b)[^，,。.;；!！?？]){0,24}?\b(?:"#
+    + forbiddenVerb
+    + #"|mark|complete|finish|touch)\b|\bnot\b(?:\s+(?:to|going to|want(?:ing)? to|sure))*\s+(?:"#
+    + forbiddenVerb + #")\b"#
   static let unfinishedCue =
     #"还没|尚未|没(?:有)?(?:做|完|买|交|付|去|弄)|\b(?:haven|hasn|didn|isn)['’]?t\b|\bnot (?:yet|done|finished)\b"#
   static let exceptCue =
     #"(?<![删去解移清])除(?:了|去|开)?|不包括|不含|\b(?:except(?: for)?|other than|apart from|besides|excluding)\b"#
-  private static let keepCue = #"保留|留[下着]|不要?动|别动|\b(?:but not|keep|leave)\b"#
+  private static let trailingExceptCue = #"以外|之外|\bbut\b"#
+  private static let keepCue =
+    #"保留|留[下着]|不要?动|别动|\b(?:but(?: not)?(?=\s+(?:not |the |my |\d))|keep|leave)\b"#
   private static let exception =
     "(?:\(exceptCue)|\(keepCue))"
     + #"\s*(?:the |my |for )?(.+?)(?:以外|之外|外|(?=的?(?:所有|全部)|\s+to\s+|[，,。.;；!！]|$))"#
@@ -218,6 +225,12 @@ struct LocalActions {
 
   func items(for drafts: [Draft]) -> [JSONValue] {
     let segments = Self.segments(turn.text)
+    let drafts = drafts.enumerated().map { index, draft in
+      let segment = segment(
+        for: draft, among: segments, index: drafts.count == segments.count ? index : nil)
+      return draft.verb != "add" && asksToBeReminded(segment)
+        ? Draft(verb: "add", kind: "reminder", title: draft.title) : draft
+    }
     let proposed = drafts.filter { $0.verb == "add" }
     let said = Self.grams(turn.text)
     let adds = proposed.filter { draft in
@@ -301,6 +314,63 @@ struct LocalActions {
     return changes
   }
 
+  private func asksToBeReminded(_ segment: String) -> Bool {
+    guard !turn.declines,
+      let match = RegexCache.firstMatch(
+        #"提醒我|叫我|\bremind me\b"#, in: untitled(segment), caseInsensitive: true)
+    else { return false }
+    let rest = untitled(segment)
+    guard let range = Range(match.range, in: rest) else { return false }
+    let before = String(rest[..<range.lowerBound])
+    return Self.hasLead(segment)
+      || !LocalPlanner.has(
+        before, "\(Self.editCue)|\(Self.deleteCue)|\(Self.doneCue)|\(Self.onCue)|\(Self.offCue)")
+  }
+
+  private static func hasLead(_ text: String) -> Bool { LocalPlanner.has(text, leadCue) }
+
+  private func leadingItem(_ segment: String) -> Result<JSONValue, Question>? {
+    guard Self.hasLead(segment), Self.clocks(turn.text) == 0,
+      let length = Self.first(Self.lengthWords, in: segment),
+      let minutes = Editing.postponeAmount(in: "推迟" + length)
+        ?? Editing.postponeAmount(in: "postpone by " + length)
+    else { return nil }
+    var scope = segment
+    for pattern in [
+      Self.lengthWords, Self.leadCue,
+      #"提醒我?|\bremind me\b|提前|\b(?:of|before|early|ahead|in advance)\b"#,
+    ] {
+      scope = RegexCache.replacingMatches(pattern, in: scope, with: " ", caseInsensitive: true)
+    }
+    let found = context.items.filter { item in
+      guard !item.done, item.kind != "alarm", !item.time.isEmpty else { return false }
+      let fits =
+        Self.names(item.title, in: scope) || Editing.sharesConcept(scope, item.title)
+        || !Self.subject(scope).isDisjoint(with: Self.grams(item.title))
+      return fits && filtered([item], by: scope).count == 1 && !unexplained(scope, item)
+    }
+    guard found.count == 1, let item = found.first,
+      let day = LocalContext.date(item.day, turn.calendar)
+    else {
+      return .failure(
+        ask("要在哪件事之前提醒？它是几点？", "Before which item, and what time is it?"))
+    }
+    let parts = item.time.split(separator: ":").compactMap { Int($0) }
+    guard parts.count == 2,
+      let start = turn.calendar.date(
+        bySettingHour: parts[0], minute: parts[1], second: 0, of: day)
+    else { return nil }
+    let date = start.addingTimeInterval(TimeInterval(-abs(minutes) * 60))
+    let clock = turn.calendar.dateComponents([.hour, .minute], from: date)
+    return .success([
+      "kind": "reminder", "title": .string(item.title),
+      "when_text": .string(
+        LocalContext.key(date, turn.calendar)
+          + String(format: " %02d:%02d", clock.hour ?? 0, clock.minute ?? 0)),
+      "repeat": .null, "ring": false, "list": .null,
+    ])
+  }
+
   struct Question: Error { var text: String }
 
   private func ask(_ zh: String, _ en: String) -> Question { Question(text: turn.say(zh, en)) }
@@ -380,6 +450,7 @@ struct LocalActions {
   )
     -> Result<JSONValue, Question>
   {
+    if let reminder = leadingItem(segment) { return reminder }
     let alarmCue = LocalPlanner.has(segment, Self.alarmCue)
     let remindCue = LocalPlanner.has(segment, Self.remindCue)
     let lead = alone || LocalPlanner.has(segment, Self.leadCue) ? leadTime(segment) : nil
@@ -552,15 +623,24 @@ struct LocalActions {
   private static let everything =
     #"所有的?|全部的?|全都|都|每一?[个条项]|剩下的?|其余的?|\b(?:all|every|everything|each|rest|remaining|other)\b"#
 
-  private static func isNegated(_ text: String) -> Bool {
-    LocalPlanner.has(text, negatedCue) && !LocalPlanner.has(text, #"不要?动|别动"#)
+  private func untitled(_ text: String) -> String {
+    context.items.map(\.title).filter { $0.count > 1 }.sorted { $0.count > $1.count }
+      .reduce(text) { rest, title in
+        Self.range(of: title, in: rest).map { rest.replacingCharacters(in: $0, with: Self.mask) }
+          ?? rest
+      }
+  }
+
+  private func isNegated(_ text: String) -> Bool {
+    let rest = untitled(text)
+    return LocalPlanner.has(rest, Self.negatedCue) && !LocalPlanner.has(rest, #"不要?动|别动"#)
   }
 
   private func positive(_ segment: String) -> String? {
-    guard Self.isNegated(segment) else { return segment }
+    guard isNegated(segment) else { return segment }
     guard
       let other = Self.segments(turn.text).first(where: {
-        $0 != segment && !Self.isNegated($0) && LocalPlanner.has($0, Self.editCue)
+        $0 != segment && !isNegated($0) && LocalPlanner.has($0, Self.editCue)
       }),
       let title = context.items.map(\.title).filter({ Self.names($0, in: segment) })
         .max(by: { $0.count < $1.count })
@@ -571,9 +651,65 @@ struct LocalActions {
     return other.replacingCharacters(in: range, with: title)
   }
 
+  private func movesInstead(_ order: String) -> Bool {
+    let moves =
+      #"改[到成为期]|[挪移推]到|推迟|延[后期]|\b(?:move|change|reschedule|push|postpone)\b"#
+    let nothing = LocalItem(id: "", kind: "", title: "", day: "", time: "")
+    return LocalPlanner.has(order, moves)
+      || Self.segments(untitled(turn.text)).contains {
+        LocalPlanner.has($0, moves) && !$0.contains(Self.mask) && !unexplained($0, nothing)
+      }
+  }
+
+  private func namedTogether(_ segment: String) -> (titles: [String], rest: String)? {
+    var titles: [String] = []
+    var rest = segment
+    for title in Set(context.items.map(\.title)).filter({ $0.count > 1 }).sorted(by: {
+      $0.count > $1.count
+    }) {
+      guard let range = Self.range(of: title, in: rest) else { continue }
+      titles.append(title)
+      rest.replaceSubrange(range, with: Self.mask)
+    }
+    let joined =
+      Self.mask + #"(?:\s*(?:和|跟|与|、|以及|还有|,|，|&|\band\b)+\s*(?:the |my )?"# + Self.mask + ")+"
+    guard titles.count > 1,
+      let match = RegexCache.firstMatch(joined, in: rest, caseInsensitive: true),
+      let range = Range(match.range, in: rest),
+      rest[range].filter({ String($0) == Self.mask }).count == titles.count
+    else { return nil }
+    return (titles, rest.replacingCharacters(in: range, with: Self.mask))
+  }
+
   private func change(_ draft: Draft, segment original: String) -> Result<[JSONValue], Question> {
     guard var segment = positive(original) else {
       return .failure(ask("好的，没有改动。", "OK, I left it as it is."))
+    }
+    if LocalPlanner.has(
+      untitled(turn.text),
+      #"如果|要是|假如|假设|万一|除非|(?:下雨|有空|没空|的)话[，,]?|\b(?:if|unless|in case|whether)\b"#),
+      !LocalPlanner.has(
+        turn.text, #"(?:如果|要是)?(?:可以|方便|行|能)的话|\bif (?:possible|you can|you could)\b"#)
+    {
+      return .failure(
+        ask(
+          "离线时我不能等条件成立再改。到时候直接告诉我就行。",
+          "I can’t wait for a condition and change it then. Tell me when it happens."))
+    }
+    if let several = namedTogether(segment) {
+      guard draft.verb != "delete", !LocalPlanner.has(several.rest, Self.deleteCue) else {
+        return .failure(ask("一次只能删一项，先删哪一项？", "I can delete one at a time. Which one first?"))
+      }
+      var calls: [JSONValue] = []
+      for title in several.titles {
+        switch change(
+          draft, segment: several.rest.replacingOccurrences(of: Self.mask, with: title))
+        {
+        case .success(let made): calls += made
+        case .failure(let question): return .failure(question)
+        }
+      }
+      return .success(calls)
     }
     var spared: String?
     let bulk = Editing.mentionsEverything(turn.text)
@@ -595,6 +731,11 @@ struct LocalActions {
       }
       spared = String(turn.text[body])
       segment = order
+    } else if LocalPlanner.has(
+      untitled(turn.text),
+      bulk ? "\(Self.exceptCue)|\(Self.trailingExceptCue)" : "\(Self.exceptCue)|以外|之外")
+    {
+      return .failure(ask("请告诉我具体是哪几项。", "Please tell me exactly which items you mean."))
     }
     let named = context.items.map(\.title).filter { Self.names($0, in: segment) }
       .max { $0.count < $1.count }
@@ -635,15 +776,22 @@ struct LocalActions {
       guard deletes, !marks else {
         return .failure(ask("想怎么处理这一项？", "What should I do with it?"))
       }
+      guard !movesInstead(order) else {
+        return .failure(
+          ask("是要取消，还是改时间？", "Do you want to cancel it or move it?"))
+      }
     } else {
       if let moved { scope = moved.scope }
-      let listed = list(in: order)
+      let listed = moved.flatMap { list(in: "放到 " + $0.target) } ?? list(in: order)
       if let moved, parsed(moved.target).repeatRule != nil {
         fields = ["repeat": .string(moved.target)]
       } else if let moved, movesTime {
         fields = ["when_text": .string(moved.target)]
       } else if let listed {
         fields = ["list": .string(listed)]
+        if moved == nil {
+          scope = order.replacingOccurrences(of: listed, with: " ", options: .caseInsensitive)
+        }
       } else if draft.verb != "done", Editing.postponeAmount(in: order) != nil {
         fields = ["when_text": .string(order.replacingOccurrences(of: Self.mask, with: " "))]
         scope = RegexCache.replacingMatches(
@@ -657,11 +805,22 @@ struct LocalActions {
           return .failure(ask("好的，先不标记完成。", "OK, I left it open."))
         }
         fields = ["done": true]
+      } else if let moved, named != nil,
+        LocalPlanner.has(order, #"改成|改为|换成|\b(?:change|rename)\b"#),
+        !Self.residue(moved.target).isEmpty
+      {
+        fields = [
+          "title": .string(restored(moved.target).trimmingCharacters(in: .whitespacesAndNewlines))
+        ]
       } else if let when = grounded(draft.when, in: order) {
         fields = ["when_text": .string(when)]
         scope = order.replacingOccurrences(of: when, with: " ", options: .caseInsensitive)
       } else if parsed(order).repeatRule != nil {
         fields = ["repeat": .string(order.replacingOccurrences(of: Self.mask, with: " "))]
+        for pattern in [Self.repeatWords, Self.dayWords, Self.clockWords, Self.partWords] {
+          scope = RegexCache.replacingMatches(
+            pattern, in: scope, with: " ", caseInsensitive: true)
+        }
       } else {
         return .failure(ask("想改成什么？", "What should I change?"))
       }
@@ -724,14 +883,18 @@ struct LocalActions {
   }
 
   private func matching(_ scope: String, among items: [LocalItem]) -> [LocalItem]? {
-    var result = filtered(items, by: scope, strict: true)
+    guard var result = repeating(filtered(items, by: scope, strict: true), by: scope) else {
+      return nil
+    }
     var rest = RegexCache.replacingMatches(
-      Self.everything, in: scope, with: " ", caseInsensitive: true)
+      "\(Self.everything)|\(Self.scheduleWords)|\(Self.meetingCue)", in: scope, with: " ",
+      caseInsensitive: true)
     let overdue = #"过期|逾期|\boverdue\b"#
     if LocalPlanner.has(rest, overdue) {
       result = result.filter { context.overdueIDs.contains($0.id) }
       rest = RegexCache.replacingMatches(overdue, in: rest, with: " ", caseInsensitive: true)
     }
+    let description = rest
     rest = Self.residue(Self.stripped(rest))
     guard !rest.isEmpty else { return result }
     let list = context.lists.filter { Self.names($0, in: scope) || rest == $0.lowercased() }
@@ -739,9 +902,11 @@ struct LocalActions {
     if let list, Self.residue(list).lowercased() == rest.lowercased() {
       return result.filter { $0.list?.lowercased() == list.lowercased() }
     }
-    let words = Self.grams(rest)
+    let words = AgentReply.isChinese(rest) ? Self.grams(rest) : Self.subject(description)
     guard !words.isEmpty else { return nil }
-    let named = result.filter { words.isSubset(of: Self.grams($0.title)) }
+    let named = result.filter {
+      words.isSubset(of: Self.grams($0.title)) && !unexplained(description, $0)
+    }
     return named.isEmpty ? nil : named
   }
 
@@ -753,11 +918,16 @@ struct LocalActions {
       result = result.filter { $0.kind == "alarm" }
     } else if LocalPlanner.has(scope, #"提醒|待办|\b(?:reminder|task|to-?do)s?\b"#) {
       result = result.filter { $0.kind == "reminder" }
-    } else if LocalPlanner.has(scope, #"日程|会议|\b(?:event|meeting|appointment)s?\b"#) {
+    } else if LocalPlanner.has(scope, Self.meetingCue + #"|\bappointments?\b"#) {
       let events = result.filter { $0.kind == "event" }
-      if strict || !events.isEmpty { result = events }
+      let lenient = !strict && !LocalPlanner.has(scope, Self.meetingCue)
+      if !lenient || !events.isEmpty {
+        result = result.filter {
+          $0.kind == "event" || !strict && Editing.sharesConcept("meeting", $0.title)
+        }
+      }
     }
-    guard !finishing else { return result }
+    let scope = finishing ? described(scope) : scope
     if let day = Self.first(Self.dayWords, in: scope) {
       let capture = parsed(day)
       if capture.hasDay {
@@ -797,6 +967,118 @@ struct LocalActions {
         of: Set(time + day + (time.first.map { [($0 + 11) % 12 + 1] } ?? []))
           .union(Self.numbers(item.title)))
     }
+  }
+
+  private func described(_ scope: String) -> String {
+    let owned = #"\s*(?:的|['’]s\b)"#
+    var rest = scope
+    let today = #"(?:今[天早晚日]|\btoday\b|\btonight\b)"#
+    rest = RegexCache.replacingMatches(
+      today + "(?!\(owned))", in: rest, with: " ", caseInsensitive: true)
+    guard turn.reportsDone else { return rest }
+    for words in [Self.dayWords, Self.clockWords, Self.partWords] {
+      rest = RegexCache.replacingMatches(
+        "(?<!\\bthe )(?<!\\bmy )(?:\(words))(?!\(owned))", in: rest, with: " ",
+        caseInsensitive: true)
+    }
+    return rest
+  }
+
+  private static let meetingCue =
+    #"日程|会议|开会|(?<=[的个场次])会(?![议员计])|\b(?:event|meeting)s?\b"#
+
+  private static let scheduleWords =
+    #"每个?工作日|工作日|每[天日]|每个?周末|周末|每个?(?:周|星期|礼拜)(?:[一二三四五六日天](?![点个]))?|\b(?:every ?day|daily|weekdays?|weekends?|weekly|monthly|yearly|recurring|repeating|one[- ]?(?:time|off))\b|重复的?|一次性的?"#
+
+  private func repeating(_ items: [LocalItem], by scope: String) -> [LocalItem]? {
+    guard let words = Self.first(Self.scheduleWords, in: scope) else { return items }
+    let once = LocalPlanner.has(words, #"一次性|one"#)
+    let rule =
+      LocalPlanner.has(words, #"工作日|weekday"#)
+      ? "Weekdays"
+      : LocalPlanner.has(words, #"周末|weekend"#)
+        ? "Weekends" : LocalPlanner.has(words, #"每[天日]|every ?day|daily"#) ? "Every day" : nil
+    if once { return items.filter { !$0.repeats } }
+    if rule == nil, LocalPlanner.has(words, #"重复|recurring|repeating"#) {
+      return items.filter(\.repeats)
+    }
+    let known = items.filter { $0.repeats }
+    guard let rule, known.allSatisfy({ $0.rule != nil }) else { return known.isEmpty ? [] : nil }
+    return known.filter { $0.rule == rule }
+  }
+
+  private static let filler =
+    #"\b(?:please|buy|buying|bought|can|could|would|will|you|we|us|our|me|i['’]?(?:m|ve|ll|d)?|am|was|were|are|be|been|being|has|have|had|do|did|does|want|wanna|need|like|let['’]?s|so|up|off|out|back|down|over|as|with|about|again|already|only|then|there|here|thing|things|item|items|entry|class|session|appointment|lesson|one|ones|next|last|first|upcoming|current|existing|today|called|named|titled|time|due|start|starts|starting|scheduled|which|who|what|got|get|go|going|still|really|too|also|from|into|don['’]?t forget|remember|until|till|before|after|earlier|later|sooner|bit|little|same|new|date|day|calendar|app|list|lists)\b|['’]s\b|别忘|不要忘|记得?|已经?|正在|想|能不能|可以|能|可|以|麻烦|一下|下一?[个次场节]|这[次场节]|那[次场节]|上一?个|第一个|最后一?个|唯一|安排|预约|待办|买|看|会|事[情项]?|活动|课|时间|日期|日历|名[字为叫]|叫|是|为|从|往|向|后|前|早|晚|点|些|会|来|给|跟|和|与|一|个|条|项|次|场|节|都|也|还|又|才|先|得|着|过|完|好|成|掉|行|嘛|呀|哦|噢|嗯|吗|呢|的|了|我们?|你|您|请|用|需要|应该|现在|马上|立刻|直接|全天|整"#
+
+  private static func without(_ word: String, in text: String) -> String {
+    guard word.allSatisfy(\.isASCII) else {
+      return text.replacingOccurrences(of: word, with: " ")
+    }
+    let root = word.count > 3 && word.hasSuffix("e") ? String(word.dropLast()) + "e?" : nil
+    return RegexCache.replacingMatches(
+      "(?<![a-z0-9])" + (root ?? NSRegularExpression.escapedPattern(for: word))
+        + "(?:ing|ed|e?s)?(?![a-z0-9])", in: text, with: " ", caseInsensitive: true)
+  }
+
+  private func unexplained(_ scope: String, _ item: LocalItem) -> Bool {
+    var rest = RegexCache.replacingMatches(
+      #"(?:因为|由于|\b(?:because|since|as i)\b).*$"#, in: scope.lowercased(), with: " ",
+      caseInsensitive: true)
+    let pieces = rest.components(separatedBy: CharacterSet(charactersIn: "，,。;；!！\n"))
+    let orders = pieces.filter {
+      $0.contains(Self.mask)
+        || LocalPlanner.has(
+          $0,
+          "\(Self.deleteCue)|\(Self.doneCue)|\(Self.editCue)|\(Self.onCue)|\(Self.offCue)|\(Self.reopenCue)"
+        )
+    }
+    if orders.count < pieces.count, !orders.isEmpty {
+      let retracts = pieces.contains {
+        LocalPlanner.has(
+          $0, #"^\s*(?:不是|不对|不要|不行|别|等等|(?:no|not|don['’]?t|wait|stop)\b)"#)
+      }
+      if retracts { return true }
+      rest = orders.joined(separator: " ")
+    }
+    rest = RegexCache.replacingMatches(#"['’]s\b"#, in: rest, with: " ", caseInsensitive: true)
+    let title = item.title.lowercased()
+    for name in context.lists.sorted(by: { $0.count > $1.count }) {
+      let word = NSRegularExpression.escapedPattern(for: name.lowercased())
+      let phrase =
+        #"\b(?:in|on|from|under|of|out of)\s+(?:my |the )?"# + word
+        + #"(?![a-z0-9])(?:\s+lists?\b)?|(?<![a-z0-9])"# + word
+        + #"\s*(?:lists?\b|列表|清单)[里中]?|(?:在|从)\s*"# + word + "[里中]?|" + word + "[里中]的?"
+      guard LocalPlanner.has(rest, phrase) else { continue }
+      guard item.list?.lowercased() == name.lowercased() else { return true }
+      rest = RegexCache.replacingMatches(phrase, in: rest, with: " ", caseInsensitive: true)
+    }
+    if LocalPlanner.has(rest, #"\blists?\b|列表|清单"#), !LocalPlanner.has(title, #"list|列表|清单"#) {
+      return true
+    }
+    guard repeating([item], by: rest)?.isEmpty == false else { return true }
+    rest = RegexCache.replacingMatches(
+      Self.scheduleWords, in: rest, with: " ", caseInsensitive: true)
+    for group in Editing.conceptGroups where group.contains(where: { title.contains($0) }) {
+      for word in group.sorted(by: { $0.count > $1.count }) { rest = Self.without(word, in: rest) }
+    }
+    for word in title.components(separatedBy: CharacterSet.alphanumerics.inverted)
+    where word.first?.isASCII == true {
+      rest = Self.without(word, in: rest)
+    }
+    let characters = Set(title.filter { !$0.isASCII })
+    rest = Self.residue(Self.stripped(rest).filter { !characters.contains($0) })
+    return !Self.residue(
+      RegexCache.replacingMatches(Self.filler, in: rest, with: " ", caseInsensitive: true)
+    ).filter { $0.isLetter }.isEmpty
+  }
+
+  private func closest(_ item: LocalItem) -> Target {
+    let when = [item.day, item.time].filter { !$0.isEmpty }.joined(separator: " ")
+    return .ask(
+      turn.say(
+        "没有找到完全符合的一项。最接近的是“\(item.title)”\(when.isEmpty ? "" : "（\(when)）")，要改它请说出它的名字。",
+        "I can’t find exactly that. The closest is “\(item.title)”\(when.isEmpty ? "" : " (\(when))"). Say its name if you mean it."
+      ))
   }
 
   private static func subject(_ scope: String) -> Set<String> {
@@ -845,13 +1127,10 @@ struct LocalActions {
       let near = candidates[0]
       candidates = filtered(candidates, by: filter, finishing: finishing || reopening)
       guard sure, !candidates.isEmpty else {
-        let when = [near.day, near.time].filter { !$0.isEmpty }.joined(separator: " ")
-        return .ask(
-          turn.say(
-            "没有找到完全符合的一项。最接近的是“\(near.title)”\(when.isEmpty ? "" : "（\(when)）")，要改它请说出它的名字。",
-            "I can’t find exactly that. The closest is “\(near.title)”\(when.isEmpty ? "" : " (\(when))"). Say its name if you mean it."
-          ))
+        return closest(near)
       }
+      candidates = candidates.filter { !unexplained(filter, $0) }
+      if candidates.isEmpty { return closest(near) }
       if candidates.count == 1 { return .item(candidates[0]) }
       let names = Set(candidates.map(\.title))
       if names.count == 1, let name = names.first {
@@ -863,8 +1142,7 @@ struct LocalActions {
       return .ask(turn.say("你指的是哪一项？", "Which item do you mean?"))
     }
 
-    let words = Self.residue(Self.stripped(scope))
-    let unnamed = words.count <= 2 && Self.grams(words).isEmpty
+    let unnamed = !unexplained(filter, LocalItem(id: "", kind: "", title: "", day: "", time: ""))
     if LocalPlanner.has(scope, Self.pronoun), unnamed,
       !LocalPlanner.has(scope, "\(Self.clockWords)|\(Self.dayWords)"), let recent = recent(scope)
     {
@@ -872,12 +1150,12 @@ struct LocalActions {
     }
     let described = LocalPlanner.has(
       scope,
-      "\(Self.clockWords)|闹钟|闹铃|提醒|待办|日程|会议|\\b(?:alarm|reminder|task|event|meeting|appointment)\\b"
+      "\(Self.clockWords)|闹钟|闹铃|提醒|待办|\(Self.meetingCue)|\\b(?:alarm|reminder|task|appointment)\\b"
     )
     if described {
-      let matching = filtered(pool, by: scope, strict: true)
-      if matching.count == 1, words.count <= 4 || LocalPlanner.has(scope, Self.clockWords) {
-        return .item(matching[0])
+      let matching = filtered(pool, by: filter, strict: true, finishing: finishing || reopening)
+      if matching.count == 1 {
+        return unexplained(filter, matching[0]) ? closest(matching[0]) : .item(matching[0])
       }
       if matching.count > 1 {
         return .ask(turn.say("你指的是哪一项？", "Which item do you mean?"))

@@ -371,6 +371,8 @@ class SimWorld:
             "time": f"{it['hour']:02d}:{it['minute']:02d}",
             "on": bool(it.get("on", True)),
             "weekdays": it.get("weekdays", []),
+            "repeat": {(): "Never", (2, 3, 4, 5, 6): "Weekdays", (1, 7): "Weekends"}.get(
+                tuple(sorted(it.get("weekdays", []))), "Every day" if len(it.get("weekdays", [])) == 7 else "Custom"),
         }
 
     def run_read(self, name: str, args: dict, bridge_results: dict) -> dict:

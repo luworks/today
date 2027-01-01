@@ -332,9 +332,7 @@ struct LocalTurn {
   }
 
   var asksToTidy: Bool {
-    has(
-      #"^\s*(?:please |can you |could you |请|帮我|麻烦|你)*(?:把)?\s*(?:(?:tidy|clean)(?: up)?|整理|清理)(?:一?下)?\s*(?:my |the |all |所有的?|全部的?|我的?)*(?:\d+\s*[条个项]?\s*)?(?:overdue|过期|逾期)(?:了?的)?\s*(?:提醒|事项|待办|任务|reminders?|tasks?|items?|things|stuff|ones)?(?:吧|一下)?\s*(?:please)?[。.!！]?\s*$|^\s*(?:请|帮我|麻烦)*把?(?:所有|全部)?(?:过期|逾期)的?(?:提醒|事项|待办|任务)?(?:都|全部)?(?:整理|清理)(?:一?下|好|掉)?吧?[。!！]?\s*$|^\s*tidy(?: up)?[.!]?\s*$"#
-    )
+    OverdueTidy.isRequest(text) || has(#"^\s*tidy(?: up)?[.!]?\s*$"#)
   }
 
   var gate: JSONValue? {
@@ -478,6 +476,8 @@ struct LocalItem: Equatable {
   var done = false
   var on = true
   var list: String?
+  var repeats = false
+  var rule: String?
 
   init?(_ json: JSONValue) {
     guard let id = json["id"]?.string, let kind = json["kind"]?.string else { return nil }
@@ -492,6 +492,8 @@ struct LocalItem: Equatable {
     done = json["done"]?.bool ?? false
     on = json["on"]?.bool ?? true
     list = json["list"]?.string
+    rule = json["repeat"]?.string
+    repeats = json["repeats"]?.bool ?? (rule.map { $0 != "Never" } ?? false)
   }
 
   init(id: String, kind: String, title: String, day: String, time: String) {
@@ -545,7 +547,7 @@ struct LocalContext {
     let dayKey = Self.key(turn.readDay, calendar)
     let cut = isCut(2)
     let dayCut = isCut(5)
-    isComplete = !cut && !dayCut && !isCut(3)
+    isComplete = !cut && !dayCut && !isCut(1) && !isCut(3)
     let week = rows(2).filter { $0.day != dayKey } + rows(5)
     for item in week where !item.done && item.kind != "alarm" {
       if item.kind == "reminder", item.day == todayKey, !item.time.isEmpty, item.time < nowTime {
