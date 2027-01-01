@@ -274,6 +274,72 @@
     }
 
     @Test
+    func theOfflineModelAddsEditsAnswersAndNeverNeedsTheNetwork() async throws {
+      let client = RoutingFixture { _ in throw ModelClientError.network }
+      let model = AgentModel(
+        client: client, isAvailable: { true },
+        local: .init(
+          isReady: { true },
+          generate: { request in
+            let said = request.messages.last?.content ?? ""
+            if said.contains("User: 帮我记一下") {
+              return
+                #"{"actions":[{"do":"add","kind":"reminder","title":"给阳台的花浇水","when":"明天下午三点"}]}"#
+            }
+            if said.contains("User: 把浇水"),
+              let range = said.range(
+                of: #"t\d+(?= reminder [^\n]*浇水)"#, options: .regularExpression)
+            {
+              return #"{"actions":[{"do":"edit","id":"\#(said[range])","when":"下午五点"}]}"#
+            }
+            return "浇水之前先摸摸土，干了再浇。"
+          }))
+      let h = try EvalHarness(world: world, model: model)
+      defer { h.dispose() }
+      try await h.open()
+      func send(_ text: String) async {
+        h.probe.send(text)
+        await h.probe.responseTask()?.value
+        await h.probe.responseTask()?.value
+      }
+
+      await send("帮我记一下，明天下午三点要给阳台的花浇水，别忘了")
+      guard case .object(let added) = h.store(), let key = added.keys.first else {
+        Issue.record("nothing was added")
+        return
+      }
+      #expect(h.store()[key]?["due"] == "2026-12-18T15:00")
+
+      await send("把浇水的那个改到下午五点吧")
+      #expect(h.store()[key]?["due"] == "2026-12-18T17:00")
+
+      await send("给花浇水有什么建议？")
+      let snapshot = h.probe.snapshot()
+      #expect(
+        snapshot["messages"]?.array?.last?["text"]?.string == "浇水之前先摸摸土，干了再浇。")
+      #expect(snapshot["thinking"] == false)
+      #expect(client.responses.requests.isEmpty)
+    }
+
+    @Test
+    func aFailedOfflineModelSaysSoAndKeepsTheDraft() async throws {
+      let h = try EvalHarness(
+        world: world,
+        model: AgentModel(
+          client: ScriptedModelClient([]), isAvailable: { false },
+          local: .init(isReady: { true }, generate: { _ in throw ModelClientError.unavailable })))
+      defer { h.dispose() }
+      try await h.open()
+      h.probe.send("给花浇水有什么建议？")
+      await h.probe.responseTask()?.value
+      let snapshot = h.probe.snapshot()
+      #expect(snapshot["thinking"] == false)
+      #expect(snapshot["messages"]?.array?.count == 2)
+      #expect(snapshot["messages"]?.array?.last?["text"]?.string?.contains("Luna AI") == true)
+      #expect(h.store() == [:])
+    }
+
+    @Test
     func nextEventUsesOnlyTheDeviceSnapshot() async throws {
       let client = RoutingFixture { _ in AgentDecision(intent: .query, confidence: 0.99) }
       let h = try EvalHarness(

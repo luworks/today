@@ -21,14 +21,13 @@ public enum OfflineModelState: Equatable, Sendable {
 }
 
 @MainActor
-public protocol OfflineCaptureDriving: AnyObject {
+public protocol OfflineModelDriving: AnyObject {
   var state: OfflineModelState { get }
   func refreshStatus()
   func downloadModel()
   func cancelDownload()
   func deleteModel()
-  func extractCaptures(for text: String, now: Date, calendar: Calendar) async -> [Capture]
-  func extractQuery(for text: String, now: Date, calendar: Calendar) async -> OfflineQuery?
+  func generate(_ request: LocalGeneration) async throws -> String
   func takeMemoryFailure() -> Bool
 }
 
@@ -38,13 +37,13 @@ public final class OfflineModelController {
   public static let shared = OfflineModelController()
 
   public private(set) var state: OfflineModelState = .unsupported
-  @ObservationIgnored private var driver: (any OfflineCaptureDriving)?
+  @ObservationIgnored private var driver: (any OfflineModelDriving)?
 
   private init() {}
 
   public var isReady: Bool { state == .ready }
 
-  public func install(_ driver: any OfflineCaptureDriving) {
+  public func install(_ driver: any OfflineModelDriving) {
     self.driver = driver
     driver.refreshStatus()
     state = driver.state
@@ -74,15 +73,10 @@ public final class OfflineModelController {
     state = driver?.state ?? .unsupported
   }
 
-  public func extractQuery(for text: String, now: Date, calendar: Calendar) async -> OfflineQuery? {
-    guard let driver, state == .ready else { return nil }
-    return await driver.extractQuery(for: text, now: now, calendar: calendar)
+  public func generate(_ request: LocalGeneration) async throws -> String {
+    guard let driver, state == .ready else { throw ModelClientError.unavailable }
+    return try await driver.generate(request)
   }
 
   public func takeMemoryFailure() -> Bool { driver?.takeMemoryFailure() ?? false }
-
-  public func extractCaptures(for text: String, now: Date, calendar: Calendar) async -> [Capture] {
-    guard let driver, state == .ready else { return [] }
-    return await driver.extractCaptures(for: text, now: now, calendar: calendar)
-  }
 }

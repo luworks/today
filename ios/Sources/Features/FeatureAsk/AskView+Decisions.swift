@@ -37,7 +37,7 @@
               // existing offline capture path, then try conversation once.
               if handleLocalTurn(text, sentAt: sentAt, offline: true) { return }
               if answerOffline(text, sentAt: sentAt) { return }
-              if !agentModel.isAvailable()
+              if !agentModel.isAvailable() || agentModel.local?.isReady() == true
                 || FastLane.localPreview(
                   text, items: { editItems() }, now: sentAt, calendar: runtime.calendar) != nil
               {
@@ -46,8 +46,7 @@
               }
               await runAgent(
                 text, anchor: anchor, startedAt: startedAt,
-                allowLocalFallback: OfflineModelController.shared.isReady,
-                previewOnly: true)
+                allowLocalFallback: false, previewOnly: true)
             case .unavailable, .quota:
               if !handleLocalTurn(text, sentAt: sentAt, offline: true) {
                 runLocally(text, typed: text, error: error as? ModelClientError ?? .network)
@@ -87,29 +86,18 @@
       }
     }
 
-    func answerOffline(_ text: String, sentAt: Date, query: OfflineQuery? = nil) -> Bool {
+    func answerOffline(_ text: String, sentAt: Date) -> Bool {
       guard subject == nil else { return false }
       let calendar = runtime.calendar
       let locale = runtime.locale
-      let chinese = AgentReply.isChinese(text)
-      var answer: String?
-      if let query {
-        answer = query.answer(
-          agenda: offlineAgenda(), now: sentAt, calendar: calendar, locale: locale,
-          chinese: chinese)
-      } else {
-        answer = DecisionQuery.answer(
+      let answer =
+        DecisionQuery.answer(
           text, day: greetingDay(), now: sentAt, calendar: calendar, locale: locale)
-        if answer == nil,
-          let parsed = OfflineQuery.parse(text, now: sentAt, calendar: calendar)
-        {
-          answer = parsed.answer(
-            agenda: offlineAgenda(), now: sentAt, calendar: calendar, locale: locale,
-            chinese: chinese)
-        }
-      }
+        ?? OfflineQuery.parse(text, now: sentAt, calendar: calendar)?.answer(
+          agenda: offlineAgenda(), now: sentAt, calendar: calendar, locale: locale,
+          chinese: AgentReply.isChinese(text))
       guard let answer else { return false }
-      recordTurn("answer", text, route: query == nil ? "offline" : "offline-model")
+      recordTurn("answer", text, route: "offline")
       messages.append(reply(answer))
       persist(save: true)
       return true
