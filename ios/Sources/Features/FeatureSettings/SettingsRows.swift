@@ -521,6 +521,12 @@
       Section {
         NavigationLink("Luna AI") { AIAccountView() }
         NavigationLink {
+          OfflineModelSettingsView()
+        } label: {
+          LabeledContent("Offline AI Model", value: OfflineModelController.shared.state.statusLabel)
+        }
+        .accessibilityIdentifier("settings.offlineModel")
+        NavigationLink {
           AIChangesSettings(settingChanged: settingChanged)
         } label: {
           LabeledContent("AI Changes", value: Preferences.aiChanges(stored: aiChanges).title)

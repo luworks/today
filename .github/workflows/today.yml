@@ -146,6 +146,8 @@ jobs:
             ${{ steps.dd.outputs.prefix }}
             ${{ steps.dd.outputs.legacy }}
       - if: steps.scope.outputs.app != 'false'
+        run: xcrun -sdk iphonesimulator metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+      - if: steps.scope.outputs.app != 'false'
         run: python3 scripts/ci/job.py --build
       - if: github.event_name == 'push'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

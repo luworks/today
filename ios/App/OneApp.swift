@@ -45,6 +45,7 @@ struct OneApp: App {
         defaults: liveSession.defaults,
         homeZoneIdentifier: liveSession.runtime.calendar.timeZone.identifier)
       let stopwatch = StopwatchModel(defaults: liveSession.defaults, now: liveSession.runtime.now)
+      OfflineModelController.shared.install(MLXOfflineCaptureDriver())
       composition = ShellComposition(
         session: liveSession, world: world, stopwatch: stopwatch,
         agentModel: .live,

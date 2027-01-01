@@ -209,9 +209,9 @@
       return receipt
     }
 
-    /// Offline, signed out, over quota or a failed request (§4.7 #3): FastLane alone. Tidy keeps working,
-    /// a reminder, event or alarm the rules are sure of is added with Undo, and anything else says
-    /// the AI is unavailable and puts the draft back in the composer.
+    /// Offline, signed out, over quota or a failed request (§4.7 #3): FastLane first, then the optional
+    /// on-device Qwen 3.5 2B offline capture model when downloaded and deterministic safety gates pass.
+    /// Anything else says the AI is unavailable and puts the draft back in the composer.
     func runLocally(_ text: String, typed: String, error: ModelClientError) {
       if OverdueTidy.isRequest(text) {
         recordTurn("tidy", text, route: "offline")
@@ -221,8 +221,9 @@
         return
       }
       let chinese = AgentReply.isChinese(typed)
+      let currentNow = now()
       if let capture = FastLane.localPreview(
-        text, items: { editItems() }, now: now(), calendar: runtime.calendar)
+        text, items: { editItems() }, now: currentNow, calendar: runtime.calendar)
       {
         recordTurn("capture", text, route: "offline")
         clearPreviews()
@@ -234,6 +235,41 @@
         recordFastLaneReceipt(typed: typed, save: true)
         return
       }
+      if OfflineModelController.shared.isReady,
+        OfflineCapturePolicy.shouldAttempt(
+          text, editItems: { editItems() }, now: currentNow, calendar: runtime.calendar)
+      {
+        let anchor = messages.last?.id
+        offlineThinking = true
+        captureTask = Task { @MainActor in
+          defer {
+            if !Task.isCancelled { offlineThinking = false }
+          }
+          let captures = await OfflineModelController.shared.extractCaptures(
+            for: text, now: currentNow, calendar: runtime.calendar)
+          guard !Task.isCancelled, messages.last?.id == anchor else { return }
+          offlineThinking = false
+          guard !captures.isEmpty else {
+            finishUnavailable(text: text, typed: typed, error: error, chinese: chinese)
+            return
+          }
+          recordTurn("capture", text, route: "offline-model")
+          clearPreviews()
+          let scheduled = captures.map {
+            $0.timeWindow == nil ? $0 : agentSession().tools.suggestCaptureTime($0)
+          }
+          let lead = chinese ? "已由本地离线模型解析。" : "Parsed with the on-device offline model."
+          show(scheduled, lead: lead, chinese: chinese, save: false)
+          recordFastLaneReceipt(typed: typed, save: true)
+        }
+        return
+      }
+      finishUnavailable(text: text, typed: typed, error: error, chinese: chinese)
+    }
+
+    private func finishUnavailable(
+      text: String, typed: String, error: ModelClientError, chinese: Bool
+    ) {
       recordTurn("unavailable", text, route: "offline")
       messages.append(
         reply(AgentReply.unavailable(error, previewFirst: previewsFirst, chinese: chinese)))

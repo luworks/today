@@ -4,6 +4,7 @@
   import SwiftUI
   import TodayCore
   import TodayData
+  import TodayPlatform
 
   extension AskView {
     /// The user has pressed Send. Quick Add already has an explicit kind and never enters here.
@@ -43,7 +44,8 @@
                 return
               }
               await runAgent(
-                text, anchor: anchor, startedAt: startedAt, allowLocalFallback: false,
+                text, anchor: anchor, startedAt: startedAt,
+                allowLocalFallback: OfflineModelController.shared.isReady,
                 previewOnly: true)
             case .unavailable, .quota:
               if !handleLocalTurn(text, sentAt: sentAt, offline: true) {

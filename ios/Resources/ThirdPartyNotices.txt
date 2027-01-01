@@ -17,5 +17,14 @@ On-device speech recognition uses Telegram's TinyASR models and runtime
 (Apache License 2.0) via TinyASRSwift (Apache License 2.0), with Silero VAD
 (MIT License).
 
+MLX Swift LM & Qwen 3.5
+https://github.com/ml-explore/mlx-swift-lm
+https://github.com/huggingface/swift-transformers
+https://huggingface.co/mlx-community/Qwen3.5-2B-4bit
+
+Optional offline planner capture runs Qwen 3.5 2B (4-bit, Apache License 2.0)
+locally on-device using Apple's MLX Swift LM (MIT License) and Hugging Face
+swift-transformers (Apache License 2.0).
+
 The Today application source is available under the accompanying MIT LICENSE.
 Development tools and test-only libraries are excluded from the shipped app.
