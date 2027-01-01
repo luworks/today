@@ -106,9 +106,6 @@
     }
   }
 
-  /// Add Alarm / Edit Alarm, after Clock's sheet: a round close button, the title and an orange round check; a full-width
-  /// wheel; the Label as its own text-field card; a card with Repeat and the seven weekday circles; a card with Sound, Snooze
-  /// and Snooze Duration (rarely changed, so last); and a red Delete Alarm when editing.
   package struct AlarmEditor: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
@@ -124,9 +121,6 @@
     private let openedSound: String
 
     @State private var time: Date
-    /// The minute wheel's step: 5 (00, 05 … 55), or 1 when the alarm being edited is not on a five-minute mark, so
-    /// opening and saving it never moves its minute (`AlarmPlan.minuteStep`).
-    @State private var minuteStep: Int
     @State private var label: String
     @State private var weekdays: Set<Int>
     @State private var snooze: Bool
@@ -135,9 +129,6 @@
     @State private var saving = false
     @State private var errorMessage: String?
     @State private var snoozeMinutes: Int
-    @FocusState private var labelFocused: Bool
-    @Environment(\.colorScheme) private var colorScheme
-
     static let snoozeChoices = AlarmPlan.snoozeChoices
 
     package init(
@@ -152,14 +143,9 @@
       self.runtime = runtime
       self.defaults = defaults
       self.onCreated = onCreated
-      // A new alarm starts at the next five-minute mark (10:52 → 10:55), so it still rings today when saved straight away.
       _time = State(
-        initialValue: alarm.map {
-          runtime.calendar.date(
-            bySettingHour: $0.hour, minute: $0.minute, second: 0, of: runtime.now())
-            ?? runtime.now()
-        } ?? AlarmPlan.nextFiveMinutes(after: runtime.now(), calendar: runtime.calendar))
-      _minuteStep = State(initialValue: AlarmPlan.minuteStep(forAlarmMinute: alarm?.minute))
+        initialValue: AlarmPlan.editorTime(
+          alarm?.spec, now: runtime.now(), calendar: runtime.calendar))
       _label = State(initialValue: alarm?.label ?? "")
       _weekdays = State(initialValue: Set(alarm?.weekdays ?? []))
       // A new alarm starts like one made in the chat or by Siri (Settings > Alarms); an existing one keeps its own.
@@ -172,44 +158,85 @@
         initialValue: AlarmPlan.snoozeMinutes(nearest: alarm?.snoozeMinutes ?? fresh.snoozeMinutes))
     }
 
-    /// The wheel works in minutes of the day; the editor keeps a date.
-    private var wheelMinutes: Binding<Int> {
-      Binding(
-        get: {
-          let c = runtime.calendar.dateComponents([.hour, .minute], from: time)
-          return (c.hour ?? 0) * 60 + (c.minute ?? 0)
-        },
-        set: { minutes in
-          time =
-            runtime.calendar.date(
-              bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: time) ?? time
-        })
-    }
-
     package var body: some View {
       NavigationStack {
-        ScrollView {
-          VStack(spacing: 0) {
-            header
-            TimeWheelPicker(
-              minutes: wheelMinutes, adaptiveMinutes: true, minuteStep: minuteStep,
-              locale: runtime.locale
-            )
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 19)
-            .padding(.top, 14)
-            .accessibilityIdentifier("alarm.time")
-            labelCard.padding(.top, 20)
-            repeatCard.padding(.top, 20)
-            optionsCard.padding(.top, 33)
-            if let alarm { deleteButton(alarm).padding(.top, 33) }
+        Form {
+          Section {
+            AlarmTimePicker(time: $time)
+              .frame(maxWidth: .infinity)
+              .listRowInsets(EdgeInsets())
+              .listRowBackground(Color.clear)
+              .accessibilityIdentifier("alarm.time")
           }
-          .padding(.bottom, 30)
+          Section {
+            LabeledContent(
+              "Repeat",
+              value: AlarmPlan.repeatValue(weekdays: weekdays.sorted(), calendar: runtime.calendar)
+            )
+            .accessibilityIdentifier("alarm.repeat")
+            HStack(spacing: 0) {
+              ForEach(AlarmPlan.orderedWeekdays(calendar: runtime.calendar), id: \.self) { day in
+                DayCircle(day: day, isOn: weekdays.contains(day)) {
+                  if weekdays.contains(day) { weekdays.remove(day) } else { weekdays.insert(day) }
+                }
+              }
+            }
+            .listRowInsets(EdgeInsets(top: 10, leading: 8, bottom: 10, trailing: 8))
+          }
+          Section {
+            LabeledContent("Label") {
+              TextField("Label", text: $label, prompt: Text(AlarmPlan.defaultLabel))
+                .multilineTextAlignment(.trailing)
+                .submitLabel(.done)
+                .accessibilityIdentifier("alarm.label")
+            }
+            if let alarm, !alarm.note.isEmpty {
+              Text(alarm.note).foregroundStyle(.secondary).accessibilityIdentifier("alarm.notes")
+            }
+            NavigationLink {
+              SoundScreen(sound: $sound, preview: soundPreview).performanceDestination(
+                "alarm.sound")
+            } label: {
+              LabeledContent("Sound", value: sound.isEmpty ? "Default" : sound)
+            }
+            .accessibilityIdentifier("alarm.sound")
+            .performanceNavigationAction("alarm.sound")
+            Toggle("Snooze", isOn: $snooze.animation(.snappy))
+              .tint(Color(.systemGreen))
+              .accessibilityIdentifier("alarm.snooze")
+            if snooze {
+              LabeledContent("Snooze Duration") {
+                Menu {
+                  Picker("Snooze Duration", selection: $snoozeMinutes) {
+                    ForEach(Self.snoozeChoices, id: \.self) { Text("\($0) min").tag($0) }
+                  }
+                } label: {
+                  Text("\(snoozeMinutes) min").foregroundStyle(Color(.systemOrange))
+                }
+                .accessibilityIdentifier("alarm.snoozeDuration")
+              }
+            }
+          }
+          if let alarm { Section { deleteButton(alarm) } }
         }
         .disabled(saving)
-        .scrollBounceBehavior(.basedOnSize)
-        .background(Color(.systemGroupedBackground))
-        .toolbar(.hidden, for: .navigationBar)
+        .navigationTitle(alarm == nil ? "Add Alarm" : "Edit Alarm")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+          ToolbarItem(placement: .cancellationAction) {
+            Button("Cancel", systemImage: "xmark") { dismiss() }
+              .labelStyle(.iconOnly)
+              .disabled(saving)
+          }
+          ToolbarItem(placement: .confirmationAction) {
+            Button("Save", systemImage: "checkmark", action: save)
+              .labelStyle(.iconOnly)
+              .buttonStyle(.glassProminent)
+              .tint(Color(.systemOrange))
+              .disabled(saving)
+              .accessibilityIdentifier("alarm.save")
+          }
+        }
       }
       .environment(\.calendar, runtime.calendar)
       .environment(\.locale, runtime.locale)
@@ -228,163 +255,6 @@
       }
     }
 
-    // MARK: Header
-
-    private var header: some View {
-      ZStack {
-        Text(alarm == nil ? "Add Alarm" : "Edit Alarm")
-          .font(.headline)
-          .accessibilityAddTraits(.isHeader)
-        HStack {
-          Button {
-            dismiss()
-          } label: {
-            Image(systemName: "xmark")
-              .font(.system(size: 17, weight: .semibold))
-              .foregroundStyle(.primary)
-              .frame(width: 44, height: 44)
-              .background(Color(.tertiarySystemFill), in: Circle())
-              .contentShape(Circle())
-          }
-          .disabled(saving)
-          .accessibilityLabel("Cancel")
-          Spacer()
-          Button(action: save) {
-            Image(systemName: "checkmark")
-              .font(.system(size: 19, weight: .semibold))
-              .foregroundStyle(Color(.systemOrange).contrastForeground(for: colorScheme))
-              .frame(width: 44, height: 44)
-              .background(Color(.systemOrange), in: Circle())
-              .contentShape(Circle())
-          }
-          .disabled(saving)
-          .accessibilityLabel("Save")
-          .accessibilityIdentifier("alarm.save")
-        }
-      }
-      .padding(.horizontal, 19)
-      .padding(.top, 16)
-      .buttonStyle(.plain)
-    }
-
-    // MARK: Cards
-
-    private var repeatCard: some View {
-      Card {
-        Row {
-          Text("Repeat")
-          Spacer()
-          Text(AlarmPlan.repeatValue(weekdays: weekdays.sorted(), calendar: runtime.calendar))
-            .foregroundStyle(.secondary)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("alarm.repeat")
-        Divider().padding(.horizontal, 18)
-        HStack(spacing: 8) {
-          ForEach(AlarmQuickPicks.RepeatPreset.allCases, id: \.self) { preset in
-            let isOn = AlarmQuickPicks.RepeatPreset.matching(weekdays) == preset
-            QuickChip(title: AlarmPlan.repeatValue(weekdays: Array(preset.weekdays)), isOn: isOn) {
-              weekdays = isOn ? [] : preset.weekdays
-            }
-            .accessibilityIdentifier("alarm.repeat.\(preset.rawValue)")
-          }
-          Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 18)
-        .padding(.top, 12)
-        let orderedDays = AlarmPlan.orderedWeekdays()
-        HStack(spacing: 0) {
-          ForEach(orderedDays, id: \.self) { day in
-            DayCircle(day: day, isOn: weekdays.contains(day)) {
-              if weekdays.contains(day) { weekdays.remove(day) } else { weekdays.insert(day) }
-            }
-            if day != orderedDays.last { Spacer(minLength: 0) }
-          }
-        }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 13)
-      }
-    }
-
-    /// The name gets its own card right under the time: the whole card is a text field, so it reads as a place to type.
-    private var labelCard: some View {
-      Card {
-        Row {
-          Image(systemName: "pencil")
-            .font(.system(size: 17, weight: .semibold))
-            .foregroundStyle(Color(.systemOrange))
-            .accessibilityHidden(true)
-          TextField("Label", text: $label, prompt: Text("What’s this alarm for?"))
-            .focused($labelFocused)
-            .submitLabel(.done)
-            .accessibilityLabel("Label")
-            .accessibilityIdentifier("alarm.label")
-          if !label.isEmpty {
-            Button {
-              label = ""
-            } label: {
-              Image(systemName: "xmark.circle.fill").foregroundStyle(Color(.tertiaryLabel))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Clear Label")
-          }
-        }
-        .onTapGesture { labelFocused = true }
-        if let alarm, !alarm.note.isEmpty {
-          Divider().padding(.horizontal, 18)
-          Row {
-            Text(alarm.note).foregroundStyle(.secondary).accessibilityIdentifier("alarm.notes")
-          }
-        }
-      }
-    }
-
-    /// Sound and snooze: rarely changed, so they sit below Repeat.
-    private var optionsCard: some View {
-      Card {
-        NavigationLink {
-          SoundScreen(sound: $sound, preview: soundPreview).performanceDestination("alarm.sound")
-        } label: {
-          Row {
-            Text("Sound").foregroundStyle(.primary)
-            Spacer()
-            Text(sound.isEmpty ? "Default" : sound).foregroundStyle(.secondary)
-            Image(systemName: "chevron.right")
-              .font(.system(size: 14, weight: .semibold))
-              .foregroundStyle(Color(.tertiaryLabel))
-          }
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("alarm.sound")
-        .performanceNavigationAction("alarm.sound")
-        Divider().padding(.horizontal, 18)
-        Row {
-          Text("Snooze")
-          Spacer()
-          Toggle("Snooze", isOn: $snooze.animation(.snappy))
-            .labelsHidden()
-            .tint(Color(.systemGreen))
-            .switchOnRowMargin()
-            .accessibilityIdentifier("alarm.snooze")
-        }
-        if snooze {
-          Divider().padding(.horizontal, 18)
-          Row {
-            Text("Snooze Duration")
-            Spacer()
-            Menu {
-              Picker("Snooze Duration", selection: $snoozeMinutes) {
-                ForEach(Self.snoozeChoices, id: \.self) { Text("\($0) min").tag($0) }
-              }
-            } label: {
-              Text("\(snoozeMinutes) min").foregroundStyle(Color(.systemOrange))
-            }
-            .accessibilityIdentifier("alarm.snoozeDuration")
-          }
-        }
-      }
-    }
-
     private func deleteButton(_ alarm: OneAlarm) -> some View {
       Button(role: .destructive) {
         if actions.delete(alarm, context: context, toast: toast) {
@@ -395,12 +265,8 @@
         }
       } label: {
         Text("Delete Alarm")
-          .frame(maxWidth: .infinity, minHeight: 47)
-          .background(
-            Color(.secondarySystemGroupedBackground),
-            in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+          .frame(maxWidth: .infinity)
       }
-      .padding(.horizontal, 19)
       .disabled(saving)
       .accessibilityIdentifier("alarm.delete")
     }
@@ -455,58 +321,6 @@
     }
   }
 
-  /// A rounded group like Clock's: one card, rows separated by hairlines.
-  private struct Card<Content: View>: View {
-    @ViewBuilder var content: Content
-    var body: some View {
-      VStack(spacing: 0) { content }
-        .background(
-          Color(.secondarySystemGroupedBackground),
-          in: RoundedRectangle(cornerRadius: 26, style: .continuous)
-        )
-        .padding(.horizontal, 19)
-    }
-  }
-
-  /// One 47-point row with Clock's 18-point text inset.
-  private struct Row<Content: View>: View {
-    @ViewBuilder var content: Content
-    var body: some View {
-      HStack { content }
-        .font(.body)
-        .padding(.horizontal, 18)
-        .frame(minHeight: 47)
-        .contentShape(Rectangle())
-    }
-  }
-
-  /// A small capsule for a quick pick; outlined in orange when it is what the alarm has now.
-  private struct QuickChip: View {
-    let title: String
-    var isOn = false
-    var tint: Color = .primary
-    let action: () -> Void
-
-    var body: some View {
-      Button(action: action) {
-        Text(title)
-          .font(.subheadline.weight(.medium))
-          .foregroundStyle(tint)
-          .lineLimit(1)
-          .padding(.horizontal, 12)
-          .frame(minHeight: 32)
-          .background(Color(.tertiarySystemFill), in: Capsule())
-          .overlay {
-            if isOn { Capsule().strokeBorder(Color(.systemOrange), lineWidth: 1.5) }
-          }
-          .frame(minHeight: 44)
-          .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .accessibilityAddTraits(isOn ? .isSelected : [])
-    }
-  }
-
   /// A weekday circle: gray, orange when the alarm repeats that day. Reads as "Every Monday".
   private struct DayCircle: View {
     @Environment(PlannerPresentation.self) private var presentation
@@ -523,9 +337,9 @@
           .foregroundStyle(
             isOn ? Color(.systemOrange).contrastForeground(for: colorScheme) : Color.primary
           )
-          .frame(width: 32, height: 32)
+          .frame(width: 35, height: 35)
           .background(isOn ? Color(.systemOrange) : Color(.tertiarySystemFill), in: Circle())
-          .frame(width: 40, height: 44)
+          .frame(maxWidth: .infinity, minHeight: 44)
           .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
