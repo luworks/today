@@ -75,6 +75,10 @@
         {
           "package": "TodayModules",
           "product": "FeatureHealth"
+        },
+        {
+          "package": "TinyASRSwift",
+          "product": "TinyASR"
         }
       ],
       "productName": "One"
@@ -635,6 +639,10 @@
     "SnapshotTesting": {
       "url": "https://github.com/pointfreeco/swift-snapshot-testing.git",
       "exactVersion": "1.19.6"
+    },
+    "TinyASRSwift": {
+      "url": "https://github.com/cayde-6/TinyASRSwift.git",
+      "exactVersion": "0.3.0"
     }
   }
 }

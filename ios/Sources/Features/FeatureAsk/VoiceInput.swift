@@ -17,9 +17,15 @@
   @Observable
   package final class VoiceInput {
     package enum State: Equatable {
-      case idle, requesting, listening, transcribing, denied, unavailable, signedOut, failed
+      case idle, requesting, downloading(Double?), listening, transcribing, denied, unavailable,
+        signedOut, failed
       case serviceError(String)
-      var busy: Bool { self == .requesting || self == .listening || self == .transcribing }
+      var busy: Bool {
+        switch self {
+        case .requesting, .downloading, .listening, .transcribing: true
+        default: false
+        }
+      }
     }
     package private(set) var state: State = .idle
     package private(set) var transcript = ""

@@ -28,7 +28,7 @@ let package = Package(
   ],
   targets: [
     .executableTarget(name: "TodaySceneInventory", dependencies: ["TodayScenes"]),
-    .target(name: "TodayCore"),
+    .target(name: "TodayCore", linkerSettings: [.linkedLibrary("z")]),
     .target(name: "TodayShared"),
     .target(
       name: "TodayData", dependencies: ["TodayCore", "TodayShared"],

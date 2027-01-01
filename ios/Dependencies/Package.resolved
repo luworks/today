@@ -36,6 +36,15 @@
         "revision" : "050f1a346fbbac0ca2cfb15a95274f7bd1cf0ccf",
         "version" : "604.0.0"
       }
+    },
+    {
+      "identity" : "tinyasrswift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/cayde-6/TinyASRSwift.git",
+      "state" : {
+        "revision" : "706a0c8591e524e80a542babc6b07658ccfcd8cb",
+        "version" : "0.3.0"
+      }
     }
   ],
   "version" : 3

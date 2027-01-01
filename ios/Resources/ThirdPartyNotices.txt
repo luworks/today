@@ -8,5 +8,14 @@ Attribution 4.0 International: https://creativecommons.org/licenses/by/4.0/
 Today filters and transforms the source data into a bundled city list and
 incorporates selected alternate names. GeoNames does not endorse Today.
 
+TinyASR & TinyASRSwift
+https://huggingface.co/TelegramMessenger/TinyASR
+https://github.com/dkaraush/tinyasr
+https://github.com/cayde-6/TinyASRSwift
+
+On-device speech recognition uses Telegram's TinyASR models and runtime
+(Apache License 2.0) via TinyASRSwift (Apache License 2.0), with Silero VAD
+(MIT License).
+
 The Today application source is available under the accompanying MIT LICENSE.
 Development tools and test-only libraries are excluded from the shipped app.
