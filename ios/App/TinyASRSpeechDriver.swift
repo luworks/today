@@ -685,7 +685,7 @@
   final class TinyASRSpeechDriver: SpeechInputDriving {
     private static let stopTailPadDuration: Duration = .milliseconds(120)
     private static let maxRecordingSeconds: TimeInterval = VoiceClockFormat.maxDurationSeconds
-    private static let meterIntervalSeconds: TimeInterval = 0.058
+    nonisolated private static let meterIntervalSeconds: TimeInterval = 0.058
 
     private let modelStore = TinyASRModelStore()
     private let engine = TinyASREngine()
