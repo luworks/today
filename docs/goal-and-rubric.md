@@ -8,9 +8,9 @@ Help people with many lists, fixed commitments and agent work decide what fits b
 
 - **Data:** local. Apple Calendar and Apple Reminders are the source of truth, read and written live through EventKit. Alarms use AlarmKit. (Status, October 2026: Apple Calendar events are read and written through EventKit, and reminders and lists sync both ways with Apple Reminders through EventKit (`RemindersSync`; Apple wins on conflict). The app keeps a local SwiftData copy. Reminders have one date, the deadline; the separate planned time was retired in October 2026.)
 - **Roadmap (Yuan's words):** first **aggregate** (calendar + reminders + alarms in one place, with a very good Today tab that keeps people focused on now), then **optimize**, then **surpass**. Gestures and screens match Apple Calendar / Reminders as closely as possible before we improve on them.
-- **Navigation.** Day, Week, Month and Year share a date. Reminders opens from the sidebar and Clock opens as a sheet. The + menu preserves direct creation, Timer and Find Time. A pushed list keeps + in the dock.
+- **Navigation.** Day, Week, Month and Year share a date. Reminders opens from the sidebar and Clock opens as a sheet. The + menu preserves direct creation and Timer. A pushed list keeps + in the dock.
 - **Direct manipulation.** A user can drag a single occurrence within the day. Keep event duration and the attendee and series safeguards. Never move a meeting in the background.
-- **Planning.** Give each reminder one deadline. An optional estimate helps compare work against openings. Find Time previews different orders without writes. Compare a fragmented day with a day where two reminders compete for one opening.
+- **Planning.** Give each reminder one deadline. An optional estimate helps compare work against openings.
 - **Style:** Notion / Linear / ChatGPT mobile. Calm, dense, monochrome with one accent, system semantic colors, Dynamic Type.
 - **Coverage:** what people use Apple Calendar, Apple Reminders and Clock for, without their complexity.
 - **Ask.** Clear reversible personal instructions apply with Undo unless Preview First is selected. Questions never write. Attendee and series consequences require confirmation. Keep fast direct controls alongside conversation.

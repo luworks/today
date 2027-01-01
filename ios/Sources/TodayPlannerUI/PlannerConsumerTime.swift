@@ -139,4 +139,13 @@
     if !RowSubtitle.isDefaultList(input.listName) { facts.append(ListName.display(input.listName)) }
     return facts.isEmpty ? nil : facts.prefix(RowSubtitle.maxFacts).joined(separator: " · ")
   }
+
+  extension OneTask {
+    @MainActor package func timeEstimate(calendar: Calendar) -> GapFit.Reminder {
+      GapFit.Reminder(
+        minutes: durationMinutes, due: due,
+        dueHasTime: plannerDueHasTime(self, calendar: calendar),
+        repeats: repeatRule != nil, flagged: flagged)
+    }
+  }
 #endif

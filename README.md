@@ -9,7 +9,6 @@
 ## A day that makes sense at a glance
 
 - **One timeline.** See events, reminders, alarms and free time together, with overdue items kept visible.
-- **[Find Time](ios/README.md#find-time).** See what fits before your deadlines. Try another order or estimate across one, seven or thirty days without moving a single reminder.
 - **Familiar Apple data.** Connect to Apple Calendar and Reminders; their stores remain the source of truth. Alarms use AlarmKit.
 - **Ask in your own words.** Create or change plans with AI. Clear requests can be applied directly with Undo; changes with wider consequences wait for confirmation. Preview First is available in Settings.
 - **See what’s next.** Widgets and a Lock Screen Live Activity surface upcoming items. Timers, a world clock and an optional Health summary round out the day.

@@ -294,7 +294,6 @@
       }
       .contextMenu {
         AskAIMenuButton(AskSubject(task: task))
-        FindTimeButton(task: task)
         Button {
           PerformanceTrace.shared.beginPage("reminder.editor")
           open(task)

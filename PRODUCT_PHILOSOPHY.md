@@ -77,4 +77,4 @@ Before adding a surface, write one busy person's situation and answer these ques
 - Does the same choice survive an interruption, a different lens, midnight and Undo?
 - If we remove this feature tomorrow, are the person's commitments and records intact?
 
-For **Find Time**, try two 45-minute openings and a 90-minute reminder. Then try one 60-minute opening and two reminders of 45 and 30 minutes. The first case needs a longer opening. The second needs a choice. If the product gives the same answer to both, we have more work to do.
+When evaluating planning suggestions, try two 45-minute openings and a 90-minute reminder. Then try one 60-minute opening and two reminders of 45 and 30 minutes. The first case needs a longer opening. The second needs a choice. If the product gives the same answer to both, we have more work to do.
