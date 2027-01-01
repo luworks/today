@@ -235,6 +235,18 @@ class CurrentBatchAuthority(unittest.TestCase):
         self.assertIn('test_failure', result['errors'])
         self.assertEqual(result['missing'], [])
 
+    def test_parameterized_results_count_once_for_their_method(self):
+        source = self.source(('TodayTests', 'First', ['check']))
+        for status, count in (('passed', '16 test cases'), ('failed', '1 test case')):
+            with self.subTest(status=status):
+                text = (
+                    '◇ Suite First started.\n◇ Test check(_:_:) started.\n'
+                    '◇ Test case passing 2 arguments a → "x", b → 1 to check(_:_:) started.\n'
+                    f'✔ Test check(_:_:) with {count} {status} after 0.1 seconds.')
+                result = c.report(c.available(source, 'logic'), c.log_attempts(text, source=source))
+                self.assertEqual(result['missing'], [])
+                self.assertEqual(result['status'], status)
+
     def test_xctest_skip_reasons_are_exact_and_consumed_per_attempt(self):
         text = """Test Case '-[TodayTests.Real testOne]' started.
 /path/Test.swift:12: -[TodayTests.Other testOne] : Test skipped - unrelated
