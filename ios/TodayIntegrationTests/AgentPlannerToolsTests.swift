@@ -296,6 +296,26 @@
     }
 
     @Test
+    func twoChangesToOneAlarmInOneMessageBothApply() async throws {
+      let a = try AgentFixture()
+      defer { a.dispose() }
+      let alarm = OneAlarm(hour: 7, minute: 0, label: "[QA] Gym")
+      a.context.insert(alarm)
+      try a.context.save()
+      a.tools.turn = AgentTurn(
+        text: "turn my gym alarm off and then delete it", chinese: false, runID: "r1")
+      let found = await a.call("find_items", ["query": "Gym", "kinds": ["alarm"]])
+      let id = try #require(found["items"]?.array?.first?["id"]?.string)
+      let off = await a.call("propose_edit", ["id": .string(id), "enabled": false])
+      let gone = await a.call("propose_delete", ["id": .string(id), "scope": "this"])
+      let first = try #require(off["proposal_id"]?.string)
+      let second = try #require(gone["proposal_id"]?.string)
+      #expect(await a.tools.apply(first).kind == .applied)
+      #expect(!alarm.isOn)
+      #expect(await a.tools.apply(second).kind == .applied)
+    }
+
+    @Test
     func anAlarmCardIsVoidOnceTheAlarmChanged() async throws {
       let a = try AgentFixture()
       defer { a.dispose() }

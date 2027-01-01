@@ -123,14 +123,18 @@ import Testing
     "Delete Gym", "Move Gym to tomorrow at 5pm", "把浇水的那个改到下午五点吧", "把买牛奶加到明天",
     "Set Gym to 5pm", "Remind me about Gym at 6 instead of 5", "Turn the gym alarm off",
     "取消看牙医", "买牛奶做完了", "报告写完了", "I bought milk", "Cancel my 3pm meeting tomorrow",
-    "删掉明天3点的会", "Delete the 7am alarm", "关掉7点的闹钟", "Mark Gym as incomplete", "提醒我交房租的那个推迟到5点",
+    "删掉明天3点的会", "Delete the 7am alarm", "关掉7点的闹钟",
+    "Bump Gym to tomorrow at 5pm", "明天3点的会不开了", "7点的闹钟不用了", "停掉7点的闹钟", "撤销明天3点的会",
+    "Skip yoga tomorrow", "Call off the 3pm meeting tomorrow", "Book club is cancelled tomorrow",
+    "Add milk and delete eggs", "Add 30 minutes to Gym", "明天不用叫我起床", "Mark Gym as incomplete",
+    "提醒我交房租的那个推迟到5点",
   ])
   func aChangeIsNeverTakenForSomethingNew(_ text: String) {
     #expect(!LocalPlanner.clearlyAdds(text))
   }
 
   @Test(arguments: [
-    "明天下午3点提醒我交房租", "每天早上8点吃药", "Remind me to cancel the gym tomorrow",
+    "明天下午3点提醒我交房租", "每天早上8点提醒我吃药", "Remind me to cancel the gym tomorrow",
     "帮我记一下，明天下午三点要给阳台的花浇水，别忘了", "明天3点开会，提前10分钟提醒我",
     "Add a dentist appointment Friday at 3pm, remind me 30 minutes before",
     "Set an alarm for 6:15 tomorrow", "提醒我把花搬进来",
@@ -139,7 +143,9 @@ import Testing
     #expect(LocalPlanner.clearlyAdds(text))
   }
 
-  @Test(arguments: ["Delete Gym", "取消健身", "Move Gym to 5pm", "提醒我那个事"])
+  @Test(arguments: [
+    "Delete Gym", "取消健身", "Move Gym to 5pm", "提醒我那个事", "Bump Gym to 5pm", "I bought eggs",
+  ])
   func anOrderThatCameToNothingIsNeverReportedAsDone(_ text: String) {
     let result = run(text, #"{"actions":[]}"#, "Gym is deleted. 已处理。")
     #expect(result.calls.isEmpty)
@@ -147,14 +153,21 @@ import Testing
     #expect(result.prompts.count == 1)
   }
 
-  @Test(arguments: [
-    ("I finished the report", "The report is marked as completed."),
-    ("给小王发消息说我晚到", "消息发送了。"), ("Send Leo a message", "Message sent to Leo."),
-  ])
-  func aClaimWithoutACardIsReplaced(_ text: String, _ claim: String) {
-    let result = run(text, claim, claim)
+  @Test(arguments: ["给小王发消息说我晚到", "Send Leo a message"])
+  func aMessageToSomeoneIsNeverReportedAsSent(_ text: String) {
+    let result = run(text, "I texted Leo.")
     #expect(result.calls.isEmpty)
-    #expect(result.reply == AgentReply.nothingChanged(chinese: AgentReply.isChinese(text)))
+    #expect(result.prompts.isEmpty)
+    #expect(result.reply?.contains("texted") == false)
+  }
+
+  @Test(arguments: [
+    "帮我把这句话翻译成英文：我爱你", "Help me edit this email", "Can you make a packing list for Japan?",
+  ])
+  func writingHelpStillReachesTheModel(_ text: String) {
+    let acted = run(text, #"{"actions":[]}"#, "Here it is.")
+    #expect(acted.calls.isEmpty)
+    #expect(acted.reply == "Here it is." || acted.prompts.count == 1)
   }
 
   @Test func anInventedItemIsDropped() {

@@ -148,16 +148,17 @@ public enum LocalPlanner {
         let built = LocalActions(turn: turn, context: context).items(for: actions)
         if !built.isEmpty { return .items(built) }
       }
-      if !turn.reportsDone, commands(turn.text) {
-        return .items([
-          AgentItem.assistantMessage(
-            turn.declines
-              ? AgentReply.nothingChanged(chinese: turn.chinese)
-              : turn.say(
-                "没有改动任何内容。请说出是哪一项，想怎么处理。",
-                "Nothing was changed. Please name the item and what to do with it."))
-        ])
+      if !asksForHelp(turn.text) {
+        return .items([AgentItem.assistantMessage(turn.nothingDone)])
       }
+    }
+    if turn.isOutward {
+      return .items([
+        AgentItem.assistantMessage(
+          turn.say(
+            "我不能替你发消息或邀请别人。需要的话，我可以帮你写好内容，由你来发。",
+            "I can’t send messages or invite people. I can write the words for you to send."))
+      ])
     }
     let index = acting ? 1 : 0
     guard generations.count > index else {
@@ -167,7 +168,7 @@ public enum LocalPlanner {
           maxTokens: 512))
     }
     let reply = clean(generations[index])
-    if acting || turn.isOutward, claimsAction(reply) {
+    if acting, claimsAction(reply) {
       return .items([
         AgentItem.assistantMessage(AgentReply.nothingChanged(chinese: turn.chinese))
       ])
@@ -183,23 +184,31 @@ public enum LocalPlanner {
     "\(LocalActions.deleteCue)|\(LocalActions.doneCue)|\(LocalActions.reopenCue)|\(LocalActions.onCue)|\(LocalActions.offCue)"
     + #"|[完好掉]了|已经?|\b(?:finished|completed)\b|改|推迟|延后|延期|提前|挪|移|调|换|重命名|放到|把|\b(?:move|change|reschedule|push|postpone|delay|shift|make|rename|snooze|put|bring|instead|edit|update|turn|switch)\b"#
   private static let addLead =
-    #"提醒我|叫我|叫醒我|添加|新建|新增|加(?:一?个|一?条)|(?:设|定)(?:一?个|置)|记(?:一?下|得|住)|\b(?:remind|wake) me\b|\b(?:add|create|schedule|book|new)\b|\bset (?:an?|another|up)\b|\bput .+ on (?:my|the) calendar\b"#
+    #"提醒我|叫我|叫醒我|添加|新建|新增|加(?:一?个|一?条)|(?:设置?|定)一?个|记(?:一?下|得|住)|\b(?:remind|wake) me\b|(?:^|[,.;]\s*|\b(?:please|you|and|then)\s+)(?:add|create|schedule(?! change)|(?:book|set|new|put) (?:an?|another|up|new|reminder|event|alarm))\b"#
   private static let existingCue =
-    #"改(?:到|成|为|叫|名)|(?:推迟|延后|延期|提前|推|挪|移动?|调整?|换)(?:到|成)|[那这](?:个|条)|\binstead\b|\bset (?!an?\b|another\b|up\b)"#
+    #"改(?:到|成|为|叫|名)|(?:推迟|延后|延期|提前|推|挪|移动?|调整?|换)(?:到|成)|[那这](?:个|条)|\binstead\b|\badd (?:another |an? )?(?:\d+ )?(?:more )?(?:min|hour|day|week)"#
+  private static let refusal =
+    #"不(?!要忘)|别(?!忘)|没|停|撤|\b(?:stop|skip|never|no|not|don['’]?t(?! forget)|undo|forget(?!\s+to)|mute)\b"#
+  private static let joint =
+    #"(?:[,，;；.。、]|\b(?:and|then|also|but)\b|并|再|然后|同时|顺便|还有)\s*(?:also |then |please |并|再|然后|请|帮我|把)*"#
 
   public static func clearlyAdds(_ text: String) -> Bool {
-    guard !has(text, existingCue) else { return false }
     let plain = RegexCache.replacingMatches(
-      LocalActions.leadCue, in: text, with: "", caseInsensitive: true)
-    guard let change = RegexCache.firstRange(changeCue, in: plain, caseInsensitive: true)
-    else { return true }
-    guard let add = RegexCache.firstRange(addLead, in: plain, caseInsensitive: true)
+      #"提前.{0,8}(?=提醒|叫)|\b(?:minutes?|mins?|hours?)\s+(?:before|early|ahead|in advance)\b"#,
+      in: text, with: "", caseInsensitive: true)
+    guard !has(plain, existingCue),
+      let add = RegexCache.firstRange(addLead, in: plain, caseInsensitive: true)
     else { return false }
-    return add.lowerBound <= change.lowerBound
+    let before = String(plain[..<add.lowerBound])
+    return !has(before, "\(changeCue)|\(refusal)")
+      && !has(String(plain[add.upperBound...]), "\(joint)(?:\(changeCue)|\(refusal))")
   }
 
-  static func commands(_ text: String) -> Bool {
-    has(text, changeCue) || has(text, #"提醒|闹钟|叫醒?我|添加|\b(?:remind|alarm|wake|add|set)\b"#)
+  static func asksForHelp(_ text: String) -> Bool {
+    has(
+      text,
+      #"^\s*(?:please |can you |could you |help me(?: to)? |i need |你能|能不能|请|帮我|给我|麻烦)*(?:把(?:这|下面).{0,12}?)?(?:翻译|写|润色|起草|推荐|建议|解释|总结|讲|算|列|想|聊|(?:translate|write|draft|proofread|edit this|suggest|recommend|explain|summari[sz]e|tell me|calculate|list|make (?:me )?an? .{0,20}list|brainstorm|think|book recommendations?)\b)"#
+    )
   }
 
   static func claimsAction(_ text: String) -> Bool {
@@ -317,6 +326,18 @@ struct LocalTurn {
   }
 
   func say(_ zh: String, _ en: String) -> String { chinese ? zh : en }
+
+  var nothingDone: String {
+    if reportsDone {
+      return say(
+        "好的。没有找到对应的项目，所以没有改动任何内容。",
+        "Very well. I found no matching item, so nothing was changed.")
+    }
+    if declines { return AgentReply.nothingChanged(chinese: chinese) }
+    return say(
+      "没有改动任何内容。请说出是哪一项，想怎么处理。",
+      "Nothing was changed. Please name the item and what to do with it.")
+  }
 
   func has(_ pattern: String) -> Bool { LocalPlanner.has(text, pattern) }
 

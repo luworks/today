@@ -1788,9 +1788,27 @@
       }
       let outcome = await write(change, chinese: zh)
       invalidateTurnCaches()
-      if outcome.kind == .applied { book.set(id, status: .applied) }
+      if outcome.kind == .applied {
+        book.set(id, status: .applied)
+        followAlarm(change, appliedBy: id)
+      }
       if outcome.kind == .void { book.set(id, status: .void) }
       return outcome
+    }
+
+    private func followAlarm(_ change: AgentChange, appliedBy id: String) {
+      guard case .alarm(let alarm) = change.target, !alarm.isDeleted, alarm.modelContext != nil
+      else { return }
+      for (other, card) in cards
+      where other != id && book.entry(other)?.status == .open
+        && book.entry(other)?.run == book.entry(id)?.run
+      {
+        guard case .change(var next) = card.body, case .alarm(let same) = next.target,
+          same === alarm, next.expectedAlarm == change.expectedAlarm
+        else { continue }
+        next.expectedAlarm = alarm.activitySnapshot
+        cards[other]?.body = .change(next)
+      }
     }
 
     private func write(_ change: AgentChange, chinese zh: Bool) async -> AgentApplyOutcome {
