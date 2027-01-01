@@ -187,6 +187,7 @@ public enum OfflineCaptureParser {
     guard !items.isEmpty, items.count <= 6 else { return [] }
     let startOfToday = calendar.startOfDay(for: now)
     var carriedDay = leadingDayCarry(in: sourceText, items: items)
+    var coveredDays: Set<String> = []
     var resolved: [Capture] = []
 
     for item in items {
@@ -209,6 +210,9 @@ public enum OfflineCaptureParser {
       let effectiveWhen = applyCarriedDayIfNeeded(
         rawWhen, carry: explicitItemDay == nil ? carriedDay : nil,
         startOfToday: startOfToday, calendar: calendar)
+      if let effectiveWhen {
+        coveredDays.formUnion(extractAllCanonicalDays(from: effectiveWhen))
+      }
 
       var capture = Capture(title: title, day: startOfToday, hasDay: false)
       capture.kind = kind == "event" ? .event : .task
@@ -280,6 +284,19 @@ public enum OfflineCaptureParser {
       guard readyOrWindow else { return [] }
       resolved.append(capture)
     }
+
+    // Fail closed if the user named a day outside item titles that no resolved item accounted for.
+    var sourceWithoutTitles = sourceText
+    for item in items {
+      let title = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !title.isEmpty {
+        sourceWithoutTitles = sourceWithoutTitles.replacingOccurrences(
+          of: title, with: " ", options: .caseInsensitive)
+      }
+    }
+    let sourceDays = extractAllCanonicalDays(from: sourceWithoutTitles)
+    guard sourceDays.isSubset(of: coveredDays) else { return [] }
+
     return resolved
   }
 
@@ -502,14 +519,16 @@ public enum OfflineCaptureParser {
 
   /// Extracts a leading day cue only from the prefix of `sourceText` strictly BEFORE
   /// the first item's own `when_text` (and before any later item's title/time) and outside
-  /// item titles, so a later clause's day or a day word inside a title never shifts an earlier item.
+  /// item titles. If the first item's `when_text` cannot be located verbatim, returns nil
+  /// rather than scanning into later clauses.
   private static func leadingDayCarry(
     in sourceText: String, items: [OfflineCaptureItem]
   ) -> DayCarry? {
     var cutoff = sourceText.endIndex
-    if let firstWhen = items.first.flatMap({ sanitizeOptional($0.whenText) }),
-      let range = sourceText.range(of: firstWhen, options: .caseInsensitive)
-    {
+    if let firstWhen = items.first.flatMap({ sanitizeOptional($0.whenText) }) {
+      guard let range = sourceText.range(of: firstWhen, options: .caseInsensitive) else {
+        return nil
+      }
       cutoff = min(cutoff, range.lowerBound)
     }
     for later in items.dropFirst() {

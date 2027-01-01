@@ -422,22 +422,31 @@
       ) async throws -> String {
         idleUnloadTask?.cancel()
         idleUnloadTask = nil
+        generationSequence += 1
+        let genID = generationSequence
+
         let loaded = try await loadOrReuseContainer(from: directory, isAppActive: isAppActive)
         let loadGen = loadGeneration
         try Task.checkCancellation()
-        guard await isAppActive() else { throw EngineError.notForeground }
+        guard generationSequence == genID else { throw CancellationError() }
 
-        // Strictly serialize GPU inference: cancel and await any previous task before starting.
-        if let previous = activeGeneration {
+        // Strictly serialize GPU inference across arbitrary concurrent callers:
+        // cancel and await any running task, then re-verify ownership, load generation, and foreground.
+        while let previous = activeGeneration {
           previous.task.cancel()
           _ = try? await previous.task.value
           try Task.checkCancellation()
+          guard generationSequence == genID else { throw CancellationError() }
           guard loadGeneration == loadGen else { throw EngineError.unloaded }
-          guard await isAppActive() else { throw EngineError.notForeground }
         }
 
-        generationSequence += 1
-        let genID = generationSequence
+        guard await isAppActive() else { throw EngineError.notForeground }
+        try Task.checkCancellation()
+        guard generationSequence == genID, loadGeneration == loadGen, activeGeneration == nil
+        else {
+          throw CancellationError()
+        }
+
         let task = Task<String, any Error> {
           let session = ChatSession(
             loaded,

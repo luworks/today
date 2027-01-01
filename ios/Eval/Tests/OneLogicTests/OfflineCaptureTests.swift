@@ -324,5 +324,35 @@ final class OfflineCaptureTests: XCTestCase {
     XCTAssertEqual(enThen.count, 2)
     XCTAssertTrue(calendar.isDate(enThen[0].day, inSameDayAs: today))
     XCTAssertTrue(calendar.isDate(enThen[1].day, inSameDayAs: tomorrow))
+
+    // 3. Normalized when_text ("下午5点", "5pm") not verbatim in source must not carry later day backward
+    let zhNormalized = OfflineCaptureParser.resolve(
+      [
+        OfflineCaptureItem(kind: "reminder", title: "打电话", whenText: "下午5点"),
+        OfflineCaptureItem(kind: "alarm", title: "起床", whenText: "明早7点"),
+      ],
+      sourceText: "下午五点提醒我打电话接着明早七点叫我起床",
+      now: now, calendar: calendar)
+    XCTAssertEqual(zhNormalized.count, 2)
+    XCTAssertTrue(calendar.isDate(zhNormalized[0].day, inSameDayAs: today))
+    XCTAssertTrue(calendar.isDate(zhNormalized[1].day, inSameDayAs: tomorrow))
+
+    let enSpaced = OfflineCaptureParser.resolve(
+      [
+        OfflineCaptureItem(kind: "reminder", title: "call Bob", whenText: "5pm"),
+        OfflineCaptureItem(kind: "alarm", title: "Wake up", whenText: "7am tomorrow"),
+      ],
+      sourceText: "remind me to call Bob at 5 pm then wake me up tomorrow at 7am",
+      now: now, calendar: calendar)
+    XCTAssertEqual(enSpaced.count, 2)
+    XCTAssertTrue(calendar.isDate(enSpaced[0].day, inSameDayAs: today))
+    XCTAssertTrue(calendar.isDate(enSpaced[1].day, inSameDayAs: tomorrow))
+
+    // 4. Dropped day in single-item output fails closed instead of silently landing on today
+    let droppedDay = OfflineCaptureParser.resolve(
+      [OfflineCaptureItem(kind: "reminder", title: "call Bob", whenText: "5pm")],
+      sourceText: "remind me to call Bob at 5pm tomorrow",
+      now: now, calendar: calendar)
+    XCTAssertTrue(droppedDay.isEmpty)
   }
 }
