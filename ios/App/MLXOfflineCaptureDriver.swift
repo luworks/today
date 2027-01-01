@@ -95,7 +95,8 @@
       }
 
       let remainingBytes = missing.reduce(Int64(0)) { $0 + $1.expectedByteCount }
-      let requiredSpace = max(remainingBytes + 256_000_000, OfflineModelCatalog.minimumFreeDiskBytes)
+      let requiredSpace = max(
+        remainingBytes + 256_000_000, OfflineModelCatalog.minimumFreeDiskBytes)
       guard hasSufficientDiskSpace(at: dir, requiredBytes: requiredSpace) else {
         throw StoreError.insufficientStorage
       }

@@ -461,7 +461,8 @@ public enum OfflineCaptureParser {
       "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
     ]
     for wd in enWeekdays where lower.contains(wd) {
-      return DayCarry(dayToken: wd, eveningPeriod: lower.contains("evening") || lower.contains("night"))
+      let evening = lower.contains("evening") || lower.contains("night")
+      return DayCarry(dayToken: wd, eveningPeriod: evening)
     }
     return nil
   }
@@ -480,7 +481,9 @@ public enum OfflineCaptureParser {
       || whenText.lowercased().contains("afternoon") || whenText.lowercased().contains("evening")
     let prefix: String
     if carry.eveningPeriod && !hasExplicitPeriod {
-      prefix = carry.dayToken.allSatisfy(\.isASCII) ? "\(carry.dayToken) evening " : "\(carry.dayToken)晚上"
+      prefix =
+        carry.dayToken.allSatisfy(\.isASCII)
+        ? "\(carry.dayToken) evening " : "\(carry.dayToken)晚上"
     } else {
       let sep = carry.dayToken.allSatisfy(\.isASCII) ? " " : ""
       prefix = "\(carry.dayToken)\(sep)"
