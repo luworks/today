@@ -84,7 +84,7 @@
           case .month:
             MonthCalendar(
               calendar: calendar, day: $day, foldKey: "today.calendar.monthWeekMode",
-              startsFolded: false, namesMonth: true, monthAccessory: AnyView(CalendarFindTime()),
+              startsFolded: false, namesMonth: true,
               openDay: openDay, monthMarks: monthMarks
             ) { items in
               MonthAgendaList(
@@ -1569,26 +1569,6 @@
     }
   }
 
-  /// "TODAY 11/20/26": a quiet day title over each day of the Month agenda.
-  /// The shared date and range are owned by the shell. A tap opens an editable preview.
-  private struct CalendarFindTime: View {
-    @Environment(\.findTime) private var findTime
-
-    var body: some View {
-      if let findTime {
-        Button {
-          findTime(nil)
-        } label: {
-          Label("Find Time", systemImage: "calendar.badge.clock")
-            .font(.subheadline.weight(.semibold))
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .accessibilityIdentifier("calendar.findTime")
-      }
-    }
-  }
-
   extension CalendarOpenings {
     fileprivate init?(day: Date, entries: [CalEntry], now: Date, calendar: Calendar) {
       let busy = entries.compactMap { entry in
@@ -2365,9 +2345,6 @@
             .buttonStyle(.plain)
             .accessibilityHint("Opens the day")
             .accessibilityIdentifier("calendar.week.opening")
-            CalendarFindTime()
-              .labelStyle(.titleOnly)
-              .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
           }
           .padding(.horizontal, 16)
           .padding(.vertical, 2)

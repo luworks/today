@@ -121,9 +121,6 @@
     @State private var pullWelcomes = 0
     @State private var showsSearch = false
     @State private var newItem: NewItem?
-    @State private var timePreview: FindTimeRequest?
-    // Session-only join. AlarmKit, recents and shared storage never receive reminder titles.
-    @State private var workTimers: [UUID: PersistentIdentifier] = [:]
     @State private var showsSettings = false
     @State private var showsActivity = false
     /// The left drawer (conversation history). See `Drawer.swift` for how the drag works.
@@ -463,11 +460,7 @@
                 calendar: session.calendar, timers: session.timers,
                 reminders: session.reminders, ledger: session.ledger, travel: session.travel,
                 presentation: presentation, showsUndoToast: false,
-                openTidy: { tidying = TidyRoute(overdue: $0) },
-                openAlarms: { openClock(.alarms) },
-                lookAhead: {
-                  timePreview = FindTimeRequest(day: todayDay, days: 7, selected: nil)
-                }, workTimers: workTimers
+                openTidy: { tidying = TidyRoute(overdue: $0) }
               )
               .background {
                 GeometryReader { geometry in
@@ -523,14 +516,6 @@
       ) { _ in
         keyboardUp = false
       }
-      .sheet(item: $timePreview) { request in
-        FindTimeSheet(request: request, session: session, workTimers: workTimers) { timer, task in
-          let running = Set(session.timers.timers.map(\.id))
-          workTimers = workTimers.filter { running.contains($0.key) }
-          workTimers[timer] = task
-        }
-      }
-      .environment(\.findTime, { findTime(for: $0) })
       .sheet(isPresented: $showsSearch) {
         SearchView(calendar: session.calendar, defaults: session.defaults) { destination in
           PlannerEditor(destination: destination, toast: toast, composition: composition)
@@ -669,7 +654,7 @@
             if PerformanceTrace.enabled, PerformanceTrace.shared.launchComplete {
               // Covered roots cannot prove the visible page resumed. Keep those samples absent.
               if !askOverlay.isVisible, !showsSettings, !showsActivity, !showsSearch,
-                newItem == nil, timePreview == nil, !showsClock, !drawer.isOpen,
+                newItem == nil, !showsClock, !drawer.isOpen,
                 remindersPath.isEmpty
               {
                 PerformanceTrace.shared.begin("resume_to_content_layout", destination: traceRoute)
@@ -738,7 +723,7 @@
       prepareNewAsk()
       // The first keyboard of the process is slow to load; load it now so the first Chat tap is
       // as quick as later ones.
-      if !askOverlay.isVisible, editor == nil, newItem == nil, timePreview == nil, !showsSearch,
+      if !askOverlay.isVisible, editor == nil, newItem == nil, !showsSearch,
         !showsSettings,
         !showsActivity, !showsClock
       {
@@ -808,18 +793,6 @@
               }
             }
             askField
-            Button {
-              findTime(for: nil)
-            } label: {
-              Image(systemName: "calendar.badge.clock")
-                .font(.title3.weight(.medium))
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(PressScale())
-            .accessibilityLabel("Find Time")
-            .accessibilityHint("Compare your reminders with calendar openings.")
-            .accessibilityIdentifier("dock.findTime")
           }
           .padding(.horizontal, 5)
           .frame(height: 56)
@@ -908,7 +881,6 @@
       showsSearch = false
       showsClock = false
       tidying = nil
-      timePreview = nil
       newItem = nil
       drawer.set(open: false, animated: false)
     }
@@ -968,13 +940,6 @@
       newItem = item
     }
 
-    private func findTime(for task: OneTask?) {
-      let days = lens == .month || lens == .year ? 30 : (lens == .week ? 7 : 1)
-      let day = task == nil && lens != .lists ? todayDay : presentation.now
-      timePreview = FindTimeRequest(day: day, days: days, selected: task?.persistentModelID)
-    }
-
-    /// Keep the direct creation paths ahead of the optional planning tools.
     private func plusButton<PlusLabel: View>(@ViewBuilder label: () -> PlusLabel) -> some View {
       Menu {
         Button {
@@ -998,18 +963,13 @@
         } label: {
           Label("Timer", systemImage: "timer")
         }
-        Button {
-          findTime(for: nil)
-        } label: {
-          Label("Find Time", systemImage: "calendar.badge.clock")
-        }
       } label: {
         label()
       }
       .tint(.primary)
       .accessibilityIdentifier("New")
       .accessibilityLabel("Add")
-      .accessibilityHint("Add a reminder, event or alarm, open Timer, or find time.")
+      .accessibilityHint("Add a reminder, event or alarm, or open Timer.")
     }
 
   }
