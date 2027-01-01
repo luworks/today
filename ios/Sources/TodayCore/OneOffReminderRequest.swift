@@ -13,7 +13,7 @@ public enum OneOffReminderRequest {
   static func plan(
     _ text: String, intent: ChatRouting.Intent, now: Date, calendar: Calendar
   ) -> [Capture] {
-    guard intent == .capture else { return [] }
+    guard intent == .capture, !LocalPlanner.has(text, LocalPlanner.namedChange) else { return [] }
     if let sequence = ReminderSequence.plan(text, now: now, calendar: calendar) { return sequence }
     guard let item = single(text, intent: intent, now: now, calendar: calendar) else { return [] }
     return [item]

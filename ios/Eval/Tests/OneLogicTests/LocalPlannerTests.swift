@@ -122,9 +122,21 @@ import Testing
   @Test(arguments: [
     "提醒我吃药的任务删掉", "提醒我吃药的闹钟关掉", "7点叫我起床的闹钟取消", "每天7点叫我起床的闹钟关掉",
     "早上7点叫我起床的闹钟不用了", "7点叫我起床的闹钟不用响了", "明天3点提醒我交房租的提醒删掉", "提醒我吃药的时间推迟半小时",
+    "提醒我吃药的任务标记为完成", "提醒我吃药的提醒关掉",
   ])
   func rulesNeverAddAnItemTheUserAsksToChange(_ text: String) {
     #expect(FastLane.localPreview(text, items: [], now: now, calendar: calendar) == nil)
+    #expect(OneOffReminderRequest.capture(text, now: now, calendar: calendar) == nil)
+    for intent in [AgentDecision.Intent.reminder, .alarm, .event] {
+      #expect(DecisionCapture.resolve(text, intent: intent, now: now, calendar: calendar) == nil)
+    }
+    let decision = FastLane.decide(
+      text, intent: FastLane.intent(text), context: ConversationContext([]), pending: nil,
+      editItems: { [] }, now: now, calendar: calendar)
+    switch decision {
+    case .directReminder, .reminders, .continuation: Issue.record("added: \(text)")
+    default: break
+    }
   }
 
   @Test(arguments: [
