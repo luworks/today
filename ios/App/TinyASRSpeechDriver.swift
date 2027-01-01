@@ -228,15 +228,15 @@
     }
   }
 
-  actor TinyASREngine {
-    private var lidModel: OpaquePointer?
-    private var cachedASR: (packID: String, model: TinyASR.Model)?
+  private final class TinylidHandle: @unchecked Sendable {
+    let pointer: OpaquePointer
+    init(_ pointer: OpaquePointer) { self.pointer = pointer }
+    deinit { tinylid_free(pointer) }
+  }
 
-    deinit {
-      if let lidModel {
-        tinylid_free(lidModel)
-      }
-    }
+  actor TinyASREngine {
+    private var lidModel: TinylidHandle?
+    private var cachedASR: (packID: String, model: TinyASR.Model)?
 
     func transcribe(
       audioURL: URL,
@@ -285,7 +285,7 @@
       pcm: [Float],
       paths: TinyASRModelStore.LocalModelPaths
     ) throws -> LIDOutcome {
-      let lid = try ensureLIDModel(paths: paths)
+      let lid = try ensureLIDModel(paths: paths).pointer
       var langBuf = [CChar](repeating: 0, count: 32)
       var prob: Float = 0
       let rc: Int32 = pcm.withUnsafeBufferPointer { pcmPtr in
@@ -307,7 +307,7 @@
 
     private func ensureLIDModel(
       paths: TinyASRModelStore.LocalModelPaths
-    ) throws -> OpaquePointer {
+    ) throws -> TinylidHandle {
       if let lidModel { return lidModel }
       let lidData = try Data(contentsOf: paths.lid)
       let loaded: OpaquePointer? = lidData.withUnsafeBytes { raw in
@@ -324,8 +324,9 @@
         }
       }
       tinylid_set_threads(loaded, 2)
-      lidModel = loaded
-      return loaded
+      let handle = TinylidHandle(loaded)
+      lidModel = handle
+      return handle
     }
 
     private func loadModel(
