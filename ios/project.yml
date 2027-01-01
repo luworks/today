@@ -79,6 +79,22 @@
         {
           "package": "TinyASRSwift",
           "product": "TinyASR"
+        },
+        {
+          "package": "MLXSwiftLM",
+          "product": "MLXLLM"
+        },
+        {
+          "package": "MLXSwiftLM",
+          "product": "MLXLMCommon"
+        },
+        {
+          "package": "MLXSwiftLM",
+          "product": "MLXHuggingFace"
+        },
+        {
+          "package": "SwiftTransformers",
+          "product": "Tokenizers"
         }
       ],
       "productName": "One"
@@ -643,6 +659,14 @@
     "TinyASRSwift": {
       "url": "https://github.com/cayde-6/TinyASRSwift.git",
       "exactVersion": "0.3.0"
+    },
+    "MLXSwiftLM": {
+      "url": "https://github.com/ml-explore/mlx-swift-lm.git",
+      "exactVersion": "3.33.0"
+    },
+    "SwiftTransformers": {
+      "url": "https://github.com/huggingface/swift-transformers.git",
+      "exactVersion": "1.4.1"
     }
   }
 }

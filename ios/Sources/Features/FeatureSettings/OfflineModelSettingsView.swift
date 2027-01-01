@@ -1,0 +1,60 @@
+#if os(iOS)
+  import SwiftUI
+  import TodayCore
+  import TodayPlatform
+
+  struct OfflineModelSettingsView: View {
+    private let controller = OfflineModelController.shared
+
+    var body: some View {
+      Form {
+        Section {
+          LabeledContent("Model", value: OfflineModelCatalog.displayName)
+          LabeledContent("Download Size", value: "1.6 GB")
+          LabeledContent("Status", value: controller.state.statusLabel)
+        } footer: {
+          Text(
+            "Runs locally on your iPhone with Apple MLX when you are offline or not signed in to Luna AI. Only creates reminders, events, and alarms you clearly ask for; every change stays undoable."
+          )
+        }
+
+        Section {
+          switch controller.state {
+          case .unsupported:
+            Text("On-device offline AI requires an Apple Silicon iPhone.")
+              .foregroundStyle(.secondary)
+          case .notDownloaded:
+            Button("Download Offline Model") {
+              controller.downloadModel()
+            }
+          case .downloading(let progress):
+            VStack(alignment: .leading, spacing: 8) {
+              ProgressView(value: progress)
+              Text("Downloading \(Int((progress * 100).rounded()))%…")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            }
+            Button("Cancel Download", role: .destructive) {
+              controller.cancelDownload()
+            }
+          case .ready:
+            Button("Delete Offline Model", role: .destructive) {
+              controller.deleteModel()
+            }
+          case .failed(let message):
+            Text(message)
+              .font(.footnote)
+              .foregroundStyle(.secondary)
+            Button("Retry Download") {
+              controller.downloadModel()
+            }
+          }
+        }
+      }
+      .navigationTitle("Offline AI Model")
+      .onAppear {
+        controller.refreshStatus()
+      }
+    }
+  }
+#endif
