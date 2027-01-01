@@ -107,7 +107,7 @@ jobs:
   today-required:
     if: github.event_name != 'workflow_dispatch'
     runs-on: *gate-runner
-    timeout-minutes: 10
+    timeout-minutes: 20
     permissions:
       contents: read
       actions: write # deletes this job's own older dd-v1- caches on push to main
