@@ -601,6 +601,7 @@
             activity: session.services.activity,
             agentModel: session.askCapabilities.agentModel, voice: session.voice,
             presentation: session.presentation, greetingDay: { ButlerGreeting.Day() },
+            offlineAgenda: { OfflineAgenda() },
             onBack: { _ in askClosed = true }, onAdded: session.captureAdded,
             onOpenDay: {
               day = $0

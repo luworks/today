@@ -139,6 +139,7 @@
         voice: composition.voice,
         presentation: composition.presentation,
         greetingDay: session.widget.butlerDay,
+        offlineAgenda: session.widget.offlineAgenda,
         onBack: onBack, onAdded: onAdded, onOpenDay: onOpenDay,
         onOpenTask: { task, completion in
           didDismissEditor = completion

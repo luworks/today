@@ -136,6 +136,7 @@
     @State private var question: String?
     @State var revealed = false
     let greetingDay: @MainActor () -> ButlerGreeting.Day
+    let offlineAgenda: @MainActor () -> OfflineAgenda
 
     package init(
       thread: ChatThread? = nil, subject: AskSubject? = nil, kind: AskQuickKind? = nil,
@@ -146,6 +147,7 @@
       agentModel: AgentModel, voice: VoiceInput,
       presentation: PlannerPresentation,
       greetingDay: @escaping @MainActor () -> ButlerGreeting.Day,
+      offlineAgenda: @escaping @MainActor () -> OfflineAgenda,
       onBack: @escaping (Bool) -> Void, onAdded: @escaping (Capture) -> Void,
       onOpenDay: @escaping (Date) -> Void,
       onOpenTask: @escaping (OneTask, @escaping () -> Void) -> Void,
@@ -170,6 +172,7 @@
       self.agentModel = agentModel
       self.presentation = presentation
       self.greetingDay = greetingDay
+      self.offlineAgenda = offlineAgenda
       _voice = State(initialValue: voice)
       _turnStart = State(initialValue: now())
       self.onOpenTask = onOpenTask

@@ -295,7 +295,8 @@ def log_attempts(text, lane='logic', source=None):
             continue
         xctest = re.search(r"Test Case '(.*?)' (started|passed|failed|skipped)", line)
         swift = None if xctest else re.search(
-            r'Test (?:"([^"\n]+)"|([^\s]+)) (started|passed|failed|skipped)(?: after|:|\s|[.]|$)', line)
+            r'Test (?:"([^"\n]+)"|([^\s]+))(?: with \d+ test cases?)? '
+            r'(started|passed|failed|skipped)(?: after|:|\s|[.]|$)', line)
         if not xctest and not swift:
             continue
         identifier, status = (xctest[1], xctest[2]) if xctest else (swift[1] or swift[2], swift[3])
