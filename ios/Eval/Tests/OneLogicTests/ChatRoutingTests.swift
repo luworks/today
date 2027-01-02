@@ -337,7 +337,8 @@ final class ChatRoutingTests: XCTestCase {
 
   func testOperationBoundaryRequiresCompleteSupportedRequest() {
     for text in [
-      "Could you tidy my 2 overdue reminders?", "Tidy 2 overdue", "整理2条过期提醒",
+      "Could you tidy my 2 overdue reminders?", "Can you tidy my overdue?", "Tidy 2 overdue",
+      "整理2条过期提醒",
     ] {
       XCTAssertTrue(ChatRouting.isSupportedOperationRequest(text), text)
       XCTAssertTrue(
@@ -348,7 +349,7 @@ final class ChatRoutingTests: XCTestCase {
       "Does plan my day move events at 5pm?", "How does Plan my day work?",
       "Can you explain tidy overdue?", "Did you plan my day?",
       "Can you plan my day without asking?", "总结一下今天是什么意思？",
-      "Review today", "总结一下今天好吗？", "Could you review tomorrow?", "Can you tidy my overdue?",
+      "Review today", "总结一下今天好吗？", "Could you review tomorrow?",
     ] {
       XCTAssertFalse(ChatRouting.isSupportedOperationRequest(text), text)
     }

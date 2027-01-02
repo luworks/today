@@ -14,7 +14,7 @@
           LabeledContent("Status", value: controller.state.statusLabel)
         } footer: {
           Text(
-            "Runs locally on your iPhone with Apple MLX when you are offline or not signed in to Luna AI. Adds reminders, events, and alarms you clearly ask for, with Undo, and looks up what is planned. It can’t chat or edit existing items."
+            "Runs locally on your iPhone with Apple MLX when you are offline or not signed in to Luna AI. It can add, change, complete and delete items; each one waits on a card until you tap Add or Apply. Answers questions about your plans, and chats. It has no internet, and it can be wrong more often than Luna AI."
           )
         }
 

@@ -117,7 +117,6 @@
     static let endID = "chat-end"
     @State var cachedListNames: [String] = []
     @State var classifying = false
-    @State var offlineThinking = false
     @State var thinking = false
     /// The agent side of this conversation; created on its first use.
     @State var agent: AskAgentSession?
@@ -342,7 +341,7 @@
                   }
                 }
               }
-              if thinking || offlineThinking {
+              if thinking {
                 ProgressView()
                   .controlSize(.small)
                   .accessibilityLabel("Waiting for a response")
@@ -424,7 +423,6 @@
       captureTask?.cancel()
       captureTask = nil
       classifying = false
-      offlineThinking = false
       thinking = false
     }
 
@@ -969,7 +967,7 @@
           return .object(o)
         }
         return [
-          "thinking": .bool(thinking || classifying || offlineThinking),
+          "thinking": .bool(thinking || classifying),
           "messages": .array(
             messages.map {
               ["role": .string($0.role == .user ? "user" : "ai"), "text": .string($0.text)]

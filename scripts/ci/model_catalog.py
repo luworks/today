@@ -14,7 +14,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
 CATALOGS = (
-    ('ios/Sources/TodayCore/OfflineCapture.swift', 'mlx-community/Qwen3.5-2B-4bit'),
+    ('ios/Sources/TodayCore/OfflineModelCatalog.swift', 'mlx-community/Qwen3.5-2B-4bit'),
     ('ios/Sources/TodayCore/TinyASRModelCatalog.swift', 'TelegramMessenger/TinyASR'),
 )
 ENTRY = re.compile(r'(?:filename|remotePath):\s*"([^"]+)",\s*'

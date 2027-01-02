@@ -257,6 +257,99 @@
     }
 
     @Test
+    func theOnDeviceModelOnlyPreparesChangesToExistingItems() async throws {
+      let a = try AgentFixture()
+      defer { a.dispose() }
+      let task = a.task("Dentist", due: a.now.addingTimeInterval(3600))
+      try a.context.save()
+      for (index, step) in [
+        ("move the dentist to 4pm", "propose_edit", ["when_text": "4pm"]),
+        ("取消今天的会", "propose_delete", ["scope": "this"]),
+      ].enumerated() {
+        a.tools.turn = AgentTurn(
+          text: step.0, chinese: false, runID: "local\(index)", onDeviceModel: true)
+        var arguments: [String: JSONValue] = step.2.mapValues { .string($0) }
+        arguments["id"] = .string(a.tools.id(for: task))
+        let shown = await a.call(step.1, .object(arguments))
+        #expect(shown["status"]?.string == "shown_to_user")
+        #expect(shown["applied_after_reply"]?.bool == false)
+      }
+      #expect(task.title == "Dentist")
+      #expect(try a.rows().isEmpty)
+    }
+
+    @Test
+    func theOnDeviceModelNeverAddsWithoutATap() async throws {
+      let a = try AgentFixture()
+      defer { a.dispose() }
+      a.tools.turn = AgentTurn(
+        text: "Remind me about Gym at 5pm", chinese: false, runID: "local", onDeviceModel: true)
+      let shown = await a.call(
+        "propose_create",
+        ["items": [["kind": "reminder", "title": "Gym", "when_text": "today 5pm"]]])
+      let result = try #require(shown["results"]?.array?.first)
+      #expect(result["applied_after_reply"]?.bool == false)
+    }
+
+    @Test
+    func twoChangesToOneAlarmInOneMessageBothApply() async throws {
+      let a = try AgentFixture()
+      defer { a.dispose() }
+      let alarm = OneAlarm(hour: 7, minute: 0, label: "[QA] Gym")
+      a.context.insert(alarm)
+      try a.context.save()
+      a.tools.turn = AgentTurn(
+        text: "turn my gym alarm off and then delete it", chinese: false, runID: "r1")
+      let found = await a.call("find_items", ["query": "Gym", "kinds": ["alarm"]])
+      let id = try #require(found["items"]?.array?.first?["id"]?.string)
+      let off = await a.call("propose_edit", ["id": .string(id), "enabled": false])
+      let gone = await a.call("propose_delete", ["id": .string(id), "scope": "this"])
+      let first = try #require(off["proposal_id"]?.string)
+      let second = try #require(gone["proposal_id"]?.string)
+      #expect(await a.tools.apply(first).kind == .applied)
+      #expect(!alarm.isOn)
+      #expect(await a.tools.apply(second).kind == .applied)
+    }
+
+    @Test
+    func aRepeatingAlarmCardShowsItsDaysNotOneDate() async throws {
+      let a = try AgentFixture()
+      defer { a.dispose() }
+      let alarm = OneAlarm(hour: 7, minute: 0, label: "[QA] Gym", weekdays: [2])
+      a.context.insert(alarm)
+      try a.context.save()
+      a.tools.turn = AgentTurn(
+        text: "move my gym alarm to tomorrow at 8am", chinese: false, runID: "r1",
+        onDeviceModel: true)
+      let found = await a.call("find_items", ["query": "Gym", "kinds": ["alarm"]])
+      let id = try #require(found["items"]?.array?.first?["id"]?.string)
+      let out = await a.call(
+        "propose_edit", ["id": .string(id), "when_text": "tomorrow at 8am"])
+      #expect(out["before"]?.string == "Every Monday 07:00")
+      #expect(out["after"]?.string == "Every Monday 08:00")
+    }
+
+    @Test
+    func anAlarmCardIsVoidOnceTheAlarmChanged() async throws {
+      let a = try AgentFixture()
+      defer { a.dispose() }
+      let alarm = OneAlarm(hour: 7, minute: 0, label: "[QA] Gym")
+      a.context.insert(alarm)
+      try a.context.save()
+      a.tools.turn = AgentTurn(
+        text: "delete my gym alarm", chinese: false, runID: "r1", onDeviceModel: true)
+      let found = await a.call("find_items", ["query": "Gym", "kinds": ["alarm"]])
+      let id = try #require(found["items"]?.array?.first?["id"]?.string)
+      let out = await a.call("propose_delete", ["id": .string(id), "scope": "this"])
+      let card = try #require(out["proposal_id"]?.string)
+      alarm.label = "[QA] Medication"
+      alarm.hour = 8
+      try a.context.save()
+      #expect(await a.tools.apply(card).kind == .void)
+      #expect(!alarm.isDeleted && alarm.modelContext != nil)
+    }
+
+    @Test
     func aCurrentReminderCardAppliesRecordsAndUndoes() async throws {
       let a = try AgentFixture()
       defer { a.dispose() }

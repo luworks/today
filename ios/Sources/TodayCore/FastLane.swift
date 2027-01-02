@@ -130,7 +130,7 @@ public enum FastLane {
     guard intent(trimmed) == .capture,
       !hasMaterialCorrection(trimmed), !isReportedSpeech(trimmed),
       !OneOffReminderRequest.missingSubject(trimmed, now: now, calendar: calendar),
-      !OverdueTidy.isRequest(trimmed),
+      !OverdueTidy.isRequest(trimmed), !matches(trimmed, LocalPlanner.namedChange),
       !looksLikeEdit(trimmed, items: items, now: now, calendar: calendar)
     else { return nil }
     if hasMultipleActions(trimmed) {

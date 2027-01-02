@@ -56,6 +56,7 @@ import Testing
 
   @Test(arguments: [
     ("今天还有几个待办？", 0, 1), ("明天有什么安排", 1, 1), ("后天有哪些日程？", 2, 1),
+    ("后天有什么安排？", 2, 1),
     ("这周还有多少事情", 0, 3), ("这周一共有几个会", 0, 3), ("下周有什么安排？", 3, 7),
     ("周六有什么安排", 1, 1), ("下周一有几个会议", 3, 1), ("周末有什么安排", 1, 2),
     ("今天还有什么要做的", 0, 1), ("还有多少待办事项", 0, 1), ("未来几天有什么安排", 0, 7),
@@ -103,27 +104,6 @@ import Testing
     #expect(lines.first == "今天还有 20 条提醒：")
     #expect(lines.count == OfflineQuery.listLimit + 2)
     #expect(lines.last == "另外还有 8 项没有列出。")
-  }
-
-  @Test func modelRouteIsGroundedInTheMessage() {
-    func resolve(_ raw: String, _ text: String) -> OfflineQuery? {
-      OfflineQueryParser.resolve(raw, sourceText: text, now: at(9), calendar: calendar)
-    }
-    let dentist = resolve(
-      #"{"lookup":true,"when":"any","kind":"all","search":"牙医"}"#, "我牙医约的几点？")
-    #expect(dentist?.search == "牙医")
-    #expect(
-      answer(dentist, agenda)?.hasSuffix("10:00 · 日程 · 牙医") == true)
-    #expect(
-      resolve(#"{"lookup":true,"when":"today","search":null}"#, "明天忙不忙？")?.span
-        == .days(from: 1, count: 1))
-    #expect(
-      resolve(#"{"lookup":true,"when":"any","search":"体检"}"#, "我牙医约的几点？") == nil)
-    #expect(resolve(#"{"lookup":true,"when":"tomorrow"}"#, "忙不忙？") == nil)
-    #expect(resolve(#"{"lookup":true,"when":"any","search":null}"#, "忙不忙？") == nil)
-    #expect(resolve(#"{"lookup":false}"#, "今天忙不忙？") == nil)
-    #expect(resolve("今天很忙", "今天忙不忙？") == nil)
-    #expect(resolve(#"{"lookup":true,"when":"today"}"#, "删除今天的会可以吗？") == nil)
   }
 
   @Test func theUnavailableReplySaysWhatCanBeAskedOffline() {

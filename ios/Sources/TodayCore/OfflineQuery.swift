@@ -52,27 +52,25 @@ public struct OfflineQuery: Equatable, Sendable {
   }
 
   public static let listLimit = 12
+  static let maxInputLength = 500
 
   public var span: Span
   public var label: String
   public var part: Part?
   public var kind: ButlerGreeting.Item.Kind?
-  public var search: String?
 
   public init(
-    span: Span, label: String, part: Part? = nil, kind: ButlerGreeting.Item.Kind? = nil,
-    search: String? = nil
+    span: Span, label: String, part: Part? = nil, kind: ButlerGreeting.Item.Kind? = nil
   ) {
     self.span = span
     self.label = label
     self.part = part
     self.kind = kind
-    self.search = search
   }
 
   public static func canRead(_ text: String) -> Bool {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    return !trimmed.isEmpty && trimmed.count <= OfflineCapturePolicy.maxInputLength
+    return !trimmed.isEmpty && trimmed.count <= maxInputLength
       && !FastLane.isReportedSpeech(trimmed) && !FastLane.hasMaterialCorrection(trimmed)
       && !Editing.hasEditCue(trimmed) && !matches(unsupported, trimmed)
   }
@@ -120,17 +118,11 @@ public struct OfflineQuery: Equatable, Sendable {
         $0.start >= start && $0.start < end
           && (!isRange || !$0.continues || calendar.isDate($0.start, inSameDayAs: start))
       }
-      if search != nil, from == 0 { rows += agenda.overdue }
     }
     if let kind { rows = rows.filter { $0.kind == kind } }
     if let part {
       rows = rows.filter {
         $0.hasTime && part.hours.contains(calendar.component(.hour, from: $0.start))
-      }
-    }
-    if let search {
-      rows = rows.filter {
-        $0.title.range(of: search, options: [.caseInsensitive, .diacriticInsensitive]) != nil
       }
     }
     rows.sort { ($0.start, $0.title) < ($1.start, $1.title) }
@@ -154,7 +146,7 @@ public struct OfflineQuery: Equatable, Sendable {
       let more = rows.count - Self.listLimit
       lines.append(chinese ? "另外还有 \(more) 项没有列出。" : "\(more) more not listed.")
     }
-    if search == nil, part == nil, kind == nil || kind == .reminder,
+    if part == nil, kind == nil || kind == .reminder,
       case .days(0, _) = span, !agenda.overdue.isEmpty
     {
       let n = agenda.overdue.count
@@ -182,12 +174,6 @@ public struct OfflineQuery: Equatable, Sendable {
     }
     var has = "有"
     if case .days(0, _) = span { has = "还有" }
-    if let search {
-      if rows.isEmpty {
-        return chinese ? "\(scope)没有找到“\(search)”。" : "\(scope): nothing matches “\(search)”."
-      }
-      return chinese ? "\(scope)找到 \(rows.count) 项：" : "\(scope): \(rows.count) found"
-    }
     if let kind {
       let noun = Self.counted(kind, rows.count, chinese: chinese)
       guard !rows.isEmpty else {
@@ -384,98 +370,5 @@ extension OfflineQuery {
     result.span = found.first?.span
     result.label = found.first?.label
     return result
-  }
-}
-
-public enum OfflineQueryPrompt {
-  public static let system = """
-    You route questions for Today, an offline iPhone planner. Do not answer the question.
-    The planner holds the user's own events, reminders and alarms. Reply with one JSON object only:
-    {"lookup":true|false,"when":"today"|"tomorrow"|"week"|"overdue"|"any","kind":"all"|"event"|"reminder"|"alarm","search":"words or null"}
-    Rules:
-    - lookup=true if the answer could be in the user's own calendar, reminders or alarms: what is planned, how busy a day is, or when the user has an appointment, meeting, trip, payment or alarm, or sees a person. You cannot see the items, so do not judge whether one exists.
-    - lookup=false for greetings, feelings, general knowledge, maths, weather, news, prices, the current date or time, advice, free time, finished or past items, and requests to create, change or delete.
-    - when: "any" if no day is named and the question is about one specific item, otherwise "today".
-    - search: the name of one specific item or person, copied exactly from the message. null for general questions.
-    Examples:
-    "我牙医约的几点？" -> {"lookup":true,"when":"any","kind":"all","search":"牙医"}
-    "什么时候交水费" -> {"lookup":true,"when":"any","kind":"all","search":"水费"}
-    "跟王芳哪天吃饭？" -> {"lookup":true,"when":"any","kind":"all","search":"王芳"}
-    "When does my train leave?" -> {"lookup":true,"when":"any","kind":"all","search":"train"}
-    "今天忙不忙" -> {"lookup":true,"when":"today","kind":"all","search":null}
-    "what does my tomorrow look like" -> {"lookup":true,"when":"tomorrow","kind":"all","search":null}
-    "When am I seeing Anna?" -> {"lookup":true,"when":"any","kind":"all","search":"Anna"}
-    "法国首都是哪里" -> {"lookup":false,"when":"any","kind":"all","search":null}
-    "明天冷不冷" -> {"lookup":false,"when":"tomorrow","kind":"all","search":null}
-    """
-}
-
-public enum OfflineQueryParser {
-  private struct Route: Decodable {
-    let lookup: Bool
-    let when: String?
-    let kind: String?
-    let search: String?
-  }
-
-  public static func shouldAttempt(_ text: String) -> Bool {
-    OfflineQuery.canRead(text)
-      && (ChatRouting.isQuestion(text) || OneOffReminderRequest.isQuestion(text)
-        || !ActionPolicy.asksForAction(text))
-  }
-
-  public static func resolve(
-    _ raw: String, sourceText: String, now: Date, calendar: Calendar
-  ) -> OfflineQuery? {
-    guard shouldAttempt(sourceText), let json = OfflineCaptureParser.jsonObject(in: raw),
-      let route = try? JSONDecoder().decode(Route.self, from: Data(json.utf8)), route.lookup
-    else { return nil }
-    let chinese = AgentReply.isChinese(sourceText)
-    guard
-      var query = OfflineQuery.scoped(
-        sourceText, fallback: route.when, chinese: chinese, now: now, calendar: calendar)
-    else { return nil }
-    switch route.kind {
-    case "event"?: query.kind = .event
-    case "reminder"?: query.kind = .reminder
-    case "alarm"?: query.kind = .alarm
-    default: break
-    }
-    let search = route.search?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    if !search.isEmpty, search.lowercased() != "null" {
-      guard sourceText.range(of: search, options: .caseInsensitive) != nil else { return nil }
-      query.search = search
-      query.kind = nil
-    } else if route.when == "any", !query.isExplicit(in: sourceText, now: now, calendar: calendar) {
-      return nil
-    }
-    return query
-  }
-}
-
-extension OfflineQuery {
-  fileprivate func isExplicit(in text: String, now: Date, calendar: Calendar) -> Bool {
-    Self.scope(in: text.lowercased(), now: now, calendar: calendar).span != nil
-  }
-
-  fileprivate static func scoped(
-    _ text: String, fallback: String?, chinese: Bool, now: Date, calendar: Calendar
-  ) -> OfflineQuery? {
-    let scope = scope(in: text.lowercased(), now: now, calendar: calendar)
-    guard !scope.isAmbiguous else { return nil }
-    if let span = scope.span, let label = scope.label {
-      return OfflineQuery(span: span, label: label, part: scope.part)
-    }
-    switch fallback {
-    case "today"?:
-      return OfflineQuery(
-        span: .days(from: 0, count: 1), label: chinese ? "今天" : "Today", part: scope.part)
-    case "any"?, "week"?:
-      let count = fallback == "any" ? OfflineAgenda.dayCount : 7
-      return OfflineQuery(
-        span: .days(from: 0, count: count),
-        label: chinese ? "未来 \(count) 天" : "Next \(count) days", part: scope.part)
-    default: return nil
-    }
   }
 }

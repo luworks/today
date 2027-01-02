@@ -13,15 +13,38 @@
     package let client: any ModelClient
     /// False when a request can't even be made (no Luna sign-in): Ask goes straight to the rules.
     package let isAvailable: @Sendable () -> Bool
+    package let local: LocalModel?
 
-    package init(client: any ModelClient, isAvailable: @escaping @Sendable () -> Bool) {
+    package struct LocalModel: Sendable {
+      let isReady: @MainActor @Sendable () -> Bool
+      let generate: @Sendable (LocalGeneration) async throws -> String
+
+      package init(
+        isReady: @escaping @MainActor @Sendable () -> Bool,
+        generate: @escaping @Sendable (LocalGeneration) async throws -> String
+      ) {
+        self.isReady = isReady
+        self.generate = generate
+      }
+
+      static let onDevice = LocalModel(
+        isReady: { OfflineModelController.shared.isReady },
+        generate: { try await OfflineModelController.shared.generate($0) })
+    }
+
+    package init(
+      client: any ModelClient, isAvailable: @escaping @Sendable () -> Bool,
+      local: LocalModel? = nil
+    ) {
       self.client = client
       self.isAvailable = isAvailable
+      self.local = local
     }
 
     package static var live: AgentModel {
       let client = HostedLunaClient()
-      return AgentModel(client: client, isAvailable: { client.isAvailable })
+      return AgentModel(
+        client: client, isAvailable: { client.isAvailable }, local: .onDevice)
     }
 
     /// Not signed in: every message FastLane doesn't write directly is handled by the rules.
@@ -56,15 +79,22 @@
     @ObservationIgnored var filingLists: [ListGuess.Candidate]?
     @ObservationIgnored let tools: AgentPlannerTools
     @ObservationIgnored let agent: PiAgent
+    @ObservationIgnored let localAgent: PiAgent?
     @ObservationIgnored var onCreate: (AgentCard, UUID) -> Void = { _, _ in }
     @ObservationIgnored var onReviseCreate: (AgentCard) -> Void = { _ in }
     @ObservationIgnored var onTidy: (AgentCard) -> Void = { _ in }
 
     static let log = Logger(subsystem: "com.luworks.today", category: "Agent")
 
-    init(tools: AgentPlannerTools, client: any ModelClient) {
+    init(tools: AgentPlannerTools, model: AgentModel, runtime: PlannerRuntime) {
       self.tools = tools
-      agent = PiAgent(client: client, toolbox: tools)
+      agent = PiAgent(client: model.client, toolbox: tools)
+      localAgent = model.local.map { local in
+        PiAgent(
+          client: LocalPlannerClient(
+            now: runtime.now, calendar: { runtime.calendar }, generate: local.generate),
+          toolbox: tools, deadline: LocalPlannerClient.runDeadline)
+      }
       tools.sink = self
     }
 

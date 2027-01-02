@@ -19,10 +19,11 @@
     package var askedForAction: Bool
     /// Settings > AI Changes is Preview First.
     package var previewFirst: Bool
+    package var onDeviceModel: Bool
 
     package init(
       text: String, chinese: Bool, runID: String, words: ActionPolicy.Words = .user,
-      previewFirst: Bool = false
+      previewFirst: Bool = false, onDeviceModel: Bool = false
     ) {
       self.text = text
       self.chinese = chinese
@@ -31,6 +32,7 @@
       self.reportedSpeech = FastLane.isReportedSpeech(text)
       self.askedForAction = ActionPolicy.asksForAction(text)
       self.previewFirst = previewFirst
+      self.onDeviceModel = onDeviceModel
     }
   }
 
@@ -66,6 +68,7 @@
     /// What the item looked like when the card was prepared (§4.2).
     package var expectedTask: TaskSnapshot?
     package var expectedEvent: ProposalSnapshot?
+    package var expectedAlarm: AlarmSnapshot?
     /// The item's start when the card was prepared; a revision recomputes from here.
     package var baseStart: Date?
     package var itemID: String
@@ -73,6 +76,7 @@
     /// Set from the turn when the card is shown (`AgentTurn.askedForAction`).
     package var askedForAction = false
     package var previewFirst = false
+    package var onDeviceModel = false
     package var isBulkDelete = false
 
     package var kind: ActionPolicy.Kind {
@@ -102,7 +106,7 @@
         tool: isDelete ? .proposeDelete : .proposeEdit, source: .agent, kind: kind,
         fields: fields, askedForAction: askedForAction, userAskedToMoveEvent: userAskedToMove,
         attendees: live ?? attendees, changedSincePreview: changed, previewFirst: previewFirst,
-        isBulkDelete: isBulkDelete)
+        isBulkDelete: isBulkDelete, onDeviceModel: onDeviceModel)
     }
   }
 
@@ -507,7 +511,9 @@
         o["kind"] = "reminder"
         o["done"] = .bool(t.isDone)
         if !t.listName.isEmpty { o["list"] = .string(t.listName) }
-      case .alarm: o["kind"] = "alarm"
+      case .alarm(let alarm):
+        o["kind"] = "alarm"
+        o["repeat"] = .string(alarm.repeatValue)
       case .local, .system:
         o["kind"] = "event"
         if e.isAllDay { o["all_day"] = true } else { o["end"] = stamp(e.end) }
@@ -717,7 +723,7 @@
             "id": alarmID, "kind": "alarm",
             "title": .string(alarm.label),
             "time": .string(String(format: "%02d:%02d", alarm.hour, alarm.minute)),
-            "on": .bool(alarm.isOn),
+            "repeat": .string(alarm.repeatValue), "on": .bool(alarm.isOn),
           ]
           found.append((s, 0, v))
         }
@@ -1103,7 +1109,8 @@
             .init(
               tool: .proposeCreate, source: .agent, words: turn.words, kind: kind, fields: fields,
               askedForAction: turn.askedForAction, reportedSpeech: turn.reportedSpeech,
-              previewFirst: turn.previewFirst || c.timeWindow != nil))
+              previewFirst: turn.previewFirst || c.timeWindow != nil,
+              onDeviceModel: turn.onDeviceModel))
           if case .refuse(let reason) = tier {
             allDirect = false
             var refused: [String: JSONValue] = [
@@ -1326,22 +1333,37 @@
         if case .setEnabled = operation {
           before = alarm.isOn ? (turn.chinese ? "开启" : "On") : (turn.chinese ? "关闭" : "Off")
         } else {
-          before = String(format: "%02d:%02d", alarm.hour, alarm.minute)
+          before = ring(alarm, hour: alarm.hour, minute: alarm.minute)
         }
         return .success(
           AgentChange(
             target: .alarm(alarm), operation: operation, title: alarm.label,
             before: before,
-            after: after(operation, title: alarm.label), attendees: 0, isOrganizer: true,
-            baseStart: next, itemID: shortID, userAskedToMove: asked))
+            after: after(operation, title: alarm.label, alarm: alarm), attendees: 0,
+            isOrganizer: true, expectedAlarm: alarm.activitySnapshot, baseStart: next,
+            itemID: shortID,
+            userAskedToMove: asked))
       case nil:
         return .failure(.error("unknown_id", "No item with that id. Call find_items first."))
       }
     }
 
-    private func after(_ op: AgentChange.Operation, title: String) -> String {
+    private func ring(_ alarm: OneAlarm, hour: Int, minute: Int) -> String {
+      let time = String(format: "%02d:%02d", hour, minute)
+      guard !alarm.weekdays.isEmpty else { return time }
+      return AlarmPlan.repeatValue(weekdays: alarm.weekdays, calendar: cal) + " " + time
+    }
+
+    private func after(_ op: AgentChange.Operation, title: String, alarm: OneAlarm? = nil)
+      -> String
+    {
       switch op {
-      case .move(let d): label(d)
+      case .move(let d):
+        if let alarm, !alarm.weekdays.isEmpty {
+          ring(alarm, hour: cal.component(.hour, from: d), minute: cal.component(.minute, from: d))
+        } else {
+          label(d)
+        }
       case .rename(let name): name
       case .done: turn.chinese ? "标为完成" : "Mark completed"
       case .reopen: turn.chinese ? "重新打开" : "Reopen"
@@ -1413,6 +1435,7 @@
       var change = change
       change.askedForAction = turn.askedForAction
       change.previewFirst = turn.previewFirst
+      change.onDeviceModel = turn.onDeviceModel
       let tier = ActionPolicy.tier(change.request())
       if case .refuse(let reason) = tier {
         let hint: String
@@ -1558,7 +1581,8 @@
       let priorDeleteInRun = book.entries.contains {
         $0.run == turn.runID && $0.tool == .proposeDelete
       }
-      let isBulkDelete = Editing.mentionsEverything(turn.text) || priorDeleteInRun
+      let isBulkDelete =
+        !turn.onDeviceModel && Editing.mentionsEverything(turn.text) || priorDeleteInRun
       if isBulkDelete {
         return AgentToolOutcome([
           "error": "refused", "reason": .string(ActionPolicy.Refusal.bulkDelete.rawValue),
@@ -1622,7 +1646,11 @@
               return .error("not_supported", "Make a new card for a different kind of change.")
             }
             change.operation = op
-            change.after = after(op, title: change.title)
+            if case .alarm(let alarm) = change.target {
+              change.after = after(op, title: change.title, alarm: alarm)
+            } else {
+              change.after = after(op, title: change.title)
+            }
             let tier = ActionPolicy.tier(change.request())
             if case .refuse(let reason) = tier {
               return AgentToolOutcome(["error": "refused", "reason": .string(reason.rawValue)])
@@ -1671,7 +1699,8 @@
       let tier = ActionPolicy.tier(
         .init(
           tool: .proposeTidy, source: .agent, words: turn.words, kind: .reminder, fields: [.due],
-          askedForAction: turn.askedForAction, previewFirst: turn.previewFirst))
+          askedForAction: turn.askedForAction, previewFirst: turn.previewFirst,
+          onDeviceModel: turn.onDeviceModel))
       let opened = book.open(tool: .proposeTidy, kind: "reminder", tier: tier, run: turn.runID)
       let card = AgentCard(
         id: opened.id, body: .tidy(rows), tier: tier, why: why(a), chinese: turn.chinese)
@@ -1748,7 +1777,8 @@
           changed = true
         }
       case .alarm(let a):
-        changed = a.isDeleted || a.modelContext == nil
+        changed =
+          a.isDeleted || a.modelContext == nil || change.expectedAlarm != a.activitySnapshot
       }
       switch ActionPolicy.recheck(
         shown: card.tier, now: change.request(attendees: live, changed: changed))
@@ -1775,9 +1805,27 @@
       }
       let outcome = await write(change, chinese: zh)
       invalidateTurnCaches()
-      if outcome.kind == .applied { book.set(id, status: .applied) }
+      if outcome.kind == .applied {
+        book.set(id, status: .applied)
+        followAlarm(change, appliedBy: id)
+      }
       if outcome.kind == .void { book.set(id, status: .void) }
       return outcome
+    }
+
+    private func followAlarm(_ change: AgentChange, appliedBy id: String) {
+      guard case .alarm(let alarm) = change.target, !alarm.isDeleted, alarm.modelContext != nil
+      else { return }
+      for (other, card) in cards
+      where other != id && book.entry(other)?.status == .open
+        && book.entry(other)?.run == book.entry(id)?.run
+      {
+        guard case .change(var next) = card.body, case .alarm(let same) = next.target,
+          same === alarm, next.expectedAlarm == change.expectedAlarm
+        else { continue }
+        next.expectedAlarm = alarm.activitySnapshot
+        cards[other]?.body = .change(next)
+      }
     }
 
     private func write(_ change: AgentChange, chinese zh: Bool) async -> AgentApplyOutcome {

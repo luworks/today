@@ -80,7 +80,10 @@ final class OverdueTidyTests: XCTestCase {
     {
       XCTAssertTrue(OverdueTidy.isRequest(text), text)
     }
-    for text in ["Tidy my desk", "I have 3 overdue things to do", "整理房间"] {
+    for text in [
+      "Tidy my desk", "I have 3 overdue things to do", "整理房间", "Don't tidy overdue reminders",
+      "Delete Tidy overdue reminders", "别整理过期的提醒", "Remind me to tidy overdue reminders",
+    ] {
       XCTAssertFalse(OverdueTidy.isRequest(text), text)
     }
   }

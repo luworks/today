@@ -17,7 +17,7 @@
       let tools = AgentPlannerTools(
         history: history, context: context, calendar: calendarSync, actions: actions,
         ledger: ledger, runtime: runtime)
-      let session = AskAgentSession(tools: tools, client: agentModel.client)
+      let session = AskAgentSession(tools: tools, model: agentModel, runtime: runtime)
       session.onCreate = { [weak session] card, anchor in
         guard let session, case .create(let capture) = card.body else { return }
         let batch =
@@ -54,17 +54,19 @@
     /// If the AI can't be reached before any card, the message goes back into the composer.
     func runAgent(
       _ text: String, anchor: UUID, startedAt: ContinuousClock.Instant,
-      allowLocalFallback: Bool, previewOnly: Bool = false
+      allowLocalFallback: Bool, previewOnly: Bool = false, offline: ModelClientError? = nil
     ) async {
       guard !Task.isCancelled else { return }
       let session = agentSession()
+      let agent = offline == nil ? session.agent : session.localAgent ?? session.agent
       let chinese = AgentReply.isChinese(text)
       let runID = AskAgentSession.runID()
       session.anchor = anchor
       session.filingLists = nil
       session.tools.turn = AgentTurn(
         text: text, chinese: chinese, runID: runID,
-        previewFirst: previewOnly || previewsFirst || FastLane.hasMaterialCorrection(text))
+        previewFirst: previewOnly || previewsFirst || FastLane.hasMaterialCorrection(text),
+        onDeviceModel: offline != nil)
       if session.tools.history.needsCompaction || session.tools.history.items.isEmpty {
         compactAgentHistory(session, save: false)
       }
@@ -98,10 +100,10 @@
         + AskAgentSession.context(
           now: now(), calendar: runtime.calendar, locale: runtime.locale, chinese: chinese,
           attached: attached) + cardContext
-      recordTurn("agent", text, route: "agent")
+      recordTurn("agent", text, route: offline == nil ? "agent" : "offline-model")
       thinking = true
       let history = session.tools.history.items
-      let result = await session.agent.run(
+      let result = await agent.run(
         history: history, message: message, runID: runID, chinese: chinese, startedAt: startedAt
       ) {
         compactAgentHistory(session, save: false)
@@ -115,7 +117,12 @@
           thinking = false
         }
       }
-      session.tools.history.items += result.items
+      if let offline, result.stop != .finished, result.cards == 0 {
+        finishUnavailable(text: text, typed: text, error: offline, chinese: chinese)
+        return
+      }
+      session.tools.history.items +=
+        offline == nil ? result.items : LocalPlanner.replayable(result.items)
       // The AI couldn't be reached before any card: the rules take over (§4.7 #3).
       if allowLocalFallback, let error = result.failed, result.canFallBack {
         saveAgentHistory(save: false)
@@ -209,8 +216,8 @@
       return receipt
     }
 
-    /// Offline, signed out, over quota or a failed request (§4.7 #3): FastLane first, then the optional
-    /// on-device Qwen 3.5 2B offline capture model when downloaded and deterministic safety gates pass.
+    /// Offline, signed out, over quota or a failed request (§4.7 #3): FastLane and the rule answers
+    /// first, then the same agent loop on the downloaded on-device model.
     /// Anything else says the AI is unavailable and puts the draft back in the composer.
     func runLocally(_ text: String, typed: String, error: ModelClientError) {
       if OverdueTidy.isRequest(text) {
@@ -236,50 +243,13 @@
         return
       }
       if answerOffline(text, sentAt: currentNow) { return }
-      if OfflineModelController.shared.isReady, subject == nil,
-        OfflineQueryParser.shouldAttempt(text)
-      {
+      if agentModel.local?.isReady() == true, text.count <= LocalPlanner.maxInputLength,
         let anchor = messages.last?.id
-        offlineThinking = true
-        captureTask = Task { @MainActor in
-          defer {
-            if !Task.isCancelled { offlineThinking = false }
-          }
-          let query = await OfflineModelController.shared.extractQuery(
-            for: text, now: currentNow, calendar: runtime.calendar)
-          guard !Task.isCancelled, messages.last?.id == anchor else { return }
-          offlineThinking = false
-          if let query, answerOffline(text, sentAt: currentNow, query: query) { return }
-          finishUnavailable(text: text, typed: typed, error: error, chinese: chinese)
-        }
-        return
-      }
-      if OfflineModelController.shared.isReady,
-        OfflineCapturePolicy.shouldAttempt(
-          text, editItems: { editItems() }, now: currentNow, calendar: runtime.calendar)
       {
-        let anchor = messages.last?.id
-        offlineThinking = true
+        thinking = true
         captureTask = Task { @MainActor in
-          defer {
-            if !Task.isCancelled { offlineThinking = false }
-          }
-          let captures = await OfflineModelController.shared.extractCaptures(
-            for: text, now: currentNow, calendar: runtime.calendar)
-          guard !Task.isCancelled, messages.last?.id == anchor else { return }
-          offlineThinking = false
-          guard !captures.isEmpty else {
-            finishUnavailable(text: text, typed: typed, error: error, chinese: chinese)
-            return
-          }
-          recordTurn("capture", text, route: "offline-model")
-          clearPreviews()
-          let scheduled = captures.map {
-            $0.timeWindow == nil ? $0 : agentSession().tools.suggestCaptureTime($0)
-          }
-          let lead = chinese ? "已由本地离线模型解析。" : "Parsed with the on-device offline model."
-          show(scheduled, lead: lead, chinese: chinese, save: false)
-          recordFastLaneReceipt(typed: typed, save: true)
+          await runAgent(
+            text, anchor: anchor, startedAt: .now, allowLocalFallback: false, offline: error)
         }
         return
       }

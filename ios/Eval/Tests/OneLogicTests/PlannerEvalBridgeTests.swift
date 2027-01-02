@@ -28,6 +28,26 @@ final class PlannerEvalBridgeTests: XCTestCase {
     for req in requests {
       let op = req["op"]?.string ?? ""
       switch op {
+      case "local_turn":
+        let step = LocalPlanner.next(
+          input: req["input"]?.array ?? [],
+          generations: (req["generations"]?.array ?? []).compactMap(\.string), now: now,
+          calendar: calendar)
+        switch step {
+        case .items(let items): results.append(["items": .array(items)])
+        case .generate(let generation):
+          results.append([
+            "generate": [
+              "system": .string(generation.system),
+              "messages": .array(
+                generation.messages.map {
+                  ["role": .string($0.role), "content": .string($0.content)]
+                }),
+              "max_tokens": .number(Double(generation.maxTokens)),
+            ]
+          ])
+        }
+
       case "decide_capture":
         let text = req["text"]?.string ?? ""
         let intentRaw = req["intent"]?.string ?? ""
